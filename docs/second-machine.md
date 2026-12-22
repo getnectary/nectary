@@ -105,4 +105,8 @@ A folder of the queen's machine goes with `--file <folder>`, and `--exclude` for
   donor is offline.
 - A build that fails ends `failed` with its last lines; one that prints nothing for `stall_s` is said to be stalled
   and goes on.
-- A donor stopped in the middle of a job starts that job from its beginning.
+- A donor stopped in the middle of a job and started again runs that job from its beginning, if the job was started
+  with more than one attempt (`--attempts`); the node hands it back once the lease has run out, a minute here. With
+  one attempt the job ends `lost`.
+- A donor started over SSH with `nohup` dies with the session where logind has `KillUserProcesses=yes`. There,
+  `systemd-run --user --unit=<name> <start command>` keeps it up while the user has a session open.
