@@ -12,7 +12,7 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Claimed, RunOutcome } from '../runner.ts';
-import type { AgentAdapter, AgentTurn } from './adapter.ts';
+import { splitEnv, type AgentAdapter, type AgentTurn, type Contained } from './adapter.ts';
 import { failureReason, hint, JsonLinesReader, mustAllowAnyCommand, text, withNote, type FailureWords } from './json-lines.ts';
 
 export interface KimiAdapterOptions {
@@ -31,6 +31,9 @@ const UNATTENDED = {
   KIMI_CODE_NO_AUTO_UPDATE: '1',
   KIMI_CODE_BUILTIN_PRODUCT_SKILLS: '0',
 };
+
+/** Settings that say nothing secret. */
+const PASSES = /^KIMI_MODEL_(?!API_KEY$|BASE_URL$)[A-Z_]+$/;
 
 /** Given a skills folder, the CLI looks for skills nowhere else; one that is not there has none. */
 const NO_SKILLS = '/nonexistent/nectary-no-skills';
@@ -65,6 +68,20 @@ export class KimiAdapter implements AgentAdapter {
 
   env(): Record<string, string> {
     return { ...UNATTENDED, ...this.extraEnv, HOME: this.home };
+  }
+
+  contained(): Contained | string {
+    const { KIMI_MODEL_API_KEY: credential, KIMI_MODEL_BASE_URL: provider, KIMI_MODEL_NAME: model } = this.extraEnv;
+    if (!credential || !provider || !model) {
+      return 'kimi uses a login of its own, which stays on this machine: give it KIMI_MODEL_NAME, KIMI_MODEL_API_KEY and KIMI_MODEL_BASE_URL in --kimi-env';
+    }
+    const { env, left } = splitEnv(this.extraEnv, PASSES, ['KIMI_MODEL_API_KEY', 'KIMI_MODEL_BASE_URL']);
+    return {
+      provider,
+      credential,
+      left,
+      inside: ({ home, address, token }) => new KimiAdapter({ home, env: { ...env, KIMI_MODEL_API_KEY: token, KIMI_MODEL_BASE_URL: address } }),
+    };
   }
 
   reader(): KimiReader {

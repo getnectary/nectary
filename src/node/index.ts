@@ -1,6 +1,7 @@
 // Public surface of the node. Other folders import from here, never from the files inside.
 
 export * from './wire.ts';
+export * from './admission.ts';
 export * from './store.ts';
 export * from './jobs.ts';
 export * from './lifecycle.ts';
@@ -8,6 +9,7 @@ export * from './leases.ts';
 export * from './node.ts';
 export * from './events.ts';
 export * from './matching.ts';
+export * from './view.ts';
 export * from './http.ts';
 export * from './sqlite-store.ts';
 export * from './quota.ts';

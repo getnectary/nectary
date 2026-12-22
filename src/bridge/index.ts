@@ -3,6 +3,7 @@
 export * from './link.ts';
 export * from './words.ts';
 export * from './bridge.ts';
+export * from './sealed.ts';
 export * from './http-client.ts';
 export * from './journal.ts';
 export * from './lines.ts';

@@ -1,13 +1,17 @@
 // Ready-made valid messages for tests. Start from these and change only what the test is about.
 
 import {
+  donorBoxFromSeed,
   keyPairFromSeed,
+  projectSecretsFromSeed,
   sha256Hex,
   toHex,
   utf8,
   type JobDraft,
   type KeyId,
+  type DonorBox,
   type KeyPair,
+  type ProjectSecrets,
   type ResultDraft,
 } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
@@ -24,8 +28,16 @@ export function uploadNotes(store: { putBlob(project: KeyId, sha256: string, byt
   store.putBlob(project, NOTES.sha256, NOTES.bytes);
 }
 
-export function newKeyPair(random: Random): KeyPair {
-  return keyPairFromSeed(random.bytes(32));
+/** A key for a test, with what the same seed seals and opens: a test key may play project or donor. */
+export interface TestKey extends KeyPair {
+  secrets: ProjectSecrets;
+  box: DonorBox;
+}
+
+export function newKeyPair(random: Random): TestKey {
+  const seed = random.bytes(32);
+  const key = keyPairFromSeed(seed);
+  return { id: key.id, sign: key.sign, secrets: projectSecretsFromSeed(seed), box: donorBoxFromSeed(seed) };
 }
 
 export function newJobId(random: Random): string {

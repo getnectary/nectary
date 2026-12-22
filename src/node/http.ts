@@ -29,6 +29,7 @@ import {
   type KeyId,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
+import type { Admitted } from './admission.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
 import { parseWire } from './wire.ts';
@@ -45,27 +46,38 @@ export const MAX_AUTH_BYTES = 4 * 1024;
 /** Sessions one key may have open: past it the oldest goes, and its client opens another by itself. */
 export const MAX_SESSIONS_PER_KEY = 256;
 export const DEFAULT_MAX_CONNECTIONS = 2_000;
+/** Calls one key may make in a minute: far over a donor uploading a full result, under what hurts. */
+export const DEFAULT_MAX_CALLS_PER_MINUTE = 6_000;
+const MINUTE_MS = 60_000;
 /** A connection that has not sent its headers by then is cut. */
 const HEADERS_MS = 10_000;
 export const DEFAULT_MAX_BLOB_BYTES = 64 * 1024 * 1024;
 
 /**
  * What a client signs to open a session. Its own prefix, so a signature made here can never pass
- * for an envelope's, nor the other way round.
+ * for an envelope's, nor the other way round. `origin` is the node as the client knows it (scheme,
+ * host and port of the URL it was given): a node that passes on another's challenge gets a signature
+ * that is good for itself only.
  */
-export function sessionInput(role: Role, nonce: string): Uint8Array {
-  return utf8(`nectary/session.v1\n${role}\n${nonce}`);
+export function sessionInput(role: Role, nonce: string, origin: string): Uint8Array {
+  return utf8(`nectary/session.v2\n${role}\n${origin}\n${nonce}`);
 }
 
 export interface NodeServerOptions {
   node: Node;
   clock: Clock;
   random: Random;
-  /** Keys admitted to the node, by role. Admission by invitation fills these later. */
-  admitted: { projects: KeyId[]; donors: KeyId[] };
+  /** Keys admitted to the node, by role: `admit` changes them. */
+  admitted: Admitted;
   sessionMs?: number;
   maxBlobBytes?: number;
   maxConnections?: number;
+  maxCallsPerMinute?: number;
+  /**
+   * URLs clients reach this node by, when they are not the address it listens on: behind a proxy, or
+   * by a name. Never taken from what a request says, which its sender chooses.
+   */
+  publicUrls?: string[];
   /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
   tls?: { cert: string; key: string };
 }
@@ -105,8 +117,8 @@ export class NodeServer {
   private readonly node: Node;
   private readonly clock: Clock;
   private readonly random: Random;
-  private readonly projects: Set<KeyId>;
-  private readonly donors: Set<KeyId>;
+  private projects: Set<KeyId>;
+  private donors: Set<KeyId>;
   private readonly sessionMs: number;
   private readonly maxBlobBytes: number;
   /**
@@ -117,7 +129,12 @@ export class NodeServer {
   private readonly challengeKey: Uint8Array;
   private readonly answered = new Map<string, { token: string; until_ms: number }>();
   private readonly maxConnections: number;
+  private readonly maxCallsPerMinute: number;
+  /** Calls of each key in the minute that began at `from_ms`. Admitted keys only, so it stays small. */
+  private readonly calls = new Map<KeyId, { from_ms: number; count: number }>();
   private readonly tls: { cert: string; key: string } | null;
+  /** The origins a session signature may name. */
+  private readonly origins = new Set<string>();
   private readonly sessions = new Map<string, Session>();
   private readonly routes: Route[];
   private server: Server | null = null;
@@ -138,9 +155,18 @@ export class NodeServer {
     this.sessionMs = options.sessionMs ?? DEFAULT_SESSION_MS;
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
     this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+    this.maxCallsPerMinute = options.maxCallsPerMinute ?? DEFAULT_MAX_CALLS_PER_MINUTE;
     this.tls = options.tls ?? null;
+    for (const url of options.publicUrls ?? []) this.origins.add(new URL(url).origin);
     this.challengeKey = options.random.bytes(32);
     this.routes = this.table();
+  }
+
+  /** The keys admitted from now on. The sessions of one left out end at once. */
+  admit(admitted: Admitted): void {
+    this.projects = new Set(admitted.projects);
+    this.donors = new Set(admitted.donors);
+    for (const [token, { key, role }] of this.sessions) if (!this.isAdmitted(key, role)) this.sessions.delete(token);
   }
 
   /** Starts listening; resolves with the base URL. Port 0 takes a free one. */
@@ -161,7 +187,17 @@ export class NodeServer {
       });
     });
     const address = server.address() as AddressInfo;
-    return `${this.tls === null ? 'http' : 'https'}://${host}:${address.port}`;
+    const url = `${this.tls === null ? 'http' : 'https'}://${host}:${address.port}`;
+    this.answersAt(url);
+    return url;
+  }
+
+  /** Takes sessions signed for the node at `url`. This machine's own names all mean the same node. */
+  answersAt(url: string): void {
+    const { origin, hostname, protocol, port } = new URL(url);
+    this.origins.add(origin);
+    if (!isLoopback(hostname)) return;
+    for (const name of ['127.0.0.1', 'localhost', '[::1]']) this.origins.add(new URL(`${protocol}//${name}:${port}`).origin);
   }
 
   /** Stops listening and cuts every open connection, long polls included. */
@@ -242,8 +278,11 @@ export class NodeServer {
       throw new NectaryError('unauthenticated', 'unknown or expired challenge: ask for a new one');
     }
     const signature = fromBase64Url(sig);
-    if (signature === null || !verify(key, sessionInput(role, nonce), signature)) {
-      throw new NectaryError('bad_signature', 'the challenge signature does not verify');
+    if (signature === null || ![...this.origins].some((origin) => verify(key, sessionInput(role, nonce, origin), signature))) {
+      throw new NectaryError(
+        'bad_signature',
+        `the challenge signature does not verify: made with another key, by another version of nectary, or for another address than ${[...this.origins].join(', ')} (--public-url adds one)`,
+      );
     }
     const known = answered === undefined ? undefined : this.sessions.get(answered.token);
     if (answered !== undefined && known !== undefined) return { token: answered.token, expires_at_ms: known.until_ms };
@@ -266,12 +305,28 @@ export class NodeServer {
     }
     // Admission can be withdrawn while a token lives.
     this.mustBeAdmitted(session.key, session.role);
+    this.countCall(session.key);
     return session;
   }
 
+  private countCall(key: KeyId): void {
+    const now = this.clock.nowMs();
+    const known = this.calls.get(key);
+    const minute = known === undefined || now - known.from_ms >= MINUTE_MS ? { from_ms: now, count: 0 } : known;
+    minute.count += 1;
+    this.calls.set(key, minute);
+    if (minute.count <= this.maxCallsPerMinute) return;
+    throw new NectaryError('rate_limited', `this key made more than ${this.maxCallsPerMinute} calls in a minute`, {
+      retryAfterS: Math.max(1, Math.ceil((minute.from_ms + MINUTE_MS - now) / 1000)),
+    });
+  }
+
   private mustBeAdmitted(key: KeyId, role: Role): void {
-    const admitted = role === 'project' ? this.projects : this.donors;
-    if (!admitted.has(key)) throw new NectaryError('forbidden', `this key is not admitted as a ${role}`);
+    if (!this.isAdmitted(key, role)) throw new NectaryError('forbidden', `this key is not admitted as a ${role}`);
+  }
+
+  private isAdmitted(key: KeyId, role: Role): boolean {
+    return (role === 'project' ? this.projects : this.donors).has(key);
   }
 
   private forgetOld(): void {
@@ -343,7 +398,10 @@ export class NodeServer {
         handle: async ({ session, query }) => {
           const cursor = wholeNumber(query.get('cursor') ?? '0', 'cursor');
           const waitMs = Math.round(seconds(query.get('wait_s') ?? '0') * 1000);
-          return { json: await this.park(this.node.feed.events(session.key, cursor, waitMs)) };
+          const events = await this.park(this.node.feed.events(session.key, cursor, waitMs));
+          // It may have waited a while: the key could have been taken out meanwhile.
+          this.mustBeAdmitted(session.key, session.role);
+          return { json: events };
         },
       },
       {

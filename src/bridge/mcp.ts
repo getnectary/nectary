@@ -47,6 +47,7 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
       name: 'start',
       description:
         'Start a job on a worker. An agent job gives instructions to an agent CLI on a donor machine; a command job runs a command with no model. ' +
+        'Before asking an agent for commands, see in workers which ones (agent_tools) each donor lets it run: any other is refused. ' +
         'Files are read from this machine and copied into the job\'s clean workspace; the worker sees nothing else. ' +
         'The worker puts its deliverable in ./out/. Returns the job id at once; use wait to know when it ends. ' +
         'Give a request_id to make the call safe to repeat: the same request_id always gets the same job.',
@@ -101,7 +102,7 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
           needs: {
             type: 'object',
             description:
-              'What the job needs: sandbox ("docker", "host" or "any"; default "any": wherever the donor\'s policy allows), image (pinned by digest), resources {cpu, memory_mb}, egress (hosts), max_wall_s, max_out_bytes, stall_s.',
+              'What the job needs: sandbox ("docker", "host" or "any"; default "any": wherever the donor\'s policy allows), image (pinned by digest), resources {cpu, memory_mb, arch: "amd64"|"arm64", os: "linux"|"macos"|"windows" (Docker is linux), gpus: [{model?, memory_mb?}] one per card}, egress (hosts), max_wall_s, max_out_bytes, stall_s.',
           },
           attempts: { type: 'integer', minimum: 1, description: 'How many donors may try in turn if one is lost. Default 3.' },
           request_id: { type: 'string', description: 'Makes the call safe to repeat: the same id gets the same job.' },
@@ -220,7 +221,7 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
     },
     {
       name: 'workers',
-      description: 'The donors this project accepts: which are online, how many free slots they have, and what they run.',
+      description: 'The donors this project accepts: which are online, how many free slots they have, what they run, what they tell of their machine, and in agent_tools which commands an agent may run there for this project.',
       inputSchema: { type: 'object', properties: {} },
       call: async () => ({ workers: await bridge.workers() }),
     },

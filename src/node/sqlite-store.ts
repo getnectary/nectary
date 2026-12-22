@@ -7,7 +7,7 @@
 // back up, to move. `transaction` is a real SQL transaction.
 
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { NectaryError, sha256Hex, type KeyId } from '../protocol/index.ts';
+import { NectaryError, sha256Hex, type JobState, type KeyId } from '../protocol/index.ts';
 import type {
   ClaimRecord,
   DonorRecord,
@@ -25,6 +25,7 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS jobs (
     project TEXT NOT NULL, job_id TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (project, job_id));
+  CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs (project, json_extract(data, '$.state'));
   CREATE TABLE IF NOT EXISTS leases (
     lease_id TEXT PRIMARY KEY, project TEXT NOT NULL, job_id TEXT NOT NULL,
     donor TEXT NOT NULL, claim_id TEXT NOT NULL, data TEXT NOT NULL);
@@ -43,6 +44,9 @@ const SCHEMA = `
     PRIMARY KEY (project, job_id, seq));
   CREATE TABLE IF NOT EXISTS blobs (
     project TEXT NOT NULL, sha256 TEXT NOT NULL, bytes BLOB NOT NULL,
+    PRIMARY KEY (project, sha256));
+  CREATE TABLE IF NOT EXISTS uploads (
+    project TEXT NOT NULL, sha256 TEXT NOT NULL, donor TEXT NOT NULL,
     PRIMARY KEY (project, sha256));
   CREATE TABLE IF NOT EXISTS donors (donor TEXT PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS events (
@@ -122,7 +126,11 @@ export class SqliteStore implements Store {
     return this.one<JobRecord>('SELECT data FROM jobs WHERE project = ? AND job_id = ?', project, jobId);
   }
 
-  listJobs(project: KeyId): JobRecord[] {
+  listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[] {
+    if (states !== undefined) {
+      const marks = states.map(() => '?').join(', ');
+      return this.many<JobRecord>(`SELECT data FROM jobs WHERE project = ? AND json_extract(data, '$.state') IN (${marks}) ORDER BY rowid`, project, ...states);
+    }
     return this.many<JobRecord>('SELECT data FROM jobs WHERE project = ? ORDER BY rowid', project);
   }
 
@@ -250,7 +258,24 @@ export class SqliteStore implements Store {
   }
 
   deleteBlob(project: KeyId, sha256: string): void {
-    this.run('DELETE FROM blobs WHERE project = ? AND sha256 = ?', project, sha256);
+    this.transaction(() => {
+      this.run('DELETE FROM blobs WHERE project = ? AND sha256 = ?', project, sha256);
+      this.settleBlobs(project, [sha256]);
+    });
+  }
+
+  putUpload(project: KeyId, sha256: string, donor: KeyId): void {
+    this.run('INSERT INTO uploads (project, sha256, donor) VALUES (?, ?, ?) ON CONFLICT (project, sha256) DO UPDATE SET donor = excluded.donor', project, sha256, donor);
+  }
+
+  settleBlobs(project: KeyId, sha256s: string[]): void {
+    for (const sha256 of sha256s) this.run('DELETE FROM uploads WHERE project = ? AND sha256 = ?', project, sha256);
+  }
+
+  listUploads(project: KeyId, donor?: KeyId): Array<{ sha256: string; size: number }> {
+    const sql = 'SELECT u.sha256, LENGTH(b.bytes) AS size FROM uploads u JOIN blobs b ON b.project = u.project AND b.sha256 = u.sha256 WHERE u.project = ?';
+    const rows = donor === undefined ? this.rows(sql, project) : this.rows(`${sql} AND u.donor = ?`, project, donor);
+    return rows.map((row) => ({ sha256: String(row.sha256), size: Number(row.size) }));
   }
 
   blobBytes(project: KeyId): number {

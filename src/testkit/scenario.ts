@@ -6,22 +6,22 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   isSettled,
-  openAs,
   transition,
   type Envelope,
   type Followup,
   type Job,
   type JobState,
   type KeyId,
-  type KeyPair,
+  type ProjectSecrets,
 } from '../protocol/index.ts';
-import { Bridge, HttpProjectLink } from '../bridge/index.ts';
+import { Bridge, HttpProjectLink, openJob } from '../bridge/index.ts';
 import { Donor, misfitReason, type Policy, type RunHandle, type Workspace, type Workspaces } from '../donor/index.ts';
 import { HttpNodeLink, NoReply, type NodeLink } from '../donor/index.ts';
 import type { ProjectLink } from '../bridge/index.ts';
 import {
   MemoryStore,
   NodeServer,
+  readResult,
   SqliteStore,
   type Store,
   type ClaimAnswer,
@@ -35,7 +35,7 @@ import { DirectLink } from './direct-link.ts';
 import { DirectProjectLink } from './project-link.ts';
 import { Loopback } from './loopback.ts';
 import { FakeRunner, MemoryWorkspace, type FakeScript } from './fake-runner.ts';
-import { newKeyPair, T0 } from './fixtures.ts';
+import { newKeyPair, T0, type TestKey } from './fixtures.ts';
 import { SeededRandom } from './seeded-random.ts';
 import { SOME_FAULTS, Transport, type FaultRates } from './transport.ts';
 import { VirtualClock } from './virtual-clock.ts';
@@ -84,7 +84,7 @@ export interface ScenarioSpec {
 
 export interface ScenarioDonor {
   index: number;
-  key: KeyPair;
+  key: TestKey;
   donor: Donor;
   runner: RecordingRunner;
   workspaces: TrackedWorkspaces;
@@ -105,13 +105,13 @@ export interface World {
   store: Recording;
   host: NodeHost;
   transport: Transport;
-  project: KeyPair;
+  project: TestKey;
   bridge: Bridge;
   donors: ScenarioDonor[];
   /** Every job the bridge sent to the node, as it signed it. */
   signed: Map<string, Job>;
   /** Keys a hostile party may sign with: in no one's accepted list. */
-  stranger: KeyPair;
+  stranger: TestKey;
   /** A source for whatever a test makes up (forged ids, say), apart from every other stream. */
   random: SeededRandom;
   /** The node's HTTP server, when the scenario runs over HTTP. */
@@ -136,6 +136,7 @@ export function scenarioPolicy(project: KeyId, overrides: Partial<Policy> = {}):
   return {
     projects: { [project]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
+    agent_images: { fake: ['fake-agent'] },
     images: [],
     resources: { cpu: 8, memory_mb: 16_384 },
     egress: [],
@@ -181,6 +182,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
     });
     entry.donor = new Donor({
       key,
+      box: key.box,
       link: transport.donor(nodeSide, `donor ${index}`),
       runner,
       workspaces,
@@ -197,7 +199,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
       ? new DirectProjectLink(host.facade(), project.id)
       : new HttpProjectLink({ url: loopback.url, key: project, fetch: loopback.fetch });
   const projectSide = wrapLink<ProjectLink>(projectLink, async (method, args, call) => {
-    if (method === 'submit') recordSigned(args[0] as Envelope, signed);
+    if (method === 'submit') recordSigned(args[0] as Envelope, signed, project.secrets);
     const reply = await host.call(call);
     if (method === 'results' && tamper.results !== undefined) return tamper.results(args[0] as string, reply as Envelope[], world);
     if (method === 'getBlob' && tamper.blob !== undefined) return tamper.blob(args[0] as string, reply as Uint8Array, world);
@@ -205,6 +207,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
   });
   const bridge = new Bridge({
     key: project,
+    secrets: project.secrets,
     link: transport.project(projectSide),
     donors: donors.filter((_, index) => specs[index]!.accepted !== false).map((donor) => donor.key.id),
     clock,
@@ -231,6 +234,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
       random: new SeededRandom(spec.seed * 8 + 7),
       admitted: { projects: [project.id], donors: donors.map((donor) => donor.key.id) },
     });
+    server.answersAt(loopback.url);
     loopback.target = server;
     world.server = server;
     clock.quiesce = () => loopback.quiet();
@@ -331,9 +335,9 @@ export function checkInvariants(world: World): string[] {
   for (const result of world.store.accepted) {
     const job = jobs.find((candidate) => candidate.project === result.project && candidate.job_id === result.job_id);
     try {
-      const opened = openAs('result', result.envelope);
+      const opened = readResult(result.envelope);
       if (opened.key !== result.donor) out.push(`4: a result of ${short(result.job_id)} is signed by another key than its lease holder`);
-      if (job === undefined || opened.payload.job_id !== job.job_id || opened.payload.job_sha256 !== job.sha256) {
+      if (job === undefined || opened.view.job_id !== job.job_id || opened.view.job_sha256 !== job.sha256) {
         out.push(`4: a result of ${short(result.job_id)} does not match its job`);
       }
     } catch (error) {
@@ -470,9 +474,9 @@ export class TrackedWorkspaces implements Workspaces {
 }
 
 /** Keeps each job the bridge signed as it heads for the node. */
-function recordSigned(job: Envelope, signed: Map<string, Job>): void {
+function recordSigned(job: Envelope, signed: Map<string, Job>, secrets: ProjectSecrets): void {
   try {
-    const { payload } = openAs('job', job);
+    const { job: payload } = openJob(job, secrets);
     signed.set(payload.job_id, structuredClone(payload));
   } catch {
     // Not the bridge's own: the node refuses it, and it is nothing a donor may run.

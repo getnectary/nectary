@@ -3,7 +3,7 @@
 // node acts on it.
 
 import { z } from 'zod';
-import { isKeyId, NectaryError, SANDBOX_MECHANISMS, type KeyId } from '../protocol/index.ts';
+import { isKeyId, NectaryError, SANDBOX_MECHANISMS, type KeyId, ARCHS, SYSTEMS } from '../protocol/index.ts';
 
 const MAX_TAIL_CHARS = 8_000;
 const MAX_LIST = 1024;
@@ -17,6 +17,10 @@ const hostname = z
 export const ClaimIdSchema = z.string().min(1).max(128);
 
 /** What a donor can run right now. The node matches jobs against it; the donor's policy still decides. */
+/** A card the donor lends. */
+export const GpuSchema = z.object({ model: z.string().min(1).max(128), memory_mb: z.number().int().positive() });
+const adapterName = z.string().regex(/^[a-z0-9-]{1,32}$/);
+
 export const OfferSchema = z.object({
   kinds: z.array(z.enum(['agent', 'command'])).max(8),
   adapters: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).max(64),
@@ -27,6 +31,10 @@ export const OfferSchema = z.object({
     cpu: z.number().int().positive().optional(),
     memory_mb: z.number().int().positive().optional(),
     gpu: z.boolean().optional(),
+    /** Of the donor's machine, when its owner says. */
+    arch: z.enum(ARCHS).optional(),
+    os: z.enum(SYSTEMS).optional(),
+    gpus: z.array(GpuSchema).max(16).optional(),
   }),
   /** Projects the donor accepted. A donor works for no one it has not accepted. */
   projects: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST),
@@ -50,6 +58,10 @@ export const OfferSchema = z.object({
     )
     .max(64)
     .optional(),
+  /** What agents may run without asking, per project: each project is told of its own only. */
+  agent_tools: z.record(z.string().refine(isKeyId, 'not a key id'), z.array(z.string().max(256)).max(64)).optional(),
+  /** The model behind each agent CLI, as the donor declares it: nobody can check it. */
+  models: z.record(adapterName, z.string().min(1).max(128)).optional(),
   /** Hosts the donor lets a job reach, or `any`. A job needing a host outside it does not fit. */
   egress: z.union([z.literal('any'), z.array(hostname).max(MAX_LIST)]).default([]),
 });
@@ -62,6 +74,11 @@ export const ProgressSchema = z.object({
   phase: z.enum(['fetching', 'starting', 'running', 'collecting', 'idle']),
   /** The last lines the work printed. */
   tail: z.string().max(MAX_TAIL_CHARS).optional(),
+  /**
+   * The same lines of a sealed job, sealed for its project (base64url): the node keeps them and
+   * hands them on unread. A donor sends the same text again while the work prints nothing new.
+   */
+  sealed_tail: z.string().max(2 * MAX_TAIL_CHARS).regex(/^[A-Za-z0-9_-]*$/).optional(),
 });
 export type Progress = z.infer<typeof ProgressSchema>;
 

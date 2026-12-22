@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MCP_VERSIONS, serveMcp, type Bridge } from '../../src/bridge/index.ts';
+import { MCP_VERSIONS, sealInput, serveMcp, type Bridge } from '../../src/bridge/index.ts';
 import { sha256Hex, utf8 } from '../../src/protocol/index.ts';
 import { donorA, project, SUMMARISE, world } from './world.ts';
 
@@ -146,7 +146,8 @@ describe('bridge over MCP: the tools', () => {
     expect(job.inputs.map((input) => input.path).sort()).toEqual(['code/a.txt', 'code/deep/b.txt', 'notes.md']);
     const notes = job.inputs.find((input) => input.path === 'notes.md')!;
     expect(notes).toMatchObject({ kind: 'blob', sha256: sha256Hex(utf8('some notes\n')) });
-    expect(w.store.getBlob(project.id, sha256Hex(utf8('b')))).toEqual(utf8('b'));
+    const b = sealInput(project.secrets, utf8('b'));
+    expect(w.store.getBlob(project.id, b.ref.stored)).toEqual(b.sealed);
 
     expect(await c.ok('start', args)).toEqual({ job_id });
     expect(w.store.listJobs(project.id)).toHaveLength(1);

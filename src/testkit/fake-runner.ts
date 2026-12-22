@@ -3,7 +3,7 @@
 import type { Followup, Job } from '../protocol/index.ts';
 import { isSafeRelativePath, NectaryError, utf8 } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { FailedReason, RunHandle, RunOutcome, Runner, Workspace } from '../donor/index.ts';
+import type { FailedReason, OutFile, RunHandle, RunOutcome, Runner, Workspace } from '../donor/index.ts';
 
 /** Times are in ms from the start of the run. */
 export interface FakeScript {
@@ -105,11 +105,14 @@ export class MemoryWorkspace implements Workspace {
     this.out.set(name, bytes.slice());
   }
 
-  listOut(): string[] {
-    return [...this.out.keys()].sort();
+  listOut(maxFiles = Number.POSITIVE_INFINITY): OutFile[] {
+    const files = [...this.out].map(([name, bytes]) => ({ name, size: bytes.length }));
+    return files.slice(0, maxFiles + 1).sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
-  readOut(name: string): Uint8Array | null {
-    return this.out.get(name)?.slice() ?? null;
+  readOut(name: string, maxBytes = Number.POSITIVE_INFINITY): Uint8Array | null {
+    const bytes = this.out.get(name);
+    if (bytes !== undefined && bytes.length > maxBytes) throw new NectaryError('too_large', `out/${name} is over ${maxBytes} bytes`);
+    return bytes?.slice() ?? null;
   }
 }

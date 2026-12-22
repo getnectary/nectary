@@ -1,5 +1,10 @@
 // `node src/cli/node.ts --listen 127.0.0.1:7070 --project <key id> --donor <key id> [--store nectary-node.db] [--plain]
-//   [--tls-cert cert.pem --tls-key key.pem]`
+//   [--tls-cert cert.pem --tls-key key.pem] [--public-url https://node.example]`
+// `--admitted keys.json` in place of --project and --donor: {"projects": [...], "donors": [...]}, read
+// again while the node runs, so a key is let in or taken out with no restart. Taken out: its sessions
+// end, a project's queued jobs wait, a donor's jobs go to another.
+// `--public-url`: how donors and bridges reach it, when that is not the address it listens on (a name, a
+// proxy in front). Repeat it for more than one. A client signs in to the URL it was given and no other.
 // Off loopback it needs a certificate: plain HTTP is for this machine only, or for a proxy on it that
 // speaks TLS to the rest. Clients check it as any https client does; for a certificate authority of
 // your own, start them with NODE_EXTRA_CA_CERTS=<ca.pem>.
@@ -8,10 +13,11 @@
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { readFileSync } from 'node:fs';
-import { DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Store } from '../node/index.ts';
+import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Store } from '../node/index.ts';
+import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, flags, isMain, onSignal } from './common.ts';
+import { fail, flags, isMain, onCrash, onSignal } from './common.ts';
 import { logEvents, nodeLines, nodeOverview } from './node-view.ts';
 import { openLive } from './screen.ts';
 
@@ -20,18 +26,27 @@ export interface NodeCommand {
   port: number;
   projects: KeyId[];
   donors: KeyId[];
+  /** Asked on a period for the keys the operator changed it to, or null. */
+  newAdmitted?: () => Admitted | null;
+  admittedEveryMs?: number;
   /** A SQLite file, made if missing, or `:memory:`. */
   store: string;
   tls?: { cert: string; key: string };
+  publicUrls?: string[];
   /** Called with the store before the node acts on it, to watch what it does. */
   onStore?: (store: Store) => void;
+  onProblem?: (text: string) => void;
 }
+
+const DEFAULT_ADMITTED_EVERY_MS = 5_000;
 
 export async function startNode(options: NodeCommand): Promise<{ url: string; node: Node; store: Store; stop: () => Promise<void> }> {
   const store = new SqliteStore(options.store);
   options.onStore?.(store);
-  const node = new Node(store, systemClock, systemRandom);
+  const node = new Node(store, systemClock, systemRandom, options.onProblem === undefined ? {} : { onProblem: options.onProblem });
   node.recover();
+  // A key taken out while the node was down is out from the start.
+  node.admit(options);
   const stopPruning = node.startPruning();
   const server = new NodeServer({
     node,
@@ -39,18 +54,44 @@ export async function startNode(options: NodeCommand): Promise<{ url: string; no
     random: systemRandom,
     admitted: { projects: options.projects, donors: options.donors },
     ...(options.tls === undefined ? {} : { tls: options.tls }),
+    ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
   });
   const url = await server.listen(options.port, options.host);
+  const { newAdmitted, admittedEveryMs = DEFAULT_ADMITTED_EVERY_MS } = options;
+  let stopLooking = (): void => undefined;
+  const look = (): void => {
+    const next = newAdmitted?.() ?? null;
+    if (next !== null) {
+      server.admit(next);
+      node.admit(next);
+    }
+    stopLooking = systemClock.after(admittedEveryMs, look);
+  };
+  if (newAdmitted !== undefined) stopLooking = systemClock.after(admittedEveryMs, look);
   return {
     url,
     node,
     store,
     stop: async () => {
+      stopLooking();
       stopPruning();
       await server.close();
       store.close();
     },
   };
+}
+
+/** The admitted keys as their file holds them. Throws, naming the first thing wrong. */
+export function parseAdmitted(text: string): Admitted {
+  const raw = JSON.parse(text) as { projects?: unknown; donors?: unknown } | null;
+  const list = (name: 'projects' | 'donors'): KeyId[] => {
+    const keys = raw?.[name];
+    if (!Array.isArray(keys)) throw new Error(`"${name}" must be a list of key ids`);
+    const bad = keys.find((key) => !isKeyId(key));
+    if (bad !== undefined) throw new Error(`"${name}" holds what is not a key id: ${String(bad)}`);
+    return keys as KeyId[];
+  };
+  return { projects: list('projects'), donors: list('donors') };
 }
 
 async function main(argv: string[]): Promise<void> {
@@ -59,7 +100,10 @@ async function main(argv: string[]): Promise<void> {
     project: { type: 'string', multiple: true, default: [] },
     donor: { type: 'string', multiple: true, default: [] },
     store: { type: 'string', default: 'nectary-node.db' },
+    admitted: { type: 'string' },
+    'admitted-every-ms': { type: 'string' },
     plain: { type: 'boolean', default: false },
+    'public-url': { type: 'string', multiple: true, default: [] },
     'tls-cert': { type: 'string' },
     'tls-key': { type: 'string' },
   });
@@ -68,20 +112,48 @@ async function main(argv: string[]): Promise<void> {
   const keys = [...values.project, ...values.donor];
   const bad = keys.find((key) => !isKeyId(key));
   if (bad !== undefined) fail(`not a key id: ${bad}`);
+  // Both would leave a key in that its file no longer names.
+  if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --project and --donor: give the keys in one place');
   const { 'tls-cert': cert, 'tls-key': certKey } = values;
   if ((cert === undefined) !== (certKey === undefined)) fail('--tls-cert and --tls-key go together');
   if (cert === undefined && !isLoopback(match[1]!)) {
     fail(`--listen ${values.listen}: plain HTTP would show every token and file to the network: give --tls-cert and --tls-key, or listen on 127.0.0.1 behind a proxy that speaks TLS`);
   }
+  const publicUrls = values['public-url'];
+  const notUrl = publicUrls.find((url) => !/^https?:\/\/[^/]/.test(url) || !URL.canParse(url));
+  if (notUrl !== undefined) fail(`--public-url: not an http(s) URL: ${notUrl}`);
+  if (/^(0\.0\.0\.0|\[?::\]?)$/.test(match[1]!) && publicUrls.length === 0) {
+    fail(`--listen ${values.listen} is every address of this machine and the name of none: give --public-url, the URL donors and bridges are given`);
+  }
   const live = openLive(systemClock, values.plain);
+  onCrash(() => live.stop());
+  let file: WatchedFile<Admitted> | null = null;
+  const path = values.admitted;
+  if (path !== undefined) {
+    try {
+      file = new WatchedFile({
+        name: path,
+        what: 'list of keys',
+        read: () => readFileSync(path, 'utf8'),
+        parse: parseAdmitted,
+        say: (line) => live.log.add(systemClock.nowMs(), line),
+      });
+    } catch (error) {
+      fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const admitted = (): Admitted => file?.current ?? { projects: values.project, donors: values.donor };
   const { url, node, store, stop } = await startNode({
     host: match[1]!,
     port: Number(match[2]),
-    projects: values.project,
-    donors: values.donor,
+    ...admitted(),
+    ...(file === null ? {} : { newAdmitted: () => file.poll() }),
+    ...(values['admitted-every-ms'] === undefined ? {} : { admittedEveryMs: Number(values['admitted-every-ms']) }),
     store: values.store,
+    publicUrls,
     ...(cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
     onStore: (opened) => logEvents(opened, live.log),
+    onProblem: (text) => live.log.add(systemClock.nowMs(), text),
   });
   onSignal(() => {
     live.stop();
@@ -89,7 +161,7 @@ async function main(argv: string[]): Promise<void> {
   });
   process.stdout.write(`nectary node listening on ${url}\n`);
   live.show(({ height }) =>
-    nodeLines({ url, overview: nodeOverview(node, store, values.donor), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS }, height),
+    nodeLines({ url, overview: nodeOverview(node, store, admitted().donors), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS }, height),
   );
 }
 

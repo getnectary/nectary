@@ -1,7 +1,8 @@
 // The donor loop: claim work, check it, run it, keep the node informed, deliver the result.
 //
 // Two promises shape it. A job is never run twice: whatever the node offers again (after a lost
-// lease, a restart, or a replay), the donor answers from the run it already has. And a donor that
+// lease, a restart, or a replay), the donor answers from the run it already has. Only a run its own
+// restart cut short is begun again, and no more times than the project signed for. And a donor that
 // loses the node loses nothing: the work goes on, the result is kept, and both reach the node once
 // it is back.
 
@@ -9,18 +10,18 @@ import {
   asNectaryError,
   NectaryError,
   assertNotExpired,
+  CLOCK_SKEW_MS,
   DEFAULT_RETRY,
   MAX_TEXT_CHARS,
   NO_REPLY,
   open,
-  openAs,
   retryDelayMs,
-  seal,
   sha256Hex,
   fromUtf8,
   isSafeRelativePath,
   MAX_RESULT_FILES,
   toHex,
+  type DonorBox,
   type Envelope,
   type Followup,
   type Job,
@@ -33,23 +34,31 @@ import {
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { ClaimAnswer, Progress } from '../node/index.ts';
+import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
 import { AdapterPauses, type Pause } from './pauses.ts';
-import { misfitReason, offerFrom, type Policy } from './policy.ts';
-import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
+import { adaptersFor, misfitReason, offerFrom, type Policy } from './policy.ts';
+import type { OutFile, RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
+import { resultInfo, sealOutFile, sealedTail, SealedInputs, signResult, takeFollowup, takeJob, type AnyReason, type AnyResultDraft, type Sealing } from './sealed.ts';
 
 /** Where a job's workspace comes from, and where it goes when the donor is done with it. */
 export interface Workspaces {
   create(jobId: string): Workspace;
   drop(jobId: string): void;
+  /** The workspace an earlier run of the donor left for the job, or null when there is none. */
+  reopen?(jobId: string): Workspace | null;
 }
 
 /** Something that happened to a job here, for whoever watches the donor. Told as it happens. */
 export type DonorEvent = { at_ms: number; job_id: string; project: KeyId } & (
   | { kind: 'started'; seq: number }
-  | { kind: 'ended'; seq: number; status: ResultStatus; reason?: Reason; ran_ms: number }
-  | { kind: 'refused'; reason: Reason }
+  | { kind: 'ended'; seq: number; status: ResultStatus; reason?: AnyReason; ran_ms: number }
+  | { kind: 'refused'; reason: AnyReason }
   | { kind: 'cancelled' }
+  /** Its project was taken out of the policy while it ran. */
+  | { kind: 'withdrawn' }
+  /** Carried over from before the donor last stopped. */
+  | { kind: 'restored'; phase: StoredWork['phase'] }
 );
 
 /** What the donor has in hand now: for its owner, on its own machine. */
@@ -73,13 +82,26 @@ export interface DonorSnapshot {
 
 export interface DonorOptions {
   key: KeyPair;
+  /** Opens the jobs sealed for this donor: from the same seed as `key`. Without it every sealed job is refused. */
+  box?: DonorBox;
+  /** Where the blobs of sealed inputs are noted: the same one the workspaces fetch through. */
+  inputs?: SealedInputs;
   link: NodeLink;
   runner: Runner;
   workspaces: Workspaces;
   policy: Policy;
+  /** What outlives a restart. Default: kept in memory, so nothing does. */
+  ledger?: Ledger;
+  /**
+   * Whether a run cut when the donor last stopped is known to have ended, by where it ran. Default:
+   * never known, so none is begun again.
+   */
+  earlierRunOver?: (sandbox: SeenJob['sandbox']) => boolean;
   /** Asked before each claim: the policy its owner changed it to since, or null. */
   newPolicy?: () => Policy | null;
   onEvent?: (event: DonorEvent) => void;
+  /** Told of what went wrong here and was got over, for the donor's log. */
+  onProblem?: (text: string) => void;
   clock: Clock;
   random: Random;
   /** Well under the node's lease, so a donor with nothing to do still reads as online. */
@@ -103,14 +125,17 @@ const SHORT_MESSAGE_CHARS = 16_000;
 /** Claims in a row after one that got a job, beyond the slots: refusals and replays take no slot. */
 const EXTRA_CLAIMS = 8;
 
-/** A signed result with the bytes of its files, kept until the node has it and after. */
+/** A signed result. Its files are in the ledger until the node has it. */
 interface KeptResult {
+  job_id: string;
   envelope: Envelope;
   /** SHA-256 of the payload: what a follow-up names as `prev_result`. */
   sha256: string;
   status: ResultStatus;
   seq: number;
-  blobs: Map<string, Uint8Array>;
+  hasFiles: boolean;
+  /** Files the ledger could not take (a full disk): held here instead, until the node has them. */
+  unsaved: Map<string, Uint8Array>;
 }
 
 interface Lease {
@@ -126,7 +151,10 @@ interface Lease {
  */
 interface Work {
   job: Job;
-  workspace: Workspace;
+  /** The job as it was signed: what the ledger keeps. */
+  envelope: Envelope;
+  /** Null only for a result carried over a restart whose folder is gone: it can still be sent. */
+  workspace: Workspace | null;
   /** The lease the donor reports on; null after the node ended it while the work went on. */
   lease: Lease | null;
   /** The last lease it had: a late result is still worth trying there. */
@@ -137,7 +165,7 @@ interface Work {
   outputAtMs: number | null;
   tail: string;
   handle: RunHandle | null;
-  stopFor: 'wall' | 'cancel' | null;
+  stopFor: 'wall' | 'cancel' | 'withdrawn' | null;
   result: KeptResult | null;
   delivering: boolean;
   beating: boolean;
@@ -146,6 +174,8 @@ interface Work {
   acks: Set<string>;
   /** A verified cancel: the work is dropped once the node has the acknowledgement. */
   cancelled: boolean;
+  /** `waiting` for a slot, not for a paused CLI. */
+  needsSlot: boolean;
   /** One timer per purpose; setting one again replaces it. */
   timers: Map<'held' | 'idle' | 'wake', () => void>;
 }
@@ -154,12 +184,17 @@ export class Donor {
   private readonly link: NodeLink;
   private readonly runner: Runner;
   private readonly workspaces: Workspaces;
+  private readonly ledger: Ledger;
+  private readonly earlierRunOver: (sandbox: SeenJob['sandbox']) => boolean;
   private policy: Policy;
   private readonly newPolicy: () => Policy | null;
   private readonly onEvent: (event: DonorEvent) => void;
+  private readonly onProblem: (text: string) => void;
   private readonly clock: Clock;
   private readonly random: Random;
   private readonly key: KeyPair;
+  private readonly box: DonorBox | null;
+  private readonly inputs: SealedInputs;
   private readonly claimEveryMs: number;
   private readonly beatEveryMs: number;
   private readonly retry: RetryPolicy;
@@ -167,10 +202,19 @@ export class Donor {
   private readonly keepHeldMs: number;
 
   private readonly works = new Map<string, Work>();
-  /** Every job_id this donor has started or refused, with its latest result while it is kept. */
-  private readonly ledger = new Map<string, KeptResult | null>();
+  /** Every job_id this donor has started or refused, with its latest result while it is kept, until the job expires. */
+  private readonly answers = new Map<string, KeptResult | null>();
   /** SHA-256 of each verified job's payload, by job_id. */
   private readonly jobShas = new Map<string, string>();
+  /** What opens and seals each sealed job, by job_id. A job with none here is a clear one. */
+  private readonly sealings = new Map<string, Sealing>();
+  /** Until when each of those must be remembered: past it the job is refused as expired. */
+  private readonly rememberUntil = new Map<string, number>();
+  /** What the ledger says of each job begun here. */
+  private readonly begun = new Map<string, SeenJob>();
+  /** Jobs whose run was still going when the donor last stopped, not begun again since. */
+  private readonly cut = new Set<string>();
+  private restored = false;
   private claimId: string | null = null;
   private claiming = false;
   /** The cancel of each loop's next tick: one per loop, whatever the number of ticks. */
@@ -184,12 +228,18 @@ export class Donor {
     this.link = options.link;
     this.runner = options.runner;
     this.workspaces = options.workspaces;
+    this.ledger = options.ledger ?? new MemoryLedger();
+    this.earlierRunOver = options.earlierRunOver ?? (() => false);
     this.policy = options.policy;
     this.newPolicy = options.newPolicy ?? (() => null);
     this.onEvent = options.onEvent ?? (() => undefined);
+    this.onProblem = options.onProblem ?? (() => undefined);
     this.clock = options.clock;
     this.random = options.random;
     this.key = options.key;
+    if (options.box !== undefined && options.box.id !== options.key.id) throw new Error('the box is of another key than the donor signs with');
+    this.box = options.box ?? null;
+    this.inputs = options.inputs ?? new SealedInputs();
     this.claimEveryMs = options.claimEveryMs ?? DEFAULT_CLAIM_EVERY_MS;
     this.beatEveryMs = options.beatEveryMs ?? DEFAULT_BEAT_EVERY_MS;
     this.retry = options.retry ?? DEFAULT_RETRY;
@@ -197,11 +247,18 @@ export class Donor {
     this.keepHeldMs = options.keepHeldMs ?? DEFAULT_KEEP_HELD_MS;
   }
 
-  /** Starts claiming at once, then on a steady period; heartbeats on their own period. */
+  /**
+   * Starts claiming at once, then on a steady period; heartbeats on their own period. First it takes
+   * up what the donor owed when it last stopped.
+   */
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.every('claim', this.claimEveryMs, () => void this.claimOnce(), true);
+    if (!this.restored) {
+      this.restored = true;
+      this.restore();
+    }
+    this.every('claim', this.claimEveryMs, () => this.inBackground(this.claimOnce(), 'claiming'), true);
     this.every('beat', this.beatEveryMs, () => this.beatAll(), false);
   }
 
@@ -263,6 +320,140 @@ export class Donor {
     else this.loops.set(name, this.clock.after(ms, tick));
   }
 
+  /** Work nobody waits for. A fault in one job's must not end the process and every other job with it. */
+  private inBackground(work: Promise<void>, what: string): void {
+    work.catch((thrown: unknown) => this.onProblem(`${what}: ${messageOf(thrown)}`));
+  }
+
+  // ---- after a restart -------------------------------------------------------------------------
+
+  private restore(): void {
+    for (const record of this.ledger.seen()) {
+      const { job_id, sha256, until_ms } = record;
+      this.begun.set(job_id, record);
+      if (record.over !== true && record.starts !== undefined) this.cut.add(job_id);
+      this.jobShas.set(job_id, sha256);
+      this.rememberUntil.set(job_id, until_ms);
+      this.answers.set(job_id, null);
+    }
+    for (const stored of this.ledger.works()) {
+      // It has a result, so its run ended, even if the donor stopped before noting it.
+      this.runOver(stored.job_id);
+      try {
+        this.takeUp(stored);
+      } catch (thrown) {
+        this.onProblem(`job ${stored.job_id}, kept from before the donor stopped, cannot be taken up: ${messageOf(thrown)}`);
+        this.inLedger(() => this.ledger.dropWork(stored.job_id));
+      }
+    }
+    // At once: the lease has been silent since the donor stopped.
+    this.beatAll();
+  }
+
+  private takeUp(stored: StoredWork): void {
+    const taken = this.open(stored.job);
+    const { job, sha256 } = taken;
+    const result = resultInfo(stored.result);
+    if (result.key !== this.key.id) throw new Error('its result is signed with another key');
+    this.remember(job, sha256);
+    const work = this.newWork(job, stored.job, this.workspaces.reopen?.(job.job_id) ?? null, stored.lease_id);
+    // The node takes only a counter above the last one it saw, which nobody wrote down. The time is
+    // above any count of beats, and above the time of an earlier restart.
+    work.lease!.counter = this.clock.nowMs();
+    work.seq = stored.seq;
+    work.phase = stored.phase;
+    work.sinceMs = stored.at_ms;
+    work.handled = new Set(stored.handled);
+    work.result = this.keep(job, stored.result);
+    this.works.set(job.job_id, work);
+    if (stored.phase === 'idle') {
+      if (work.workspace === null || misfitReason(job, this.policy) !== null) return this.drop(work);
+      this.dropWhenIdleFor(work, this.policy.keep_idle_ms - (this.clock.nowMs() - stored.at_ms));
+    } else this.sendResult(work);
+    this.onEvent({ ...this.about(job), kind: 'restored', phase: stored.phase });
+  }
+
+  /** What the ledger must hold of the work from now on. */
+  private store(work: Work): void {
+    const { job, phase, result } = work;
+    if (result === null || (phase !== 'sending' && phase !== 'idle')) return;
+    this.inLedger(() =>
+      this.ledger.putWork({
+        job_id: job.job_id,
+        job: work.envelope,
+        lease_id: work.lastLeaseId,
+        seq: work.seq,
+        phase,
+        at_ms: work.sinceMs,
+        result: result.envelope,
+        handled: [...work.handled],
+      }),
+    );
+  }
+
+  /** A ledger that cannot be written costs what a restart would lose, not the work in hand. */
+  private inLedger(write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch (thrown) {
+      this.onProblem(`the ledger could not be written; a restart now would lose work: ${messageOf(thrown)}`);
+      return false;
+    }
+  }
+
+  /** The job's run ended: a restart from here on never begins it again. */
+  private runOver(jobId: string): void {
+    this.cut.delete(jobId);
+    const record = this.begun.get(jobId);
+    if (record === undefined || record.over === true) return;
+    const over = { ...record, over: true };
+    this.begun.set(jobId, over);
+    this.inLedger(() => this.ledger.see(over));
+  }
+
+  /**
+   * Null when a job the donor's own stop cut short may be begun again; else why not. Counted here,
+   * never by the attempt the lease names: the node sets that one, and it could go on for ever.
+   */
+  private notAgain(job: Job): string | null {
+    const lost = 'this donor began the job before and no longer has its result';
+    const record = this.begun.get(job.job_id);
+    if (!this.cut.has(job.job_id) || record?.starts === undefined || record.starts >= job.attempts) return lost;
+    if (this.earlierRunOver(record.sandbox)) return null;
+    return `${lost}; it was cut when the donor stopped, and what it started may still be running there, so it is not begun again`;
+  }
+
+  /** Checks a job envelope and opens it if it is sealed, keeping what its result will be sealed with. */
+  private open(envelope: unknown): ReturnType<typeof takeJob> {
+    const taken = takeJob(envelope, this.box, this.inputs);
+    const known = this.jobShas.get(taken.job.job_id);
+    // Kept from the first time on: the follow-up being answered is noted there. Never for other bytes.
+    if (taken.sealing !== null && (known === undefined || known === taken.sha256) && !this.sealings.has(taken.job.job_id)) {
+      this.sealings.set(taken.job.job_id, taken.sealing);
+    }
+    return taken;
+  }
+
+  private remember(job: Job, sha256: string): void {
+    this.jobShas.set(job.job_id, sha256);
+    this.rememberUntil.set(job.job_id, job.expires_at_ms + CLOCK_SKEW_MS);
+  }
+
+  private forgetExpired(): void {
+    const now = this.clock.nowMs();
+    for (const [jobId, until] of this.rememberUntil) {
+      if (until >= now || this.works.has(jobId)) continue;
+      this.rememberUntil.delete(jobId);
+      this.jobShas.delete(jobId);
+      this.sealings.delete(jobId);
+      this.answers.delete(jobId);
+      this.begun.delete(jobId);
+      this.cut.delete(jobId);
+      this.inLedger(() => this.ledger.forget(jobId));
+    }
+  }
+
   // ---- claim -----------------------------------------------------------------------------------
 
   /**
@@ -272,6 +463,8 @@ export class Donor {
    */
   private async claimOnce(): Promise<void> {
     this.reloadPolicy();
+    this.startWaiting();
+    this.forgetExpired();
     if (this.claiming) return;
     this.claiming = true;
     try {
@@ -294,7 +487,8 @@ export class Donor {
 
   /**
    * The next offer and every job from here on go by the new policy; a run keeps the one it started
-   * with. Work not begun, and workspaces kept only for a follow-up, go when the new policy no
+   * with, unless its project was taken out: that is trust taken back, so it is stopped at once and its
+   * result says so. Work not begun, and workspaces kept only for a follow-up, go when the new policy no
    * longer allows their job. A follow-up that comes for one is carried on elsewhere by its bridge,
    * as for any donor that is gone; a `refused` answer would send the job's first turn round again.
    */
@@ -303,13 +497,25 @@ export class Donor {
     if (next === null) return;
     this.policy = next;
     for (const work of [...this.works.values()]) {
-      if (work.phase !== 'idle' && work.phase !== 'waiting') continue;
       const reason = misfitReason(work.job, next);
+      if (work.phase === 'running' && reason === 'policy_project') this.withdraw(work);
+      if (work.phase !== 'idle' && work.phase !== 'waiting') continue;
       if (reason === null) continue;
       if (work.phase === 'waiting' && work.lease !== null) {
         this.sendAside(work.lease.id, work.job.project, this.keep(work.job, this.refusal(work.job, 'refused', reason)));
       }
       this.drop(work);
+    }
+  }
+
+  private withdraw(work: Work): void {
+    if (work.stopFor === 'cancel' || work.stopFor === 'withdrawn') return;
+    work.stopFor = 'withdrawn';
+    this.onEvent({ ...this.about(work.job), kind: 'withdrawn' });
+    try {
+      work.handle?.stop();
+    } catch (thrown) {
+      this.onProblem(`stopping job ${work.job.job_id}: ${messageOf(thrown)}`);
     }
   }
 
@@ -338,19 +544,20 @@ export class Donor {
   }
 
   /**
-   * What to do with a job the node handed out. Never a second run: a job this donor has, or has
-   * had, is answered from what it already holds.
+   * What to do with a job the node handed out. A job this donor has, or has had, is answered from
+   * what it already holds; only one its own restart cut short may run again.
    */
   private take(answer: ClaimAnswer): void {
     let job: Job;
+    let unreadable: string | null;
     try {
-      const opened = openAs('job', answer.job);
-      job = opened.payload;
+      const opened = this.open(answer.job);
+      ({ job, unreadable } = opened);
       assertNotExpired(job.expires_at_ms, this.clock.nowMs());
       const known = this.jobShas.get(job.job_id);
       // The same job_id with other bytes is not the job this donor ran: answer nothing.
       if (known !== undefined && known !== opened.sha256) return;
-      this.jobShas.set(job.job_id, opened.sha256);
+      this.remember(job, opened.sha256);
     } catch {
       // A job that does not verify is never run, and there is nobody to answer: its lease runs out.
       return;
@@ -367,18 +574,29 @@ export class Donor {
       }
       work.lease = lease;
       work.lastLeaseId = lease.id;
-      if (work.phase === 'sending' && !work.delivering) void this.deliver(work);
+      this.store(work);
+      if (work.phase === 'sending' && !work.delivering) this.sendResult(work);
       return;
     }
-    if (this.ledger.has(job.job_id)) {
-      const kept = this.ledger.get(job.job_id) ?? this.keep(job, this.refusal(job, 'failed', 'donor_error'));
-      this.sendAside(lease.id, job.project, kept);
-      return;
+    if (this.answers.has(job.job_id)) {
+      const earlier = this.answers.get(job.job_id) ?? null;
+      const why = earlier === null ? this.notAgain(job) : null;
+      if (earlier !== null || why !== null) {
+        this.sendAside(lease.id, job.project, earlier ?? this.keep(job, this.refusal(job, 'failed', 'donor_error', why ?? '')));
+        return;
+      }
     }
     const reason = misfitReason(job, this.policy);
     if (reason !== null) {
       this.onEvent({ ...this.about(job), kind: 'refused', reason });
       this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', reason)));
+      return;
+    }
+    if (unreadable !== null) {
+      // Sealed for other donors, or not what its clear part says: another donor may open it.
+      this.onProblem(`job ${job.job_id} cannot be opened here: ${unreadable}`);
+      this.onEvent({ ...this.about(job), kind: 'refused', reason: 'sealed_unreadable' });
+      this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', 'sealed_unreadable')));
       return;
     }
     // Handed out just before this donor paused the CLI the job needs.
@@ -389,14 +607,22 @@ export class Donor {
       this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', 'policy_adapter', said)));
       return;
     }
-    this.begin(job, lease, pause?.until_ms ?? null);
+    // The slots are the donor's to give, whatever the node hands out. An honest node can still be one
+    // job over (a follow-up took the slot while the claim was on its way): that one waits, holding its
+    // lease, since refusing it would bar this donor from it for good and silence would cost it an
+    // attempt. Any more is not answered, and its lease runs out.
+    if (this.freeSlots() < 0) {
+      this.onProblem(`the node handed out job ${job.job_id} with no slot free: left alone`);
+      return;
+    }
+    this.begin(job, answer.job, lease, pause?.until_ms ?? null);
   }
 
   /** The pause of the CLI the job would run on, when every CLI it accepts here is paused. */
   private pauseFor(job: Job): Pause | null {
     if (job.run.kind !== 'agent') return null;
     const paused = this.paused();
-    const usable = job.run.adapters.filter((name) => this.policy.adapters.includes(name));
+    const usable = adaptersFor(job, this.policy);
     const pauses = usable.map((name) => paused.find((pause) => pause.adapter === name));
     if (pauses.length === 0 || pauses.some((pause) => pause === undefined)) return null;
     // Waiting is worth it only for one that ends by itself; the soonest of those.
@@ -421,27 +647,36 @@ export class Donor {
 
   /**
    * `waitUntil`: the job's CLI is rate limited until then. The lease is held and beaten in phase
-   * `starting`, saying why, and the run starts when the pause ends; nothing is in the ledger yet,
+   * `starting`, saying why, and the run starts when the pause ends, as it does for a job that waits
+   * for a slot; it does not count as run yet,
    * so a lease lost meanwhile drops the work and the job may come back here or go elsewhere.
    */
-  private begin(job: Job, lease: Lease, waitUntil: number | null = null): void {
+  private begin(job: Job, envelope: Envelope, lease: Lease, waitUntil: number | null = null): void {
     let workspace: Workspace;
     try {
       workspace = this.workspaces.create(job.job_id);
     } catch (thrown) {
-      // Never run, and never to be run here: the job_id stays in the ledger with this answer.
-      this.ledger.set(job.job_id, null);
+      // Never run, and never to be run here: the job_id stays with this answer.
+      this.answers.set(job.job_id, null);
       const kept = this.keep(job, this.refusal(job, 'failed', 'donor_error', messageOf(thrown)));
       this.sendAside(lease.id, job.project, kept);
       return;
     }
-    const work: Work = {
+    const work = this.newWork(job, envelope, workspace, lease.id);
+    this.works.set(job.job_id, work);
+    if (waitUntil !== null) this.waitThenRun(work, waitUntil);
+    else this.runOnceFree(work);
+  }
+
+  private newWork(job: Job, envelope: Envelope, workspace: Workspace | null, leaseId: string): Work {
+    return {
       job,
+      envelope,
       workspace,
-      lease,
-      lastLeaseId: lease.id,
+      lease: { id: leaseId, counter: 0 },
+      lastLeaseId: leaseId,
       seq: 0,
-      phase: waitUntil === null ? 'running' : 'waiting',
+      phase: 'waiting',
       sinceMs: this.clock.nowMs(),
       outputAtMs: null,
       tail: '',
@@ -453,16 +688,53 @@ export class Donor {
       handled: new Set(),
       acks: new Set(),
       cancelled: false,
+      needsSlot: false,
       timers: new Map(),
     };
-    this.works.set(job.job_id, work);
-    if (waitUntil !== null) {
-      this.waitThenRun(work, waitUntil);
+  }
+
+  /** The job's first run, now or once the donor has a slot for it. The work itself counts as taking one. */
+  private runOnceFree(work: Work): void {
+    work.needsSlot = this.freeSlots() < 0;
+    if (work.needsSlot) {
+      work.tail = 'nectary: waiting for a free slot on this donor\n';
       return;
     }
     // Recorded before the run starts, so a job offered again while it runs is never run again.
-    this.ledger.set(job.job_id, null);
+    const { job } = work;
+    this.answers.set(job.job_id, null);
+    const earlier = this.begun.get(job.job_id)?.starts ?? 0;
+    const sandbox = this.runner.sandboxFor?.(this.runnable(job, false));
+    const record: SeenJob = {
+      job_id: job.job_id,
+      sha256: this.jobSha(job),
+      until_ms: job.expires_at_ms + CLOCK_SKEW_MS,
+      starts: earlier + 1,
+      ...(sandbox === undefined ? {} : { sandbox }),
+    };
+    const noted = this.inLedger(() => this.ledger.see(record));
+    if (!noted && earlier > 0) {
+      // Not counted, it could be begun again at every restart, past what the project signed for.
+      const said = 'this donor began the job before, and could not note on its disk that it begins it again';
+      const { lease } = work;
+      this.drop(work);
+      if (lease !== null) this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'failed', 'donor_error', said)));
+      return;
+    }
+    this.begun.set(job.job_id, record);
+    this.cut.delete(job.job_id);
     this.runOnce(work);
+  }
+
+  /** Runs the work that was only waiting for a slot, if there is one now. */
+  private startWaiting(): void {
+    for (const work of [...this.works.values()]) {
+      if (!work.needsSlot || work.cancelled || this.freeSlots() < 0) continue;
+      const until = this.pauseFor(work.job)?.until_ms ?? null;
+      work.needsSlot = false;
+      if (until !== null) this.waitThenRun(work, until);
+      else this.runOnceFree(work);
+    }
   }
 
   private waitThenRun(work: Work, until: number): void {
@@ -476,8 +748,7 @@ export class Donor {
         // Another limit since may have pushed the pause further.
         const still = this.pauseFor(work.job);
         if (still !== null && still.until_ms !== null && still.until_ms > this.clock.nowMs()) return this.waitThenRun(work, still.until_ms);
-        this.ledger.set(work.job.job_id, null);
-        this.runOnce(work);
+        this.runOnceFree(work);
       }),
     );
   }
@@ -491,6 +762,7 @@ export class Donor {
     this.onEvent({ ...this.about(work.job), kind: 'started', seq: work.seq });
     let handle: RunHandle;
     try {
+      if (work.workspace === null) throw new Error('the job has no workspace here');
       handle = this.runner.run(this.runnable(work.job, followup !== undefined), work.workspace, (chunk) => {
         work.tail = (work.tail + chunk).slice(-TAIL_CHARS);
         work.outputAtMs = this.clock.nowMs();
@@ -520,7 +792,7 @@ export class Donor {
    */
   private runnable(job: Job, followup: boolean): Job {
     if (job.run.kind !== 'agent') return job;
-    const listed = job.run.adapters.filter((name) => this.policy.adapters.includes(name));
+    const listed = adaptersFor(job, this.policy);
     const out = new Set(followup ? [] : this.paused().map((pause) => pause.adapter));
     const ready = listed.filter((name) => !out.has(name));
     return { ...job, run: { ...job.run, adapters: ready.length > 0 ? ready : listed } };
@@ -544,9 +816,9 @@ export class Donor {
           message: messageOf(thrown).slice(-SHORT_MESSAGE_CHARS),
           finished_at_ms: now,
         };
-        work.result = this.keep(work.job, seal('result', draft, this.key));
+        work.result = this.keep(work.job, signResult(draft, this.sealings.get(work.job.job_id) ?? null, this.key, this.random));
         this.built(work, draft, startedAt);
-        void this.deliver(work);
+        this.sendResult(work);
       } catch {
         // Not even a bare failure could be signed: nothing can be sent, so nothing is held.
         this.drop(work);
@@ -556,40 +828,62 @@ export class Donor {
 
   private finished(work: Work, outcome: RunOutcome, startedAt: number): void {
     if (work.stopFor === 'cancel' || this.works.get(work.job.job_id) !== work) return;
+    if (work.stopFor === 'withdrawn') return this.endWithdrawn(work, startedAt);
     const collectAt = this.clock.nowMs();
     const draft = this.resultOf(work, outcome, startedAt);
     this.notePause(work.job, draft);
-    const { files, blobs } = this.collect(work);
+    const out = this.collect(work);
     // The runner says how long the inputs took; the rest, up to collecting out/, is the work.
     const fetchMs = Math.min(Math.max(0, outcome.fetch_ms ?? 0), collectAt - startedAt);
     const timings = { fetch_ms: fetchMs, start_ms: 0, run_ms: collectAt - startedAt - fetchMs, collect_ms: this.clock.nowMs() - collectAt };
     let final: ResultDraft = { ...draft, timings, finished_at_ms: this.clock.nowMs() };
     // The limits hold whatever the status: a failed or stopped run ships out/ too, within them.
-    const fits =
-      files.length <= MAX_RESULT_FILES &&
-      files.every((file) => isSafeRelativePath(file.name)) &&
-      files.reduce((sum, file) => sum + file.size, 0) <= work.job.needs.max_out_bytes;
-    final = fits ? { ...final, files, refs: refsIn(blobs, files) } : withoutFiles(final);
-    if (final.status === 'done' && work.job.run.kind === 'agent' && files.length === 0 && final.message === '') {
+    final = out === null ? withoutFiles(final) : { ...final, files: out.files, refs: out.refs };
+    if (final.status === 'done' && work.job.run.kind === 'agent' && out?.files.length === 0 && final.message === '') {
       final = { ...final, status: 'failed', reason: 'agent_no_output' };
     }
     const { envelope, withFiles } = this.sign(final);
-    work.result = this.keep(work.job, envelope, withFiles ? blobs : new Map());
-    this.built(work, openAs('result', envelope).payload, startedAt);
-    void this.deliver(work);
+    work.result = this.keep(work.job, envelope, withFiles && out !== null ? out.unsaved : new Map());
+    this.built(work, resultInfo(envelope), startedAt);
+    this.sendResult(work);
   }
 
-  private built(work: Work, result: Pick<ResultDraft, 'status' | 'reason'>, startedAt: number): void {
-    this.setPhase(work, 'sending');
+  /** Nothing of a withdrawn project's run is collected, and its folder goes before the node answers. */
+  private endWithdrawn(work: Work, startedAt: number): void {
+    const now = this.clock.nowMs();
+    const draft: ResultDraft = {
+      ...this.draft(work.job, work.seq, startedAt),
+      status: 'failed',
+      reason: 'cancelled',
+      message: 'the donor withdrew this project from its policy while the job ran, so the job was stopped',
+      timings: { run_ms: now - startedAt },
+    };
+    work.result = this.keep(work.job, this.sign(draft).envelope);
+    work.workspace = null;
+    this.dropWorkspace(work.job.job_id);
+    this.stored(work);
+    this.sendResult(work);
+  }
+
+  private built(work: Work, result: { status: ResultStatus; reason?: AnyReason }, startedAt: number): void {
+    this.stored(work);
     const ran_ms = this.clock.nowMs() - startedAt;
     const reason = result.reason === undefined ? {} : { reason: result.reason };
     this.onEvent({ ...this.about(work.job), kind: 'ended', seq: work.seq, status: result.status, ...reason, ran_ms });
   }
 
+  /** The run is over and its result is what is left to send. */
+  private stored(work: Work): void {
+    this.setPhase(work, 'sending');
+    this.store(work);
+    // After the result is stored: stopped in between, the donor finds the result.
+    this.runOver(work.job.job_id);
+  }
+
   /** A provider that refused the run takes its adapter out of the offer; one that served it resets the backoff. */
   private notePause(job: Job, draft: ResultDraft): void {
     if (job.run.kind !== 'agent') return;
-    const adapter = draft.claimed?.adapter ?? job.run.adapters.find((name) => this.policy.adapters.includes(name));
+    const adapter = draft.claimed?.adapter ?? adaptersFor(job, this.policy)[0];
     if (adapter === undefined) return;
     if (draft.status === 'done') this.pauses.reached(adapter);
     else this.pauses.note(adapter, draft.reason, this.clock.nowMs());
@@ -624,16 +918,47 @@ export class Donor {
     }
   }
 
-  private collect(work: Work): { files: Array<{ name: string; size: number; sha256: string }>; blobs: Map<string, Uint8Array> } {
-    const blobs = new Map<string, Uint8Array>();
-    const files = work.workspace.listOut().flatMap((name) => {
-      const bytes = work.workspace.readOut(name);
-      if (bytes === null) return [];
+  /**
+   * The files of `out/`, or null when they are over a limit. Measured first: what does not fit is
+   * never read. Each goes to the ledger as it is read, so they are never all in memory.
+   */
+  private collect(work: Work): Collected | null {
+    const { workspace } = work;
+    if (workspace === null) return { files: [], refs: [], unsaved: new Map() };
+    const listed = workspace.listOut(MAX_RESULT_FILES);
+    let left = work.job.needs.max_out_bytes;
+    const fits =
+      listed.length <= MAX_RESULT_FILES &&
+      listed.every((file) => isSafeRelativePath(file.name)) &&
+      listed.reduce((sum, file) => sum + file.size, 0) <= left;
+    if (!fits) return null;
+    const out: Collected = { files: [], refs: [], unsaved: new Map() };
+    const sealing = this.sealings.get(work.job.job_id) ?? null;
+    sealing?.files.clear();
+    for (const { name } of listed) {
+      let bytes: Uint8Array | null;
+      try {
+        bytes = workspace.readOut(name, left);
+      } catch (thrown) {
+        // Grown since it was measured, by a process the job left behind.
+        if (thrown instanceof NectaryError && thrown.code === 'too_large') return null;
+        throw thrown;
+      }
+      if (bytes === null) continue;
+      left -= bytes.length;
       const sha256 = sha256Hex(bytes);
-      blobs.set(sha256, bytes);
-      return [{ name, size: bytes.length, sha256 }];
-    });
-    return { files, blobs };
+      // What is kept, and later uploaded, is the file as the node may hold it: sealed, for a sealed job.
+      let kept = { hash: sha256, content: bytes };
+      if (sealing !== null && sealing.jobKey !== null) {
+        const sealed = sealOutFile(bytes, this.random);
+        sealing.files.set(name, { stored: sealed.stored, key: sealed.key });
+        kept = { hash: sealed.stored, content: sealed.bytes };
+      }
+      if (!this.inLedger(() => this.ledger.putFile(work.job.job_id, kept.hash, kept.content))) out.unsaved.set(kept.hash, kept.content);
+      out.files.push({ name, size: bytes.length, sha256 });
+      if (name === 'result.json') out.refs = refsIn(bytes);
+    }
+    return out;
   }
 
   // ---- deliver ---------------------------------------------------------------------------------
@@ -642,6 +967,10 @@ export class Donor {
    * Sends the work's result until the node takes it, on whatever lease the work has by then: the
    * live one, else the last one, where the node takes it as late if nobody else has the job.
    */
+  private sendResult(work: Work): void {
+    this.inBackground(this.deliver(work), `sending the result of job ${work.job.job_id}`);
+  }
+
   private async deliver(work: Work): Promise<void> {
     const kept = work.result;
     if (kept === null || work.delivering) return;
@@ -651,7 +980,7 @@ export class Donor {
         const leaseId = work.lease?.id ?? work.lastLeaseId;
         const outcome = await this.send(leaseId, work.job.project, kept);
         if (this.works.get(work.job.job_id) !== work) return;
-        if (outcome === 'accepted') return this.accepted(work);
+        if (outcome === 'accepted') return this.accepted(work, kept);
         if (outcome === 'refused') return this.drop(work);
         // The lease is over. A newer one may have come meanwhile: try there. Else hold the result
         // for the node to hand the job back, for a while.
@@ -667,17 +996,25 @@ export class Donor {
     }
   }
 
-  private accepted(work: Work): void {
+  private accepted(work: Work, kept: KeptResult): void {
+    kept.unsaved.clear();
     const keepsWorkspace =
       work.result?.status === 'done' &&
       work.job.run.kind === 'agent' &&
       work.lease !== null &&
+      work.workspace !== null &&
       !work.cancelled &&
       misfitReason(work.job, this.policy) === null;
-    if (!keepsWorkspace) return this.drop(work);
+    if (!keepsWorkspace) return this.drop(work, true);
     this.setPhase(work, 'idle');
+    this.store(work);
+    this.startWaiting();
+    this.dropWhenIdleFor(work, this.policy.keep_idle_ms);
+  }
+
+  private dropWhenIdleFor(work: Work, ms: number): void {
     const seq = work.seq;
-    this.setTimer(work, 'idle', this.policy.keep_idle_ms, () => {
+    this.setTimer(work, 'idle', Math.max(0, ms), () => {
       if (work.phase === 'idle' && work.seq === seq) this.drop(work);
     });
   }
@@ -708,17 +1045,21 @@ export class Donor {
         if (error.code === 'missing_blobs') {
           const missing = (error.details as { sha256?: unknown }).sha256;
           const hashes = Array.isArray(missing) ? missing.filter((hash): hash is string => typeof hash === 'string') : [];
-          const absent = hashes.filter((hash) => !kept.blobs.has(hash));
-          if (absent.length > 0) return 'refused';
+          // Whether the donor has them is known as each is read: they may not all fit in memory.
           // Uploaded and still missing: the node is not keeping them. Wait before trying again.
           const key = [...hashes].sort().join(',');
           sameMissing = key === lastMissing ? sameMissing + 1 : 1;
           lastMissing = key;
           if (sameMissing >= 2) await this.sleep(this.retry.maxMs);
-          try {
-            for (const hash of hashes) await this.withRetry(() => this.link.putBlob(project, hash, kept.blobs.get(hash)!));
-          } catch {
-            await this.sleep(this.retry.maxMs);
+          for (const hash of hashes) {
+            const bytes = kept.unsaved.get(hash) ?? this.ledger.getFile(kept.job_id, hash);
+            if (bytes === null) return 'refused';
+            try {
+              await this.withRetry(() => this.link.putBlob(project, hash, bytes));
+            } catch {
+              await this.sleep(this.retry.maxMs);
+              break;
+            }
           }
           continue;
         }
@@ -730,7 +1071,7 @@ export class Donor {
   // ---- heartbeat -------------------------------------------------------------------------------
 
   private beatAll(): void {
-    for (const work of this.works.values()) if (work.lease !== null && !work.beating) void this.beat(work, work.lease);
+    for (const work of this.works.values()) if (work.lease !== null && !work.beating) this.inBackground(this.beat(work, work.lease), `heartbeat of job ${work.job.job_id}`);
   }
 
   /** One beat, not retried: the next period sends a newer one, which is the retry. */
@@ -767,14 +1108,21 @@ export class Donor {
   private progress(work: Work): Progress {
     switch (work.phase) {
       case 'waiting':
-        return { phase: 'starting', tail: work.tail };
+        return { phase: 'starting', ...this.tailOf(work) };
       case 'running':
-        return { phase: 'running', tail: work.tail };
+        return { phase: 'running', ...this.tailOf(work) };
       case 'sending':
-        return { phase: 'collecting', tail: work.tail };
+        return { phase: 'collecting', ...this.tailOf(work) };
       case 'idle':
         return { phase: 'idle' };
     }
+  }
+
+  /** What the work last printed, as the node may carry it: sealed for the project when the job is. */
+  private tailOf(work: Work): Pick<Progress, 'tail' | 'sealed_tail'> {
+    const sealing = this.sealings.get(work.job.job_id);
+    if (sealing === undefined) return { tail: work.tail };
+    return { sealed_tail: sealedTail(sealing, work.job.job_id, this.key.id, work.tail, this.random) };
   }
 
   /**
@@ -805,8 +1153,10 @@ export class Donor {
       work.handle?.stop();
       return sha;
     }
-    if (opened.kind === 'followup') {
-      const followup = opened.payload;
+    if (opened.kind === 'followup' || opened.kind === 'sealed_followup') {
+      const sealing = this.sealings.get(work.job.job_id) ?? null;
+      const followup = takeFollowup(envelope, sealing);
+      if (followup === null) return null;
       if (work.phase !== 'idle' || followup.seq !== work.seq + 1) return null;
       // It must continue from the result this donor delivered, and still be wanted.
       if (work.result === null || followup.prev_result !== work.result.sha256) return null;
@@ -818,7 +1168,10 @@ export class Donor {
       work.handled.add(sha);
       work.acks.add(sha);
       work.seq = followup.seq;
+      if (sealing !== null) sealing.followup = sha;
       work.result = null;
+      // From here the workspace is no longer the one that result left: a restart cannot carry on from it.
+      this.inLedger(() => this.ledger.dropWork(work.job.job_id));
       this.runOnce(work, followup);
       return sha;
     }
@@ -840,9 +1193,9 @@ export class Donor {
   }
 
   /** A result for work that never ran here: refused by policy, or a run whose result is gone. */
-  private refusal(job: Job, status: 'refused' | 'failed', reason: Reason, message = ''): Envelope {
+  private refusal(job: Job, status: 'refused' | 'failed', reason: AnyReason, message = ''): Envelope {
     const now = this.clock.nowMs();
-    const draft: ResultDraft = { ...this.draft(job, 0, now), status, reason, finished_at_ms: now };
+    const draft: AnyResultDraft = { ...this.draft(job, 0, now), status, reason, finished_at_ms: now };
     return this.sign({ ...draft, message: message.slice(-SHORT_MESSAGE_CHARS) }).envelope;
   }
 
@@ -850,19 +1203,20 @@ export class Donor {
    * Signs the result, giving up what makes it unsignable one step at a time: refs the schema
    * refuses (from `out/result.json`), then a message too long for the payload, then the files.
    */
-  private sign(draft: ResultDraft): { envelope: Envelope; withFiles: boolean } {
+  private sign(draft: AnyResultDraft): { envelope: Envelope; withFiles: boolean } {
     const noRefs = { ...draft, refs: [] };
     const short = { ...noRefs, message: (draft.message ?? '').slice(-SHORT_MESSAGE_CHARS) };
-    const tries: Array<[ResultDraft, boolean]> = [
+    const tries: Array<[AnyResultDraft, boolean]> = [
       [draft, true],
       [noRefs, true],
       [short, true],
-      [withoutFiles(short), false],
+      [withoutFiles(short as ResultDraft), false],
     ];
+    const sealing = this.sealings.get(draft.job_id) ?? null;
     let last: unknown;
     for (const [candidate, withFiles] of tries) {
       try {
-        return { envelope: seal('result', candidate, this.key), withFiles };
+        return { envelope: signResult(candidate, sealing, this.key, this.random), withFiles };
       } catch (thrown) {
         last = thrown;
       }
@@ -870,15 +1224,15 @@ export class Donor {
     throw last;
   }
 
-  private keep(job: Job, envelope: Envelope, blobs = new Map<string, Uint8Array>()): KeptResult {
-    const { payload, sha256 } = openAs('result', envelope);
-    const kept: KeptResult = { envelope, sha256, status: payload.status, seq: payload.seq, blobs };
-    this.ledger.delete(job.job_id);
-    this.ledger.set(job.job_id, kept);
+  private keep(job: Job, envelope: Envelope, unsaved = new Map<string, Uint8Array>()): KeptResult {
+    const { sha256, status, seq, hasFiles } = resultInfo(envelope);
+    const kept: KeptResult = { job_id: job.job_id, envelope, sha256, status, seq, hasFiles, unsaved };
+    this.answers.delete(job.job_id);
+    this.answers.set(job.job_id, kept);
     // The oldest results are forgotten first; their job_ids stay, so they are never run again.
-    const withResult = [...this.ledger.entries()].filter(([, value]) => value !== null);
+    const withResult = [...this.answers].filter(([, value]) => value !== null);
     for (const [jobId] of withResult.slice(0, Math.max(0, withResult.length - this.keepResults))) {
-      this.ledger.set(jobId, null);
+      this.answers.set(jobId, null);
     }
     return kept;
   }
@@ -890,12 +1244,30 @@ export class Donor {
     return sha;
   }
 
-  private drop(work: Work): void {
+  private drop(work: Work, delivered = false): void {
     if (this.works.get(work.job.job_id) !== work) return;
     this.works.delete(work.job.job_id);
+    this.inLedger(() => this.ledger.dropWork(work.job.job_id));
+    // Stopped here on purpose, not cut by a restart.
+    if (work.phase === 'running') this.runOver(work.job.job_id);
+    // Its files go with it, so if the node never took them the result cannot answer the job again.
+    if (work.phase === 'sending' && !delivered && work.result?.hasFiles === true) this.answers.set(work.job.job_id, null);
     for (const cancel of work.timers.values()) cancel();
-    work.handle?.stop();
-    this.workspaces.drop(work.job.job_id);
+    try {
+      work.handle?.stop();
+    } catch (thrown) {
+      this.onProblem(`stopping job ${work.job.job_id}: ${messageOf(thrown)}`);
+    }
+    this.dropWorkspace(work.job.job_id);
+    this.startWaiting();
+  }
+
+  private dropWorkspace(jobId: string): void {
+    try {
+      this.workspaces.drop(jobId);
+    } catch (thrown) {
+      this.onProblem(`dropping the workspace of job ${jobId}: ${messageOf(thrown)}`);
+    }
   }
 
   private sleep(ms: number): Promise<void> {
@@ -930,15 +1302,19 @@ function withoutFiles(draft: ResultDraft): ResultDraft {
   return { ...bare, status: 'failed', reason: 'out_too_large' };
 }
 
+/** What `out/` holds, already in the ledger but for the files it could not take. */
+interface Collected {
+  files: Array<OutFile & { sha256: string }>;
+  refs: Array<{ kind: string }>;
+  unsaved: Map<string, Uint8Array>;
+}
+
 function text(value: string): string {
   return value.slice(-MAX_TEXT_CHARS);
 }
 
 /** The refs a job declared in `out/result.json`, if that file holds `{"refs": [...]}`. */
-function refsIn(blobs: Map<string, Uint8Array>, files: Array<{ name: string; sha256: string }>): Array<{ kind: string }> {
-  const file = files.find((candidate) => candidate.name === 'result.json');
-  const bytes = file === undefined ? undefined : blobs.get(file.sha256);
-  if (bytes === undefined) return [];
+function refsIn(bytes: Uint8Array): Array<{ kind: string }> {
   try {
     const parsed = JSON.parse(fromUtf8(bytes)) as { refs?: unknown };
     return Array.isArray(parsed.refs) ? (parsed.refs as Array<{ kind: string }>) : [];

@@ -12,13 +12,26 @@ import { CLOCK_SKEW_MS, MAX_PAYLOAD_BYTES } from './limits.ts';
 import {
   CancelSchema,
   FollowupSchema,
+  FollowupSecretSchema,
   JobSchema,
+  JobSecretSchema,
   ResultSchema,
+  ResultSecretSchema,
+  SealedFollowupSchema,
+  SealedJobSchema,
+  SealedResultSchema,
   type Cancel,
   type Followup,
+  type FollowupSecret,
   type Job,
+  type JobSecret,
   type Result,
+  type ResultSecret,
+  type SealedFollowup,
+  type SealedJob,
+  type SealedResult,
 } from './messages.ts';
+import { openPart, sealPart } from './sealing.ts';
 
 /** `signer` names the payload field that must equal the key that signed the envelope. */
 const KINDS = {
@@ -26,6 +39,9 @@ const KINDS = {
   followup: { type: 'nectary/followup.v1', schema: FollowupSchema, signer: 'project' },
   cancel: { type: 'nectary/cancel.v1', schema: CancelSchema, signer: 'project' },
   result: { type: 'nectary/result.v1', schema: ResultSchema, signer: 'donor' },
+  sealed_job: { type: 'nectary/job.v2', schema: SealedJobSchema, signer: 'project' },
+  sealed_followup: { type: 'nectary/followup.v2', schema: SealedFollowupSchema, signer: 'project' },
+  sealed_result: { type: 'nectary/result.v2', schema: SealedResultSchema, signer: 'donor' },
 } as const;
 
 export type EnvelopeKind = keyof typeof KINDS;
@@ -37,6 +53,9 @@ export interface PayloadByKind {
   followup: Followup;
   cancel: Cancel;
   result: Result;
+  sealed_job: SealedJob;
+  sealed_followup: SealedFollowup;
+  sealed_result: SealedResult;
 }
 
 type DraftByKind = { [K in EnvelopeKind]: z.input<(typeof KINDS)[K]['schema']> };
@@ -187,4 +206,65 @@ export function assertNotExpired(expiresAtMs: number, nowMs: number): void {
       details: { expires_at_ms: expiresAtMs },
     });
   }
+}
+
+// ---- the sealed part of a message --------------------------------------------------------------
+
+const SECRETS = {
+  job: JobSecretSchema,
+  followup: FollowupSecretSchema,
+  result: ResultSecretSchema,
+} as const;
+
+export type SecretKind = keyof typeof SECRETS;
+
+export interface SecretByKind {
+  job: JobSecret;
+  followup: FollowupSecret;
+  result: ResultSecret;
+}
+
+type SecretDraftByKind = { [K in SecretKind]: z.input<(typeof SECRETS)[K]> };
+
+/**
+ * Validates the secret part of a message, fills in defaults and seals it under the job key.
+ * `label` is from `PART`; `nonce` is 12 new bytes from the `Random` port. Returns what goes in
+ * the message's `sealed` field. Throws `bad_request` if the secret is not valid.
+ */
+export function sealSecret<K extends SecretKind>(
+  kind: K,
+  draft: SecretDraftByKind[K],
+  jobKey: Uint8Array,
+  label: string,
+  nonce: Uint8Array,
+): string {
+  const parsed = SECRETS[kind].safeParse(draft);
+  if (!parsed.success) {
+    throw new NectaryError('bad_request', `invalid sealed part of a ${kind}: ${describeIssues(parsed.error)}`);
+  }
+  return toBase64Url(sealPart(jobKey, label, utf8(JSON.stringify(parsed.data)), nonce));
+}
+
+/**
+ * Opens the `sealed` field of a message whose signature was already checked.
+ * Throws `bad_signature` if it does not open with this key under this name: it was changed, or
+ * sealed for something else. Throws `bad_request` if it opens and is not a valid secret.
+ */
+export function openSecret<K extends SecretKind>(kind: K, sealed: string, jobKey: Uint8Array, label: string): SecretByKind[K] {
+  const bytes = fromBase64Url(sealed);
+  const clear = bytes === null ? null : openPart(jobKey, label, bytes);
+  if (clear === null) {
+    throw new NectaryError('bad_signature', `the sealed part of a ${kind} does not open`);
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(fromUtf8(clear));
+  } catch {
+    throw new NectaryError('bad_request', `the sealed part of a ${kind} is not JSON`);
+  }
+  const parsed = SECRETS[kind].safeParse(json);
+  if (!parsed.success) {
+    throw new NectaryError('bad_request', `invalid sealed part of a ${kind}: ${describeIssues(parsed.error)}`);
+  }
+  return parsed.data as SecretByKind[K];
 }

@@ -2,9 +2,10 @@
 // forever. Everything that moves a job (submit, cancel, claim, expiry, results) comes through
 // `applyEvent`, so the timeline and the event list can never disagree with the state.
 
-import { NectaryError, openAs, transition, type Job, type JobEvent } from '../protocol/index.ts';
+import { NectaryError, transition, type JobEvent } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import type { JobRecord, LeaseRecord, Store } from './store.ts';
+import { readJob, type JobView } from './view.ts';
 
 /**
  * Applies `event` to the job through `transition` and stores the outcome together with its event.
@@ -44,10 +45,33 @@ export function mayRetry(store: Store, job: JobRecord): boolean {
   return job.attempts_used < jobPayload(job).attempts && store.listFollowups(job.project, job.job_id).length === 0;
 }
 
-/** The job's own message. Stored envelopes were verified on the way in; this only reads them. */
-export function jobPayload(job: JobRecord): Job {
-  return openAs('job', job.envelope).payload;
+/** Most characters of job payloads kept read, all together. */
+const MAX_READ_CHARS = 64 * 1024 * 1024;
+const read = new Map<string, { payload: JobView; chars: number }>();
+let readChars = 0;
+
+/**
+ * What the node reads of the job's own message. Stored envelopes were verified on the way in, so each is opened once and kept
+ * by its hash: a node with a thousand jobs reads them all at every claim. Not to be changed by callers.
+ */
+export function jobPayload(job: JobRecord): JobView {
+  const known = read.get(job.sha256);
+  if (known !== undefined) return known.payload;
+  const opened = readJob(job.envelope);
+  const chars = job.envelope.payload.length;
+  // Under the hash of what was read, not the one the record claims.
+  read.set(opened.sha256, { payload: opened.view, chars });
+  readChars += chars;
+  for (const [sha256, oldest] of read) {
+    if (readChars <= MAX_READ_CHARS) break;
+    read.delete(sha256);
+    readChars -= oldest.chars;
+  }
+  return opened.view;
 }
+
+/** How long after a timer's work threw (a full disk, say) it is tried again. */
+export const RETRY_FAULT_MS = 10_000;
 
 /**
  * The timers behind every waiting state: a queued job's expiry and a lease's deadline. Each timer
@@ -56,13 +80,17 @@ export function jobPayload(job: JobRecord): Job {
  */
 export class Deadlines {
   private readonly timers = new Map<string, () => void>();
+  /** Deadlines whose work threw and has not gone through since: said once, not at every try. */
+  private readonly failing = new Set<string>();
 
   private readonly store: Store;
   private readonly clock: Clock;
+  private readonly onProblem: (text: string) => void;
 
-  constructor(store: Store, clock: Clock) {
+  constructor(store: Store, clock: Clock, onProblem: (text: string) => void = () => undefined) {
     this.store = store;
     this.clock = clock;
+    this.onProblem = onProblem;
   }
 
   armQueue(job: JobRecord): void {
@@ -75,6 +103,11 @@ export class Deadlines {
 
   armLease(lease: LeaseRecord): void {
     this.arm(leaseKey(lease.lease_id), lease.deadline_ms, () => this.leaseDue(lease.lease_id));
+  }
+
+  /** The lease ends now, as if its donor had gone silent for a whole period. */
+  endLease(leaseId: string): void {
+    this.arm(leaseKey(leaseId), this.clock.nowMs(), () => this.leaseDue(leaseId));
   }
 
   /** Ends the lease's timers: its deadline, its stall watch and its hold. */
@@ -117,18 +150,37 @@ export class Deadlines {
   private arm(name: string, atMs: number, due: () => void): void {
     this.disarm(name);
     const delay = atMs - this.clock.nowMs();
-    if (delay <= 0) {
-      due();
-      return;
-    }
-    const cancel = this.clock.after(delay, () => {
+    if (delay <= 0) this.apply(name, due);
+    else this.applyIn(delay, name, due);
+  }
+
+  private applyIn(delayMs: number, name: string, due: () => void): void {
+    const cancel = this.clock.after(delayMs, () => {
       this.timers.delete(name);
-      due();
+      this.apply(name, due);
     });
     this.timers.set(name, cancel);
   }
 
+  /**
+   * A deadline that could not be stored is applied later, not lost: without it the job would wait
+   * for ever. A new deadline set under the same name meanwhile takes its place.
+   */
+  private apply(name: string, due: () => void): void {
+    try {
+      due();
+      this.failing.delete(name);
+    } catch (thrown) {
+      if (!this.failing.has(name)) {
+        this.onProblem(`deadline of ${name}, tried again every ${RETRY_FAULT_MS / 1000} s: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
+      }
+      this.failing.add(name);
+      this.applyIn(RETRY_FAULT_MS, name, due);
+    }
+  }
+
   private disarm(name: string): void {
+    this.failing.delete(name);
     this.timers.get(name)?.();
     this.timers.delete(name);
   }
@@ -167,12 +219,13 @@ export class Deadlines {
     const lease = this.store.getLease(leaseId);
     if (lease === null || lease.status !== 'active') return;
     const job = this.store.getJob(lease.project, lease.job_id);
-    this.disarmLease(leaseId);
     this.store.transaction(() => {
       this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null });
       if (job === null || (job.state !== 'leased' && job.state !== 'running')) return;
       applyEvent(this.store, this.clock, job, 'lease_expired_final');
     });
+    // Only once stored: a write that failed must leave the lease its other timers.
+    this.disarmLease(leaseId);
   }
 
   /**
@@ -185,8 +238,6 @@ export class Deadlines {
     const lease = this.store.getLease(leaseId);
     if (lease === null || lease.status === 'ended') return;
     const job = this.store.getJob(lease.project, lease.job_id);
-    this.disarmStall(leaseId);
-    this.disarmHold(leaseId);
     const next = this.store.transaction(() => {
       this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null });
       if (lease.status === 'idle') return null;
@@ -194,6 +245,8 @@ export class Deadlines {
       const event = mayRetry(this.store, job) ? 'lease_expired_retry' : 'lease_expired_final';
       return applyEvent(this.store, this.clock, job, event);
     });
+    this.disarmStall(leaseId);
+    this.disarmHold(leaseId);
     if (next?.state === 'queued') this.armQueue(next);
   }
 }

@@ -13,12 +13,13 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
 import {
   agentToolsFor,
   ANY_COMMAND,
+  type AgentAdapter,
   ClaudeAdapter,
   type ClaudeAdapterOptions,
   CodexAdapter,
@@ -35,24 +36,27 @@ import {
   sandboxFor,
   DiskWorkspaces,
   Donor,
+  DiskLedger,
   HostRunner,
   HttpNodeLink,
   parsePolicy,
   PolicyFile,
+  SealedInputs,
+  type Ledger,
   type NodeLink,
   type Policy,
   type Runner,
   type Workspaces,
 } from '../donor/index.ts';
-import type { Job, KeyPair } from '../protocol/index.ts';
+import type { DonorBox, Job, KeyPair } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, flags, isMain, loadKey, onSignal } from './common.ts';
+import { fail, flags, isMain, loadIdentity, onCrash, onSignal } from './common.ts';
 import { donorEventText, donorLines, watchLink } from './donor-view.ts';
 import { openLive } from './screen.ts';
 
 /** What a runner module exports by default: the runner and the workspaces it works in. */
-export type RunnerFactory = (clock: Clock, link: NodeLink) => { runner: Runner; workspaces: Workspaces };
+export type RunnerFactory = (clock: Clock, link: NodeLink) => { runner: Runner; workspaces: Workspaces; ledger?: Ledger; earlierRunOver?: (sandbox: 'docker' | 'host' | undefined) => boolean };
 
 /** Agent CLIs the runner of this machine can drive. */
 export const HOST_ADAPTERS = ['claude', 'kimi', 'codex'];
@@ -65,17 +69,37 @@ export interface HostAgents {
   codex?: Omit<CodexAdapterOptions, 'home'>;
 }
 
+function hostAdapters(agents: HostAgents): AgentAdapter[] {
+  const home = homedir();
+  return [new ClaudeAdapter({ ...agents.claude, home }), new KimiAdapter({ ...agents.kimi, home }), new CodexAdapter({ ...agents.codex, home })];
+}
+
+/**
+ * The policy without the images of the agent CLIs that cannot work in a container as this donor has
+ * them set up, so that none of their jobs is taken for Docker, and what to tell the owner.
+ */
+export function containable(policy: Policy, agents: HostAgents): { policy: Policy; notes: string[] } {
+  const notes: string[] = [];
+  const images = Object.entries(policy.agent_images ?? {}).filter(([name]) => {
+    const contained = hostAdapters(agents).find((adapter) => adapter.name === name)?.contained?.();
+    if (contained === undefined) return true;
+    if (typeof contained === 'string') {
+      notes.push(`agent_images.${name} is not used, so ${name} does not run in Docker: ${contained}`);
+      return false;
+    }
+    if (contained.left.length > 0) notes.push(`${name} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
+    return true;
+  });
+  return { policy: policy.agent_images === undefined ? policy : { ...policy, agent_images: Object.fromEntries(images) }, notes };
+}
+
 /** The runner of this machine: jobs run in Docker or directly, as the policy says, in folders under `work`. */
-export function hostRunner(work: string, agents: HostAgents = {}, policy?: () => Policy): RunnerFactory {
+export function hostRunner(work: string, agents: HostAgents = {}, policy?: () => Policy, onProblem?: (text: string) => void): RunnerFactory {
   return (clock, link) => {
-    const home = homedir();
+    const adapters = hostAdapters(agents);
     const host = new HostRunner({
       clock,
-      adapters: [
-        new ClaudeAdapter({ ...agents.claude, home }),
-        new KimiAdapter({ ...agents.kimi, home }),
-        new CodexAdapter({ ...agents.codex, home }),
-      ],
+      adapters,
       ...(policy === undefined ? {} : { toolsFor: (job: Job) => agentToolsFor(policy(), job) }),
     });
     const cacheBytes = policy?.().cache_bytes;
@@ -84,16 +108,21 @@ export function hostRunner(work: string, agents: HostAgents = {}, policy?: () =>
       blobs: (project, sha256) => link.getBlob(project, sha256),
       random: systemRandom,
       beforeDrop: (dir) => host.forgetSessionIn(dir),
+      ...(onProblem === undefined ? {} : { onProblem }),
       ...(policy === undefined ? {} : { egress: () => policy().egress }),
       ...(cacheBytes === undefined ? {} : { cacheBytes }),
     });
-    const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy });
-    // This donor holds no job yet: every container and folder there is from a run that is over.
+    const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy, adapters });
+    const ledger = new DiskLedger(join(work, 'ledger'), onProblem);
+    // Nothing runs yet: every container there is from a run that is over, and so is every folder but
+    // those of the work the ledger still names.
     // Containers first: one still running would write in its folder as it goes.
-    if (policy !== undefined && offersDocker(policy())) docker?.removeLeftovers();
-    workspaces.removeLeftovers();
-    if (policy === undefined || docker === null) return { runner: host, workspaces };
-    return { runner: new SandboxRunner({ docker, host }, (job) => sandboxFor(job, policy())), workspaces };
+    const containersGone = policy !== undefined && offersDocker(policy()) && docker?.removeLeftovers() === true;
+    // On `host` nothing says whether what a killed donor left running has ended.
+    const earlierRunOver = (sandbox: 'docker' | 'host' | undefined): boolean => sandbox === 'docker' && containersGone;
+    workspaces.removeLeftovers(ledger.works().map((stored) => stored.job_id));
+    if (policy === undefined || docker === null) return { runner: host, workspaces, ledger };
+    return { runner: new SandboxRunner({ docker, host }, (job) => sandboxFor(job, policy()), { clock, maxBytes: () => policy().max_disk_bytes }), workspaces, ledger, earlierRunOver };
   };
 }
 
@@ -103,21 +132,30 @@ function offersDocker(policy: Policy): boolean {
 
 /**
  * What this machine's runners cannot honour, said before the first job rather than as a failed one:
- * Docker runs `command` jobs only, in images pinned by digest, and no agent CLI is driven but those
- * in HOST_ADAPTERS, so a policy that offers more would take jobs it cannot run.
+ * images are pinned by digest, an agent runs in Docker only in an image that carries its CLI, and no
+ * CLI is driven but those in HOST_ADAPTERS, so a policy that offers more would take jobs it cannot run.
  */
 export function hostPolicyProblem(policy: Policy): string | null {
   for (const [project, allowed] of Object.entries(policy.projects)) {
     if (!allowed.sandboxes.includes('docker')) continue;
-    if (policy.images.length === 0) {
+    if (allowed.kinds.includes('command') && policy.images.length === 0) {
       return `projects.${project}.sandboxes offers docker, but images is empty: list at least one image; a job that names none runs in the first`;
     }
-    if (allowed.kinds.includes('agent') && !allowed.sandboxes.includes('host')) {
-      return `projects.${project}: agent jobs run on this machine only, not in Docker yet: take "agent" out of kinds, or add "host" to sandboxes if you trust the project that far`;
+    if (allowed.kinds.includes('agent') && !allowed.sandboxes.includes('host') && !policy.adapters.some((adapter) => (policy.agent_images?.[adapter] ?? []).length > 0)) {
+      return `projects.${project}: no agent CLI of this donor can run in Docker: list in agent_images an image that carries one, for a CLI that has its key in an env file; or take "agent" out of kinds, or add "host" to sandboxes if you trust the project that far`;
     }
   }
-  const loosely = policy.images.find((image) => !isPinnedImage(image));
-  if (loosely !== undefined) return `images: ${loosely} is not pinned: write it as name@sha256:<digest>`;
+  const pinned: Array<[string, string[]]> = [
+    ['images', policy.images],
+    ['relay_image', policy.relay_image === undefined ? [] : [policy.relay_image]],
+    ...Object.entries(policy.agent_images ?? {}).map(([name, images]): [string, string[]] => [`agent_images.${name}`, images]),
+  ];
+  for (const [field, images] of pinned) {
+    const loosely = images.find((image) => !isPinnedImage(image));
+    if (loosely !== undefined) return `${field}: ${loosely} is not pinned: write it as name@sha256:<digest>`;
+  }
+  const unlisted = Object.keys(policy.agent_images ?? {}).find((name) => !policy.adapters.includes(name));
+  if (unlisted !== undefined) return `agent_images.${unlisted}: ${unlisted} is not among adapters`;
   const unknown = policy.adapters.find((adapter) => !HOST_ADAPTERS.includes(adapter));
   if (unknown !== undefined) return `adapters: this donor drives ${HOST_ADAPTERS.join(', ')} only, not ${unknown}`;
   const loose = policy.adapters.find((adapter) => RUN_ANY_COMMAND.includes(adapter));
@@ -142,11 +180,14 @@ export function installedProblem(policy: Policy, codex: string): string | null {
 export interface DonorCommand {
   nodeUrl: string;
   key: KeyPair;
+  /** Opens the jobs sealed for this donor. Without it every sealed job is refused. */
+  box?: DonorBox;
   policy: Policy;
   /** Asked before each claim for the policy the owner changed it to, or null. */
   newPolicy?: () => Policy | null;
   runner: RunnerFactory;
   onEvent?: (event: DonorEvent) => void;
+  onProblem?: (text: string) => void;
   /** Wraps the link to the node, to watch whether it answers. */
   watch?: (link: NodeLink) => NodeLink;
   claimEveryMs?: number;
@@ -156,15 +197,30 @@ export interface DonorCommand {
 export function startDonor(options: DonorCommand): { donor: Donor; stop: () => void } {
   const http = new HttpNodeLink({ url: options.nodeUrl, key: options.key });
   const link = options.watch?.(http) ?? http;
-  const { runner, workspaces } = options.runner(systemClock, link);
+  // Whatever fetches inputs gets a sealed one opened, under its clear hash: the cache holds them clear.
+  const inputs = new SealedInputs();
+  const getBlob = inputs.source((project, sha256) => link.getBlob(project, sha256));
+  const fetching: NodeLink = {
+    claim: (claimId, offer) => link.claim(claimId, offer),
+    heartbeat: (leaseId, beat) => link.heartbeat(leaseId, beat),
+    putBlob: (project, sha256, bytes) => link.putBlob(project, sha256, bytes),
+    getBlob,
+    result: (leaseId, envelope) => link.result(leaseId, envelope),
+  };
+  const { runner, workspaces, ledger, earlierRunOver } = options.runner(systemClock, fetching);
   const donor = new Donor({
     key: options.key,
+    ...(options.box === undefined ? {} : { box: options.box }),
+    inputs,
     link,
     runner,
     workspaces,
+    ...(ledger === undefined ? {} : { ledger }),
+    ...(earlierRunOver === undefined ? {} : { earlierRunOver }),
     policy: options.policy,
     ...(options.newPolicy === undefined ? {} : { newPolicy: options.newPolicy }),
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
+    ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
     clock: systemClock,
     random: systemRandom,
     ...(options.claimEveryMs === undefined ? {} : { claimEveryMs: options.claimEveryMs }),
@@ -205,46 +261,56 @@ async function main(argv: string[]): Promise<void> {
     'beat-every-ms': { type: 'string' },
   });
   if (values.node === undefined) fail('--node <url> is required');
-  const key = loadKey(values.key, systemRandom);
+  const { key, box } = loadIdentity(values.key, systemRandom);
   const live = openLive(systemClock, values.plain);
+  onCrash(() => live.stop());
   const host = values.runner === undefined;
+  let agents: HostAgents = {};
+  if (host) {
+    const mode = values['claude-permission-mode'];
+    if (!['acceptEdits', 'bypassPermissions', 'default', 'plan'].includes(mode)) fail(`--claude-permission-mode: not a mode: ${mode}`);
+    const configDir = values['claude-config-dir'] === undefined ? undefined : resolve(values['claude-config-dir']);
+    // Made by the CLI's login, never by the donor: a wrong path would read as "not logged in".
+    if (configDir !== undefined && !existsSync(configDir)) fail(`--claude-config-dir: no such folder: ${configDir}`);
+    agents = {
+      claude: {
+        bin: values.claude,
+        permissionMode: mode as NonNullable<ClaudeAdapterOptions['permissionMode']>,
+        env: readEnvFile(values['claude-env']),
+        ...(configDir === undefined ? {} : { configDir }),
+      },
+      kimi: { bin: values.kimi, env: readEnvFile(values['kimi-env']) },
+      codex: { bin: values.codex, env: readEnvFile(values['codex-env']) },
+    };
+  }
+  // On the screen a line of stderr would be drawn over.
+  const say = (line: string): void => (live.live ? live.log.add(systemClock.nowMs(), line) : void process.stderr.write(`${line}\n`));
   let file: PolicyFile;
   try {
     file = new PolicyFile({
       name: values.policy,
       read: () => readFileSync(values.policy, 'utf8'),
       parse: (text) => {
-        const policy = parsePolicy(JSON.parse(text));
+        const written = parsePolicy(JSON.parse(text));
+        const { policy, notes } = host ? containable(written, agents) : { policy: written, notes: [] };
+        for (const note of notes) say(`${values.policy}: ${note}`);
         const problem = host ? (hostPolicyProblem(policy) ?? installedProblem(policy, values.codex)) : null;
         if (problem !== null) throw new Error(problem);
         return policy;
       },
-      // On the screen a line of stderr would be drawn over.
-      say: (line) => (live.live ? live.log.add(systemClock.nowMs(), line) : void process.stderr.write(`${line}\n`)),
+      say,
     });
   } catch (error) {
     fail(`${values.policy}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  const onProblem = (text: string): void => live.log.add(systemClock.nowMs(), text);
   let runner: RunnerFactory;
   if (values.runner === undefined) {
-    const mode = values['claude-permission-mode'];
-    if (!['acceptEdits', 'bypassPermissions', 'default', 'plan'].includes(mode)) fail(`--claude-permission-mode: not a mode: ${mode}`);
-    const configDir = values['claude-config-dir'] === undefined ? undefined : resolve(values['claude-config-dir']);
-    // Made by the CLI's login, never by the donor: a wrong path would read as "not logged in".
-    if (configDir !== undefined && !existsSync(configDir)) fail(`--claude-config-dir: no such folder: ${configDir}`);
     runner = hostRunner(
       resolve(values.work),
-      {
-        claude: {
-          bin: values.claude,
-          permissionMode: mode as NonNullable<ClaudeAdapterOptions['permissionMode']>,
-          env: readEnvFile(values['claude-env']),
-          ...(configDir === undefined ? {} : { configDir }),
-        },
-        kimi: { bin: values.kimi, env: readEnvFile(values['kimi-env']) },
-        codex: { bin: values.codex, env: readEnvFile(values['codex-env']) },
-      },
+      agents,
       () => file.current,
+      onProblem,
     );
   } else {
     runner = ((await import(pathToFileURL(resolve(values.runner)).href)) as { default: RunnerFactory }).default;
@@ -255,10 +321,12 @@ async function main(argv: string[]): Promise<void> {
   const { donor, stop } = startDonor({
     nodeUrl: node,
     key,
+    box,
     policy: file.current,
     newPolicy: () => file.poll(),
     runner,
     onEvent: (event) => live.log.add(event.at_ms, donorEventText(event)),
+    onProblem,
     watch: (link) => {
       const watched = watchLink(link, systemClock, live.log);
       contact = watched.contact;

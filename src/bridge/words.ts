@@ -1,7 +1,10 @@
 // What the queen reads: a job's state and its reason in plain words. The queen is an agent that
 // acts on text, so a bare code ("lost", "no_such_adapter") would leave it to guess.
 
-import { fingerprint, type KeyId, type Reason, type Result } from '../protocol/index.ts';
+import { fingerprint, type KeyId, type Result, type SealedReason } from '../protocol/index.ts';
+
+/** A result as the bridge reads it: clear, with the one reason only a sealed job can have. */
+type ReadResult = Omit<Result, 'reason'> & { reason?: SealedReason };
 import type { JobStatus, WaitReason } from '../node/index.ts';
 
 const WAIT_WORDS: Record<WaitReason, string> = {
@@ -11,7 +14,7 @@ const WAIT_WORDS: Record<WaitReason, string> = {
   no_such_adapter: 'has none of the agent CLIs the job asks for',
   sandbox_not_offered: 'does not offer the sandbox the job needs',
   no_such_image: 'does not have the image the job needs',
-  not_enough_resources: 'has not enough CPU, memory or GPU for the job',
+  not_enough_resources: 'has not the hardware the job needs',
   host_not_allowed: 'does not let a job reach the hosts this one needs',
   adapter_paused: 'has the agent CLI the job asks for paused for now (rate limited or not logged in; workers says until when)',
   refused_before: 'already refused this job',
@@ -20,14 +23,15 @@ const WAIT_WORDS: Record<WaitReason, string> = {
   ready: 'is ready and takes it at its next claim',
 };
 
-const REASON_WORDS: Record<Reason, string> = {
+const REASON_WORDS: Record<SealedReason, string> = {
+  sealed_unreadable: 'the donor could not open the job: it was not sealed for it',
   policy_project: 'the donor does not work for this project',
   policy_kind: 'the donor does not run this kind of job for this project',
   policy_adapter: 'the donor has none of the agent CLIs the job asks for',
   policy_image: 'the donor does not allow the image',
   policy_sandbox: 'the donor does not allow the sandbox the job needs for this project',
   policy_egress: 'the donor does not let a job reach the hosts this one needs',
-  policy_resources: 'the donor gives a job less CPU, memory or GPU than it needs',
+  policy_resources: 'the donor does not give a job the hardware this one needs',
   policy_limits: 'the job asks for more time or output than the donor allows',
   input_fetch_failed: 'an input could not be fetched',
   input_hash_mismatch: 'an input did not match its hash',
@@ -43,7 +47,7 @@ const REASON_WORDS: Record<Reason, string> = {
   wall_time: 'it ran past its time limit (max_wall_s)',
 };
 
-export function reasonWords(reason: Reason): string {
+export function reasonWords(reason: SealedReason): string {
   return REASON_WORDS[reason];
 }
 
@@ -92,7 +96,7 @@ export interface Explained {
  * `last` is the job's latest verified result, when the bridge could read one: it says why a job
  * failed. `badResult` names a result that did not verify, which is a reason in itself.
  */
-export function explain(status: JobStatus, last: Result | null, badResult: string | null): Explained {
+export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null): Explained {
   const since = duration(status.in_state_ms);
   switch (status.state) {
     case 'queued':
@@ -138,7 +142,7 @@ function queued(status: JobStatus, since: string): Explained {
       reason: 'no_donor_seen',
     };
   }
-  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${WAIT_WORDS[donor.reason]}`).join('; ');
+  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${WAIT_WORDS[donor.reason]}${donor.missing === undefined ? '' : ` (it does not offer ${donor.missing.join(', ')})`}`).join('; ');
   if (waiting.runnable_by === 0) {
     return {
       summary: `Queued for ${since}, and no known donor can ever run it as things stand: ${each}.`,
@@ -164,7 +168,7 @@ function running(status: JobStatus, since: string): Explained {
   return { summary: `${parts.join(', ')}.`, reason: 'running' };
 }
 
-function failed(last: Result | null, badResult: string | null, since: string): Explained {
+function failed(last: ReadResult | null, badResult: string | null, since: string): Explained {
   if (badResult !== null) {
     return { summary: `Failed ${since} ago; its result does not verify (${badResult}), so it is not shown.`, reason: badResult };
   }

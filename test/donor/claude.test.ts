@@ -12,6 +12,7 @@ import {
   claudeSessionFile,
   DiskWorkspaces,
   Donor,
+  SealedInputs,
   HostRunner,
   parseClaudeEnv,
   type DiskWorkspace,
@@ -311,6 +312,7 @@ describe('a donor with the claude adapter', () => {
     const store = new MemoryStore();
     const node = new Node(store, systemClock, systemRandom);
     const link = new DirectLink(node, store, donorKey.id);
+    const inputs = new SealedInputs();
     const policy: Policy = {
       projects: { [project.id]: { kinds: ['agent'], sandboxes: ['host'] } },
       adapters: ['claude'],
@@ -324,16 +326,18 @@ describe('a donor with the claude adapter', () => {
     };
     const donor = new Donor({
       key: donorKey,
+      box: donorKey.box,
+      inputs,
       link,
       runner: new HostRunner({ clock: systemClock, adapters: [fake.adapter] }),
-      workspaces: new DiskWorkspaces({ root: tempDir(), blobs: (p, sha) => link.getBlob(p, sha), random: systemRandom }),
+      workspaces: new DiskWorkspaces({ root: tempDir(), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom }),
       policy,
       clock: systemClock,
       random: systemRandom,
       claimEveryMs: 50,
       beatEveryMs: 100,
     });
-    const bridge = new Bridge({ key: project, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
+    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
     donor.start();
     try {
       const { job_id } = await bridge.start({

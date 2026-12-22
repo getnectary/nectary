@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { hostPolicyProblem, installedProblem } from '../../src/cli/donor.ts';
 import {
   ANY_COMMAND,
+  ClaudeAdapter,
   CodexAdapter,
   codexVersionProblem,
   DiskWorkspaces,
@@ -171,5 +172,34 @@ describe('a policy that lists kimi or codex', () => {
     expect(codexVersionProblem('0.1.2505172129\n')).toMatch(/update it/);
     expect(installedProblem(policy(['codex'], [ANY_COMMAND]), '/nonexistent/codex')).toMatch(/cannot run/);
     expect(installedProblem(policy(['kimi'], [ANY_COMMAND]), '/nonexistent/codex')).toBeNull();
+  });
+});
+
+describe('an agent CLI in a container', () => {
+  const at = { home: '/job/home', address: 'http://127.0.0.1:9', token: 'run-token' };
+  const turn = { instructions: 'x', session: null, tools: [ANY_COMMAND] };
+  const cases: Array<[string, AgentAdapter, string, Record<string, string>]> = [
+    ['claude, a key', new ClaudeAdapter({ home: '/home/donor', bin: '/opt/claude', configDir: '/home/donor/c', env: { ANTHROPIC_API_KEY: 'real', ANTHROPIC_MODEL: 'm', OTHER: 'real-too' } }), 'https://api.anthropic.com', { ANTHROPIC_API_KEY: 'run-token', ANTHROPIC_BASE_URL: at.address, ANTHROPIC_MODEL: 'm' }],
+    ['claude, another provider', new ClaudeAdapter({ home: '/home/donor', env: { ANTHROPIC_AUTH_TOKEN: 'real', ANTHROPIC_BASE_URL: 'https://p.example/anthropic' } }), 'https://p.example/anthropic', { ANTHROPIC_AUTH_TOKEN: 'run-token', ANTHROPIC_BASE_URL: at.address }],
+    ['kimi', new KimiAdapter({ home: '/home/donor', bin: '/opt/kimi', env: { KIMI_MODEL_NAME: 'k', KIMI_MODEL_API_KEY: 'real', KIMI_MODEL_BASE_URL: 'https://k.example/v1' } }), 'https://k.example/v1', { KIMI_MODEL_NAME: 'k', KIMI_MODEL_API_KEY: 'run-token', KIMI_MODEL_BASE_URL: at.address }],
+    ['codex', new CodexAdapter({ home: '/home/donor', bin: '/opt/codex', env: { CODEX_API_KEY: 'real', OTHER: 'real-too' } }), 'https://api.openai.com/v1', { CODEX_API_KEY: 'run-token' }],
+  ];
+
+  it.each(cases)('%s: is told of the local address and the run\'s token, and gets nothing else of the donor\'s', (_name, adapter, provider, env) => {
+    const contained = adapter.contained!();
+    if (typeof contained === 'string') throw new Error(contained);
+    expect(contained).toMatchObject({ provider, credential: 'real' });
+    const inside = contained.inside(at);
+    expect(inside.env()).toMatchObject({ ...env, HOME: '/job/home' });
+    const all = JSON.stringify([inside.env(), inside.command(turn)]);
+    expect(all).not.toMatch(/real|\/home\/donor|\/opt\//);
+    if (adapter.name === 'codex') expect(inside.command(turn)).toEqual(expect.arrayContaining(['danger-full-access', `openai_base_url="${at.address}"`]));
+  });
+
+  it('one with a login of its own, or a way to its provider the proxy cannot take, says it cannot', () => {
+    const home = '/home/donor';
+    for (const adapter of [new ClaudeAdapter({ home }), new KimiAdapter({ home }), new CodexAdapter({ home })]) expect(adapter.contained!()).toMatch(/login of its own/);
+    expect(new ClaudeAdapter({ home, env: { ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'b' } }).contained()).toMatch(/both/);
+    expect(new ClaudeAdapter({ home, env: { ANTHROPIC_API_KEY: 'a', ANTHROPIC_CUSTOM_HEADERS: 'x: b' } }).contained()).toMatch(/ANTHROPIC_CUSTOM_HEADERS/);
   });
 });

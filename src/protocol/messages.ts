@@ -15,10 +15,12 @@ import {
   DEFAULT_WALL_S,
   MAX_ATTEMPTS,
   MAX_INPUTS,
+  MAX_KEY_WRAPS,
   MAX_RESULT_FILES,
   MAX_TEXT_CHARS,
   MAX_WALL_S,
 } from './limits.ts';
+import { sealedBlobSize } from './sealing.ts';
 
 // ---- building blocks -------------------------------------------------------------------------
 
@@ -100,6 +102,10 @@ export type Run = z.infer<typeof RunSchema>;
 export const SANDBOX_REQUESTS = ['docker', 'host', 'any'] as const;
 export const SANDBOX_MECHANISMS = ['docker', 'host'] as const;
 
+export const ARCHS = ['amd64', 'arm64'] as const;
+/** In Docker a job finds `linux`, whatever the machine runs. */
+export const SYSTEMS = ['linux', 'macos', 'windows'] as const;
+
 const NeedsSchema = z.object({
   image: pinnedImage.optional(),
   sandbox: z.enum(SANDBOX_REQUESTS).default('docker'),
@@ -108,6 +114,13 @@ const NeedsSchema = z.object({
       cpu: z.number().int().positive().max(1024).optional(),
       memory_mb: z.number().int().positive().optional(),
       gpu: z.boolean().optional(),
+      arch: z.enum(ARCHS).optional(),
+      os: z.enum(SYSTEMS).optional(),
+      /** One entry per card the job needs: of that model, and with at least that memory. */
+      gpus: z
+        .array(z.object({ model: z.string().min(1).max(128).optional(), memory_mb: z.number().int().positive().optional() }))
+        .max(16)
+        .optional(),
     })
     .default({}),
   egress: z.array(hostname).max(64).default([]),
@@ -300,3 +313,251 @@ export const ResultSchema = z
   });
 export type Result = z.infer<typeof ResultSchema>;
 export type ResultDraft = z.input<typeof ResultSchema>;
+
+// ---- sealed messages -------------------------------------------------------------------------
+//
+// The same three messages with what the node has no need to read taken out of its sight. Each has
+// a clear part, signed as before, and a `sealed` part that only the project and the donors named
+// in `keys` can open (see sealing.ts). What stays clear is what the node works with: who, when,
+// what kind, what the job needs, how big, how it ended. A cancel says nothing worth sealing.
+
+const base64Url = /^[A-Za-z0-9_-]+$/;
+/** base64url of 32 bytes. */
+const rawKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'must be 32 bytes in base64url');
+/** base64url of a part sealed with `sealPart`. Its real limit is the size of the payload. */
+const sealedPart = z.string().min(1).max(400_000).regex(base64Url, 'must be base64url');
+/** A blob as the node stores it: sealed. */
+const storedBlob = z.object({ sha256, size: z.number().int().nonnegative() });
+
+export const KeyWrapSchema = z.object({
+  donor: keyId,
+  epk: rawKey,
+  box: z.string().regex(/^[A-Za-z0-9_-]{64}$/, 'must be 48 bytes in base64url'),
+});
+
+function addDuplicateIssue(ctx: z.RefinementCtx, values: readonly string[], path: (string | number)[], message: string): void {
+  if (new Set(values).size !== values.length) ctx.addIssue({ code: 'custom', path, message });
+}
+
+/** The clear part of a job. `run` keeps only what a node needs to find a donor for it. */
+export const SealedJobSchema = z
+  .object({
+    job_id: jobId,
+    project: keyId,
+    created_at_ms: timeMs,
+    expires_at_ms: timeMs,
+    run: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('agent'), adapters: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).min(1).max(16) }),
+      z.object({ kind: z.literal('command') }),
+    ]),
+    /** The sealed blobs the job's inputs are in. Which file each is, only the sealed part says. */
+    blobs: z.array(storedBlob).max(MAX_INPUTS).default([]),
+    needs: NeedsSchema.default({}),
+    donors: DonorFilterSchema.default({}),
+    attempts: z.number().int().min(1).max(MAX_ATTEMPTS).default(1),
+    /** The job key, wrapped for each donor that may run the job. A donor with none cannot run it. */
+    keys: z.array(KeyWrapSchema).min(1).max(MAX_KEY_WRAPS),
+    /** Opens to a `JobSecret`, under `PART.job(job_id)`. */
+    sealed: sealedPart,
+  })
+  .superRefine((job, ctx) => {
+    if (job.expires_at_ms <= job.created_at_ms) {
+      ctx.addIssue({ code: 'custom', path: ['expires_at_ms'], message: 'must be after created_at_ms' });
+    }
+    addDuplicateIssue(ctx, job.keys.map((wrap) => wrap.donor), ['keys'], 'two wraps for the same donor');
+    addDuplicateIssue(ctx, job.blobs.map((blob) => blob.sha256), ['blobs'], 'duplicate blob');
+    addDuplicateIssue(ctx, job.needs.caches.map((cache) => cache.name), ['needs', 'caches'], 'duplicate cache name');
+    job.keys.forEach((wrap, index) => {
+      const allowed = job.donors.allow.length === 0 || job.donors.allow.includes(wrap.donor);
+      if (!allowed || job.donors.deny.includes(wrap.donor)) {
+        ctx.addIssue({ code: 'custom', path: ['keys', index, 'donor'], message: 'a wrap for a donor the job does not go to' });
+      }
+    });
+  });
+export type SealedJob = z.infer<typeof SealedJobSchema>;
+export type SealedJobDraft = z.input<typeof SealedJobSchema>;
+
+/** A blob input: `sha256` and `size` are of the clear file, `stored` is the sealed blob it is in. */
+const SealedBlobInputSchema = z.object({
+  kind: z.literal('blob'),
+  sha256,
+  size: z.number().int().nonnegative(),
+  path: safePath,
+  stored: sha256,
+  key: rawKey,
+});
+
+export const JobSecretSchema = z
+  .object({
+    run: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('agent'), instructions: text.min(1), model: z.string().max(128).optional() }),
+      z.object({ kind: z.literal('command'), argv: z.array(z.string().max(4096)).min(1).max(256) }),
+    ]),
+    inputs: z
+      .array(
+        z.discriminatedUnion('kind', [
+          z.object({
+            kind: z.literal('git'),
+            url: httpsUrl,
+            commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/, 'commit must be a full hash'),
+            path: safePath,
+          }),
+          z.object({ kind: z.literal('url'), url: httpsUrl, sha256, path: safePath }),
+          SealedBlobInputSchema,
+        ]),
+      )
+      .max(MAX_INPUTS)
+      .default([]),
+  })
+  .superRefine((secret, ctx) => {
+    secret.inputs.forEach((input, index) => {
+      if (input.path === 'out' || input.path.startsWith('out/')) {
+        ctx.addIssue({ code: 'custom', path: ['inputs', index, 'path'], message: '"out" is reserved for results' });
+      }
+    });
+    addDuplicateIssue(ctx, secret.inputs.map((input) => input.path), ['inputs'], 'duplicate input path');
+  });
+export type JobSecret = z.infer<typeof JobSecretSchema>;
+export type JobSecretDraft = z.input<typeof JobSecretSchema>;
+
+/** What the clear part names and what the sealed part uses must be the same blobs, of the size a sealed blob has. */
+function blobsProblem(
+  clear: readonly { sha256: string; size: number }[],
+  used: readonly { stored: string; size: number }[],
+): string | null {
+  const bySha = new Map(clear.map((blob) => [blob.sha256, blob.size]));
+  for (const blob of used) {
+    const size = bySha.get(blob.stored);
+    if (size === undefined) return 'the sealed part uses a blob the clear part does not name';
+    if (size !== sealedBlobSize(blob.size)) return 'a blob is not the size its clear content would seal to';
+  }
+  const stored = new Set(used.map((blob) => blob.stored));
+  return clear.every((blob) => stored.has(blob.sha256)) ? null : 'the clear part names a blob the sealed part does not use';
+}
+
+/**
+ * Why a job's sealed part does not belong to its clear part, or null. Both are the project's
+ * word, so a mismatch is a fault of whoever made the job, found by the donor before it runs.
+ */
+export function jobSecretProblem(job: SealedJob, secret: JobSecret): string | null {
+  if (job.run.kind !== secret.run.kind) return 'the sealed part is of another kind of job';
+  return blobsProblem(job.blobs, secret.inputs.flatMap((input) => (input.kind === 'blob' ? [input] : [])));
+}
+
+export const SealedFollowupSchema = z.object({
+  job_id: jobId,
+  project: keyId,
+  seq: z.number().int().min(1).max(10_000),
+  prev_result: sha256,
+  /** Opens to a `FollowupSecret`, under `PART.followup(job_id, seq)`. */
+  sealed: sealedPart,
+  expires_at_ms: timeMs,
+});
+export type SealedFollowup = z.infer<typeof SealedFollowupSchema>;
+
+export const FollowupSecretSchema = z.object({ instructions: text.min(1) });
+export type FollowupSecret = z.infer<typeof FollowupSecretSchema>;
+
+/** As `REASONS_BY_STATUS`, and one more: the donor was handed a job it has no key for. */
+export const SEALED_REASONS_BY_STATUS = {
+  ...REASONS_BY_STATUS,
+  refused: [...REASONS_BY_STATUS.refused, 'sealed_unreadable'],
+} as const satisfies Record<ResultStatus, readonly string[]>;
+export const ALL_SEALED_REASONS = Object.values(SEALED_REASONS_BY_STATUS).flat();
+export type SealedReason = (typeof ALL_SEALED_REASONS)[number];
+
+export const SealedResultSchema = z
+  .object({
+    job_id: jobId,
+    job_sha256: sha256,
+    seq: z.number().int().min(0).max(10_000),
+    /** SHA-256 of the follow-up payload this answers: every message of a job names the one before. */
+    followup_sha256: sha256.optional(),
+    donor: keyId,
+    status: z.enum(RESULT_STATUSES),
+    reason: z.enum(ALL_SEALED_REASONS as [SealedReason, ...SealedReason[]]).optional(),
+    exit_code: z.number().int().optional(),
+    /** The sealed blobs the files of `out/` are in. */
+    blobs: z.array(storedBlob).max(MAX_RESULT_FILES).default([]),
+    sandbox: z.enum(SANDBOX_MECHANISMS).optional(),
+    platform: z.object({ os: z.string().max(32), arch: z.string().max(32) }).optional(),
+    timings: z
+      .object({
+        fetch_ms: durationMs.optional(),
+        start_ms: durationMs.optional(),
+        run_ms: durationMs.optional(),
+        collect_ms: durationMs.optional(),
+      })
+      .default({}),
+    started_at_ms: timeMs,
+    finished_at_ms: timeMs,
+    /**
+     * Opens to a `ResultSecret`, under `PART.result(job_id, seq, donor)`. Left out when there is
+     * nothing to say, and by a donor that could not open the job: it has no key to seal with.
+     */
+    sealed: sealedPart.optional(),
+  })
+  .superRefine((result, ctx) => {
+    const allowed: readonly string[] = SEALED_REASONS_BY_STATUS[result.status];
+    if (result.status === 'done') {
+      if (result.reason !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['reason'], message: 'a done result has no reason' });
+      }
+    } else if (result.reason === undefined || !allowed.includes(result.reason)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reason'],
+        message: `status ${result.status} needs one of: ${allowed.join(', ')}`,
+      });
+    }
+    if (result.finished_at_ms < result.started_at_ms) {
+      ctx.addIssue({ code: 'custom', path: ['finished_at_ms'], message: 'before started_at_ms' });
+    }
+    if ((result.seq === 0) !== (result.followup_sha256 === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['followup_sha256'],
+        message: 'the answer to a follow-up names it, and the first result names none',
+      });
+    }
+    addDuplicateIssue(ctx, result.blobs.map((blob) => blob.sha256), ['blobs'], 'duplicate blob');
+    if (result.sealed === undefined && result.blobs.length > 0) {
+      ctx.addIssue({ code: 'custom', path: ['blobs'], message: 'blobs with no sealed part to say what they are' });
+    }
+    if (result.reason === 'sealed_unreadable' && result.sealed !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['sealed'], message: 'a donor that could not open the job seals nothing' });
+    }
+  });
+export type SealedResult = z.infer<typeof SealedResultSchema>;
+export type SealedResultDraft = z.input<typeof SealedResultSchema>;
+
+export const ResultSecretSchema = z
+  .object({
+    /** agent: its final message. command: the tail of its output. */
+    message: text.default(''),
+    /** Files under `out/`: name, size and hash of the clear file, and the sealed blob it is in. */
+    files: z
+      .array(z.object({ name: safePath, size: z.number().int().nonnegative(), sha256, stored: sha256, key: rawKey }))
+      .max(MAX_RESULT_FILES)
+      .default([]),
+    refs: z.array(z.object({ kind: z.string().max(64) }).passthrough()).max(64).default([]),
+    /** The donor's word. Recorded, never trusted. */
+    claimed: z
+      .object({
+        adapter: z.string().max(64).optional(),
+        cli_version: z.string().max(64).optional(),
+        model: z.string().max(128).optional(),
+        usage: z.record(z.number().nonnegative()).optional(),
+      })
+      .default({}),
+  })
+  .superRefine((secret, ctx) => {
+    addDuplicateIssue(ctx, secret.files.map((file) => file.name), ['files'], 'duplicate file name');
+  });
+export type ResultSecret = z.infer<typeof ResultSecretSchema>;
+export type ResultSecretDraft = z.input<typeof ResultSecretSchema>;
+
+/** Why a result's sealed part does not belong to its clear part, or null. */
+export function resultSecretProblem(result: SealedResult, secret: ResultSecret): string | null {
+  return blobsProblem(result.blobs, secret.files);
+}

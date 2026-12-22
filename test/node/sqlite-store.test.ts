@@ -54,6 +54,7 @@ function sqlite(path: string): SqliteStore {
 const POLICY: Policy = {
   projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
   adapters: ['fake'],
+  agent_images: { fake: ['fake-agent'] },
   images: [],
   resources: { cpu: 8, memory_mb: 16_384 },
   egress: [],
@@ -105,7 +106,7 @@ describe('SqliteStore on disk', () => {
   it('a node rebuilt over the same file after recover() finishes a job started before, and its events go on from the same cursor', async () => {
     const clock = new VirtualClock(T0);
     const host = restartable(dbFile(), clock);
-    const bridge = new Bridge({ key: project, link: new DirectProjectLink(host.facade, project.id), donors: [donorKey.id], clock, random: new SeededRandom(9) });
+    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(host.facade, project.id), donors: [donorKey.id], clock, random: new SeededRandom(9) });
     const runner = new FakeRunner(clock, {
       output: [{ at_ms: 1_000, chunk: 'working\n' }],
       files: [{ name: 'summary.md', content: 'the summary\n' }],
@@ -113,6 +114,7 @@ describe('SqliteStore on disk', () => {
     });
     const donor = new Donor({
       key: donorKey,
+      box: donorKey.box,
       link: new DirectLink(host.facade, host.storeFacade, donorKey.id),
       runner,
       workspaces: spaces,

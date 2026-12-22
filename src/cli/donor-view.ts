@@ -3,7 +3,7 @@
 
 import { reasonWords } from '../bridge/index.ts';
 import { NoReply, type DonorEvent, type DonorSnapshot, type NodeLink } from '../donor/index.ts';
-import { fingerprint } from '../protocol/index.ts';
+import { fingerprint, NectaryError, type ErrorCode } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { ago, short, type EventLog, type Line, type Size } from './screen.ts';
 
@@ -13,9 +13,12 @@ export interface NodeContact {
   since_ms: number;
 }
 
+const REFUSED: ErrorCode[] = ['bad_signature', 'forbidden', 'unauthenticated'];
+
 /** The same link, noting when the node stops answering and when it is back. */
 export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: NodeLink; contact: NodeContact } {
   const contact: NodeContact = { answers: null, since_ms: clock.nowMs() };
+  let refused = '';
   const mark = (answers: boolean): void => {
     if (contact.answers === answers) return;
     if (!answers) log.add(clock.nowMs(), 'the node does not answer; jobs in hand go on, and it is tried again');
@@ -27,10 +30,16 @@ export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: 
     try {
       const answer = await call;
       mark(true);
+      refused = '';
       return answer;
     } catch (thrown) {
       // An error the node answered with is an answer.
       mark(!(thrown instanceof NoReply));
+      // Not one call's trouble but the donor's: said once, or it would look connected and idle for ever.
+      if (thrown instanceof NectaryError && REFUSED.includes(thrown.code) && refused !== thrown.message) {
+        refused = thrown.message;
+        log.add(clock.nowMs(), `the node refuses this donor: ${thrown.message}`);
+      }
       throw thrown;
     }
   };
@@ -56,6 +65,10 @@ export function donorEventText(event: DonorEvent): string {
       return `${what(event.seq)} ${event.status} in ${ago(event.ran_ms)}${event.reason === undefined ? '' : `: ${reasonWords(event.reason)}`}`;
     case 'refused':
       return `${job} refused: ${reasonWords(event.reason)}`;
+    case 'restored':
+      return `${job} carried over from before the donor stopped: ${event.phase === 'idle' ? 'kept for a follow-up' : 'its result is still to be sent'}`;
+    case 'withdrawn':
+      return `${job} stopped: its project ${fingerprint(event.project)} was taken out of the policy`;
     case 'cancelled':
       return `${job} cancelled by its project`;
   }

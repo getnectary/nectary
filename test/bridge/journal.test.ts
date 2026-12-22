@@ -2,8 +2,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DirJournal, MemoryJournal, type SavedState } from '../../src/bridge/index.ts';
-import { NectaryError, sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { DirJournal, MemoryJournal, sealInput, type SavedState } from '../../src/bridge/index.ts';
+import { NectaryError, utf8 } from '../../src/protocol/index.ts';
 import { donorA, donorB, otherProject, project, SUMMARISE, world } from './world.ts';
 
 const dirs: string[] = [];
@@ -18,7 +18,9 @@ function journalDir(): string {
 }
 
 const NOTES = { path: 'notes.md', bytes: utf8('some notes\n') };
-const NOTES_SHA = sha256Hex(NOTES.bytes);
+// The journal and the node hold an input as it travels: sealed, under the hash of the sealed bytes.
+const NOTES_SEALED = sealInput(project.secrets, NOTES.bytes);
+const NOTES_SHA = NOTES_SEALED.ref.stored;
 
 async function codeOf(promise: Promise<unknown> | (() => unknown)): Promise<string> {
   try {
@@ -50,7 +52,7 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     const w = world({ journal: new DirJournal(dir) });
     await w.bridge.start({ run: SUMMARISE, files: [NOTES] });
     expect(statSync(join(dir, 'state.json')).mode & 0o777).toBe(0o600);
-    expect(readFileSync(join(dir, 'blobs', NOTES_SHA))).toEqual(Buffer.from(NOTES.bytes));
+    expect(readFileSync(join(dir, 'blobs', NOTES_SHA))).toEqual(Buffer.from(NOTES_SEALED.sealed));
     expect(statSync(join(dir, 'blobs', NOTES_SHA)).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir).sort()).toEqual(['blobs', 'state.json']);
   });
@@ -69,8 +71,8 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     const { job_id } = await again.start({ run: SUMMARISE, requestId: 'summary-1' });
     expect(w.store.listJobs(project.id).map((job) => job.job_id)).toEqual([job_id]);
     // The inputs came from the journal: the second call named none.
-    expect(w.jobOf(job_id).inputs).toEqual([{ kind: 'blob', sha256: NOTES_SHA, size: NOTES.bytes.length, path: NOTES.path }]);
-    expect(w.store.getBlob(project.id, NOTES_SHA)).toEqual(NOTES.bytes);
+    expect(w.jobOf(job_id).inputs).toEqual([{ kind: 'blob', sha256: NOTES_SEALED.sha256, size: NOTES.bytes.length, path: NOTES.path }]);
+    expect(w.store.getBlob(project.id, NOTES_SHA)).toEqual(NOTES_SEALED.sealed);
   });
 
   it('carries on a follow-up sent before the restart whose donor was lost after it', async () => {

@@ -52,6 +52,12 @@ describe('why a queued job waits, per known donor', () => {
     ['no_such_image', {}, { needs: { image: `img@sha256:${'1'.repeat(64)}` } }],
     ['not_enough_resources', { resources: { cpu: 2 } }, { needs: { resources: { cpu: 8 } } }],
     ['not_enough_resources', {}, { needs: { resources: { gpu: true } } }],
+    ['not_enough_resources', { resources: { arch: 'arm64' } }, { needs: { resources: { arch: 'amd64' } } }],
+    ['not_enough_resources', {}, { needs: { resources: { arch: 'amd64' } } }],
+    ['not_enough_resources', { sandboxes: ['docker', 'host'], resources: { os: 'macos' } }, { needs: { sandbox: 'host', resources: { os: 'linux' } } }],
+    ['not_enough_resources', { resources: { os: 'macos' } }, { needs: { resources: { os: 'macos' } } }],
+    ['not_enough_resources', { resources: { gpu: true, gpus: [{ model: 'A', memory_mb: 8_000 }] } }, { needs: { resources: { gpus: [{ memory_mb: 16_000 }] } } }],
+    ['not_enough_resources', { resources: { gpu: true } }, { needs: { resources: { gpus: [{}] } } }],
     ['host_not_allowed', { egress: ['registry.example.org'] }, { needs: { egress: ['git.example.org'] } }],
     ['host_not_allowed', {}, { needs: { egress: ['git.example.org'] } }],
     ['project_not_accepted', { projects: [] }, { donors: { allow: [donorA.id], deny: [] } }],
@@ -66,7 +72,7 @@ describe('why a queued job waits, per known donor', () => {
       const job = submit(node, jobOverrides);
       expect(node.jobs.status(project.id, job.job_id).waiting).toEqual({
         runnable_by: 0,
-        donors: [{ donor: donorA.id, reason, last_seen_ms: T0 }],
+        donors: [{ donor: donorA.id, reason, last_seen_ms: T0, ...(reason === 'not_enough_resources' ? { missing: [expect.any(String)] } : {}) }],
       });
       expect(node.leases.claim(donorA.id, 'try', offer(offerOverrides)).lease).toBeNull();
     });
@@ -219,5 +225,40 @@ describe('status of a job a donor holds', () => {
     clock.advance(1_000);
     expect(node.leases.heartbeat(donorA.id, lease_id, beat)).toEqual(first);
     expect(node.jobs.status(project.id, job.job_id).worker!.last_beat_ms).toBe(T0);
+  });
+});
+
+describe('a job that asks for hardware', () => {
+  const MAC: Partial<Offer> = { sandboxes: ['docker', 'host'], resources: { arch: 'arm64', os: 'macos' } };
+  const PC: Partial<Offer> = { sandboxes: ['docker'], resources: { arch: 'amd64', os: 'linux', gpu: true, gpus: [{ model: 'Big', memory_mb: 24_000 }, { model: 'Small', memory_mb: 8_000 }] } };
+
+  it('goes only to a donor that offers it, and says of the other what is missing', () => {
+    const { node } = setup();
+    expect(node.leases.claim(donorA.id, 'hello', offer(MAC)).lease).toBeNull();
+    const job = submit(node, { needs: { sandbox: 'any', resources: { arch: 'amd64', gpus: [{ memory_mb: 16_000 }] } } });
+    expect(node.jobs.status(project.id, job.job_id).waiting!.donors[0]!.missing).toEqual(['an amd64 machine', 'a GPU with 16000 MB']);
+    expect(node.leases.claim(donorA.id, 'a', offer(MAC)).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'b', offer(PC)).lease).not.toBeNull();
+  });
+
+  it('finds linux in Docker on any machine, and the machine\'s own system outside', () => {
+    const takes = (needs: JobDraft['needs']) => {
+      const { node } = setup();
+      submit(node, { needs });
+      return node.leases.claim(donorA.id, 'a', offer(MAC)).lease !== null;
+    };
+    expect(takes({ sandbox: 'docker', resources: { os: 'linux' } })).toBe(true);
+    expect(takes({ sandbox: 'any', resources: { os: 'macos' } })).toBe(true);
+    expect(takes({ sandbox: 'host', resources: { os: 'linux' } })).toBe(false);
+  });
+
+  it('gives each card it asks for one of its own, whatever order it names them in', () => {
+    const takes = (gpus: Array<{ model?: string; memory_mb?: number }>) => {
+      const { node } = setup();
+      submit(node, { needs: { resources: { gpus } } });
+      return node.leases.claim(donorA.id, 'a', offer(PC)).lease !== null;
+    };
+    for (const cards of [[{}, { memory_mb: 16_000 }], [{ memory_mb: 16_000 }, {}], [{}, { model: 'small' }], [{ model: 'BIG' }]]) expect(takes(cards)).toBe(true);
+    for (const cards of [[{ memory_mb: 16_000 }, { memory_mb: 16_000 }], [{}, {}, {}], [{ model: 'Other' }]]) expect(takes(cards)).toBe(false);
   });
 });

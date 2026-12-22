@@ -8,12 +8,12 @@
 // so does its own end: nothing it left behind keeps running on the donor's machine.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
 import { constants as os } from 'node:os';
 import { join } from 'node:path';
 import { NectaryError, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import type { AgentAdapter, AgentReader } from './adapters/adapter.ts';
+import { savedSession, saveSession, turnFor } from './agent-turn.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 
@@ -34,8 +34,6 @@ export const DEFAULT_GRACE_MS = 5_000;
 export const MESSAGE_CHARS = 8_000;
 /** What a shell answers for a command it cannot find. */
 export const NOT_FOUND_CODE = 127;
-/** Where the agent's session is kept in the job's folder, for its follow-ups. */
-const SESSION_FILE = 'agent.json';
 
 /** What one run executes and how its output is read. */
 interface Plan {
@@ -181,7 +179,7 @@ export class HostRunner implements Runner {
       started.on('close', () => {
         kill?.();
         if (plan.reader !== null && plan.adapter !== null && plan.reader.session !== null) {
-          writeFileSync(join(space.dir, SESSION_FILE), JSON.stringify({ adapter: plan.adapter.name, session: plan.reader.session }));
+          saveSession(space, { adapter: plan.adapter.name, session: plan.reader.session, where: 'host' });
         }
         if (stopped) settle({ kind: 'stopped' });
         else if (plan.reader !== null) settle(plan.reader.end(exitCode ?? 0));
@@ -195,57 +193,21 @@ export class HostRunner implements Runner {
   private plan(job: Job, space: DiskWorkspace, followup: Followup | undefined, tools: string[]): Plan {
     const run = job.run;
     if (run.kind === 'command') return { argv: run.argv, env: {}, stdin: null, reader: null, adapter: null };
-    let adapter = this.adapterFor(job)!;
-    let session: string | null = null;
-    if (followup !== undefined) {
-      // The CLI of the first turn has the session, whichever the job would prefer now.
-      const first = run.adapters.map((name) => this.adapters.find((candidate) => candidate.name === name));
-      adapter = first.find((candidate) => candidate !== undefined && this.sessionOf(space, candidate) !== null) ?? adapter;
-      session = this.sessionOf(space, adapter);
-      if (session === null) throw new Error('no session of the first turn to continue: the follow-up cannot reach the same agent');
-    }
-    const turn = {
-      instructions: followup === undefined ? run.instructions : followup.instructions,
-      session,
-      tools,
-      ...(run.model === undefined ? {} : { model: run.model }),
-    };
+    const { adapter, turn } = turnFor(job, this.adapters, space, 'host', tools, followup);
     return { argv: adapter.command(turn), env: adapter.env(), stdin: adapter.stdin?.(turn) ?? turn.instructions, reader: adapter.reader(), adapter };
-  }
-
-  private adapterFor(job: Job): AgentAdapter | undefined {
-    if (job.run.kind !== 'agent') return undefined;
-    for (const name of job.run.adapters) {
-      const adapter = this.adapters.find((candidate) => candidate.name === name);
-      if (adapter !== undefined) return adapter;
-    }
-    return undefined;
   }
 
   /** Has the adapter forget the session of the job in `dir`: called when the folder is dropped. */
   forgetSessionIn(dir: string): void {
-    let saved: { adapter?: string; session?: string };
-    try {
-      saved = JSON.parse(readFileSync(join(dir, SESSION_FILE), 'utf8')) as typeof saved;
-    } catch {
-      return;
-    }
-    const adapter = this.adapters.find((candidate) => candidate.name === saved.adapter);
-    if (adapter?.forget !== undefined && typeof saved.session === 'string') adapter.forget(saved.session, join(dir, 'work'));
-  }
-
-  private sessionOf(space: DiskWorkspace, adapter: AgentAdapter): string | null {
-    try {
-      const saved = JSON.parse(readFileSync(join(space.dir, SESSION_FILE), 'utf8')) as { adapter?: string; session?: string };
-      return saved.adapter === adapter.name && typeof saved.session === 'string' ? saved.session : null;
-    } catch {
-      return null;
-    }
+    const saved = savedSession(dir);
+    // One of a container lived in the job's own folder.
+    if (saved === null || saved.where !== 'host') return;
+    this.adapters.find((adapter) => adapter.name === saved.adapter)?.forget?.(saved.session, join(dir, 'work'));
   }
 
   /** Why this runner will not run the job, or null. The donor's policy decides first; this backs it. */
   private refusal(job: Job, workspace: Workspace, followup: Followup | undefined): string | null {
-    if (job.run.kind === 'agent' && this.adapterFor(job) === undefined) {
+    if (job.run.kind === 'agent' && !job.run.adapters.some((name) => this.adapterNames.includes(name))) {
       return `this donor has no adapter for ${job.run.adapters.join(', ')}`;
     }
     if (job.run.kind === 'command' && followup !== undefined) return 'a command job takes no follow-up';

@@ -13,13 +13,50 @@ export interface QuotaOptions {
 export const DEFAULT_MAX_OPEN_JOBS = 1_000;
 export const DEFAULT_MAX_PROJECT_BYTES = 10 * 1024 ** 3;
 
-/** Stores a blob unless it takes the project over `limit`. One already there takes no more room. */
-export function putBlobWithin(store: Store, limit: number, project: KeyId, sha256: string, bytes: Uint8Array): void {
-  const used = store.blobBytes(project);
-  if (used + bytes.length > limit && store.getBlob(project, sha256) === null) {
+/** A project's own upload. What donors stored and no result names yet does not count against it. */
+export function putProjectBlob(store: Store, limit: number, project: KeyId, sha256: string, bytes: Uint8Array): void {
+  const uploads = store.listUploads(project);
+  const fresh = store.getBlob(project, sha256) === null || uploads.some((upload) => upload.sha256 === sha256);
+  const used = store.blobBytes(project) - sum(uploads);
+  if (fresh && used + bytes.length > limit) {
     throw new NectaryError('quota_exceeded', `the project keeps ${used} bytes on this node and may keep ${limit}: close jobs that are done with`, {
       details: { limit, used },
     });
   }
-  store.putBlob(project, sha256, bytes);
+  store.transaction(() => {
+    store.putBlob(project, sha256, bytes);
+    store.settleBlobs(project, [sha256]);
+  });
+}
+
+/**
+ * A donor's upload, ahead of the result that names it. `allowance`: what the jobs it is working on may
+ * bring back together. `ceiling`: the most the project may take of the node, results included.
+ */
+export function putDonorBlob(store: Store, allowance: number, ceiling: number, project: KeyId, donor: KeyId, sha256: string, bytes: Uint8Array): void {
+  if (store.getBlob(project, sha256) !== null) {
+    // Already there: only checked, and whoever it counts against stays.
+    store.putBlob(project, sha256, bytes);
+    return;
+  }
+  const waiting = sum(store.listUploads(project, donor));
+  if (waiting + bytes.length > allowance) {
+    throw new NectaryError('quota_exceeded', `this donor has ${waiting} bytes here that no result names, and its jobs may bring back ${allowance}`, {
+      details: { limit: allowance, used: waiting },
+    });
+  }
+  const used = store.blobBytes(project);
+  if (used + bytes.length > ceiling) {
+    throw new NectaryError('quota_exceeded', `the project and its results take ${used} bytes on this node, of ${ceiling} at most`, {
+      details: { limit: ceiling, used },
+    });
+  }
+  store.transaction(() => {
+    store.putBlob(project, sha256, bytes);
+    store.putUpload(project, sha256, donor);
+  });
+}
+
+function sum(uploads: Array<{ size: number }>): number {
+  return uploads.reduce((total, upload) => total + upload.size, 0);
 }

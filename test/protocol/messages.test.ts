@@ -82,6 +82,13 @@ describe('job', () => {
     expect(JobSchema.safeParse(change(agentJob(project, random))).success).toBe(false);
   });
 
+  it('takes the hardware a job asks for, and refuses an architecture or system it does not know', () => {
+    const resources = { arch: 'amd64', os: 'linux', gpus: [{ model: 'Big', memory_mb: 16_000 }, {}] };
+    const asks = (asked: unknown) => JobSchema.safeParse({ ...commandJob(project, random), needs: { resources: asked } });
+    expect(asks(resources).data?.needs.resources).toEqual(resources);
+    for (const wrong of [{ arch: 'x86' }, { os: 'mac' }, { gpus: [{ memory_mb: 0 }] }, { gpus: {} }]) expect(asks(wrong).success).toBe(false);
+  });
+
   it('accepts a pinned image, host sandbox, caches and resources', () => {
     const job = JobSchema.parse(
       commandJob(project, random, {

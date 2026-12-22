@@ -12,7 +12,7 @@ import {
   MAX_INPUTS,
   NectaryError,
   NO_REPLY,
-  openAs,
+  open,
   retryDelayMs,
   seal,
   sha256Hex,
@@ -24,9 +24,10 @@ import {
   type JobState,
   type KeyId,
   type KeyPair,
-  type Reason,
+  type ProjectSecrets,
   type Result,
   type ResultStatus,
+  type SealedReason,
   type RetryPolicy,
   type Run,
 } from '../protocol/index.ts';
@@ -34,13 +35,18 @@ import type { Clock, Random } from '../ports.ts';
 import type { JobStatus, NodeEvent, TimelineEntry, WorkerInfo } from '../node/index.ts';
 import { MAX_FORGOTTEN, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
+import { checkFollowup, checkJob, jobHeadOf, jobIdOf, openJob, openResult, openStored, openTail, payloadSha, sealInput, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
 import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
   key: KeyPair;
+  /** What seals this project's jobs and opens their results: from the same seed as `key`. */
+  secrets: ProjectSecrets;
   link: ProjectLink;
   /** The donors this project accepts. Every job names them, so no other donor gets its work. */
   donors: KeyId[];
+  /** Asked before each use of them: the donors the project changed it to since, or null. */
+  newDonors?: () => KeyId[] | null;
   clock: Clock;
   random: Random;
   retry?: RetryPolicy;
@@ -105,7 +111,7 @@ export interface ResultView {
   job_id: string;
   seq: number;
   status: ResultStatus;
-  reason?: Reason;
+  reason?: SealedReason;
   /** Why it did not end `done`, in plain words. */
   summary: string;
   message: string;
@@ -152,6 +158,12 @@ export interface WorkerView {
   adapters: string[];
   /** Agent CLIs the donor has but left out for now, and why. */
   paused: WorkerInfo['paused'];
+  /** What the donor gives one job, and what it tells of its machine. */
+  resources?: WorkerInfo['resources'];
+  /** What agents may run without asking for this project, in the CLI's rule syntax. Empty: no command. */
+  agent_tools?: string[];
+  /** The model behind each agent CLI, as the donor declares it: not checked. */
+  models?: Record<string, string>;
   summary: string;
 }
 
@@ -176,8 +188,12 @@ interface Started {
   job: Job;
   envelope: Envelope;
   sha256: string;
-  /** Bytes of the blob inputs, for a node that lost them. */
+  /** Bytes of the blob inputs as the node stores them, sealed, by the hash they are stored under: for a node that lost them. */
   blobs: Map<string, Uint8Array>;
+  /** The sealed blob of each blob input, by its clear hash. */
+  refs: Map<string, BlobRef>;
+  /** Sent in clear, before jobs were sealed: its follow-ups and results are clear too. */
+  clear: boolean;
   /** Follow-ups sent, by seq. */
   followups: Map<number, { text: string; envelope: Envelope }>;
   /** Restarts made by `send` or `status`, by seq and text, so a repeat gets the same new job. */
@@ -191,14 +207,20 @@ interface Started {
 }
 
 interface Verified {
-  payload: Result;
+  payload: ClearResult;
   sha256: string;
+  /** The sealed blob of each file of the result, by name. */
+  refs: Map<string, BlobRef>;
 }
 
 export class Bridge {
   private readonly key: KeyPair;
+  private readonly secrets: ProjectSecrets;
   private readonly link: ProjectLink;
-  private readonly donors: KeyId[];
+  private donors: KeyId[];
+  private readonly newDonors: () => KeyId[] | null;
+  /** When this bridge saw a donor taken out: a job it ended since is tried elsewhere. */
+  private readonly takenOut = new Map<KeyId, number>();
   private readonly clock: Clock;
   private readonly random: Random;
   private readonly retry: RetryPolicy;
@@ -218,8 +240,10 @@ export class Bridge {
       throw new NectaryError('bad_request', 'the bridge needs at least one accepted donor');
     }
     this.key = options.key;
+    this.secrets = options.secrets;
     this.link = options.link;
     this.donors = [...options.donors];
+    this.newDonors = options.newDonors ?? (() => null);
     this.clock = options.clock;
     this.random = options.random;
     this.retry = options.retry ?? DEFAULT_RETRY;
@@ -227,6 +251,25 @@ export class Bridge {
     this.journal = options.journal ?? null;
     const saved = this.journal?.read() ?? null;
     if (saved !== null) this.absorb(saved);
+  }
+
+  // ---- accepted donors ---------------------------------------------------------------------------
+
+  private readDonors(): void {
+    const next = this.newDonors();
+    if (next === null) return;
+    for (const donor of this.donors) if (!next.includes(donor)) this.takenOut.set(donor, this.clock.nowMs());
+    for (const donor of next) this.takenOut.delete(donor);
+    this.donors = [...next];
+  }
+
+  /** Whom a new job names. Never an empty list: to the node that means any donor. */
+  private allowed(deny: KeyId[]): KeyId[] {
+    this.readDonors();
+    if (this.donors.every((donor) => deny.includes(donor))) {
+      throw new NectaryError('bad_request', 'this project accepts no donor that may take the job');
+    }
+    return [...this.donors];
   }
 
   // ---- start -------------------------------------------------------------------------------------
@@ -251,11 +294,13 @@ export class Bridge {
 
   private prepare(spec: StartSpec): Started {
     const blobs = new Map<string, Uint8Array>();
+    const refs = new Map<string, BlobRef>();
     const inputs: Input[] = [...(spec.refs ?? [])];
     for (const file of spec.files ?? []) {
-      const sha256 = sha256Hex(file.bytes);
-      blobs.set(sha256, file.bytes);
-      inputs.push({ kind: 'blob', sha256, size: file.bytes.length, path: file.path });
+      const { sha256, size, ref, sealed } = sealInput(this.secrets, file.bytes);
+      blobs.set(ref.stored, sealed);
+      refs.set(sha256, ref);
+      inputs.push({ kind: 'blob', sha256, size, path: file.path });
     }
     const now = this.clock.nowMs();
     const draft: JobDraft = {
@@ -268,12 +313,17 @@ export class Bridge {
       // The protocol's default is docker; the project already chose its donors, so each donor's
       // policy decides where the job runs unless the queen asks for one sandbox.
       needs: { ...spec.needs, sandbox: spec.needs?.sandbox ?? 'any' },
-      donors: { allow: this.donors, deny: spec.deny ?? [] },
+      donors: { allow: this.allowed(spec.deny ?? []), deny: spec.deny ?? [] },
       attempts: spec.attempts ?? DEFAULT_ATTEMPTS,
     };
-    const envelope = seal('job', draft, this.key);
-    const { payload, sha256 } = openAs('job', envelope);
-    return { job: payload, envelope, sha256, blobs, ...fresh() };
+    return this.sealed(draft, blobs, refs);
+  }
+
+  /** The job as it leaves: sealed for the donors it names, and signed. */
+  private sealed(draft: JobDraft, blobs: Map<string, Uint8Array>, refs: Map<string, BlobRef>): Started {
+    const job = checkJob(draft);
+    const envelope = sealJob(job, refs, this.key, this.secrets, this.random);
+    return { job, envelope, sha256: payloadSha(envelope), blobs, refs, clear: false, ...fresh() };
   }
 
   /** Uploads first, so the node never sees a job naming blobs it lacks; then the job itself. */
@@ -297,6 +347,7 @@ export class Bridge {
   async status(jobId: string): Promise<JobView> {
     const status = await this.call('read the job status', () => this.link.status(jobId));
     if (status.state === 'lost') await this.carryOn(status.job_id);
+    if (status.state === 'done' || status.state === 'failed') await this.tryElsewhere(status);
     return this.view(status);
   }
 
@@ -322,7 +373,37 @@ export class Bridge {
     const seq = latest.payload.seq + 1;
     const pending = entry.followups.get(seq);
     if (pending === undefined) return;
-    await this.restart(entry, latest.payload, seq, pending.text);
+    await this.restart(entry, latest, seq, pending.text);
+  }
+
+  /**
+   * A job ended by a donor the project had already taken out: its result is refused, so that attempt
+   * counts as lost and the ones left go on in a new job, which the view names. Only what ended after
+   * the donor was seen taken out: a result read and used before that is not made again by itself.
+   */
+  private async tryElsewhere(status: JobStatus): Promise<void> {
+    if (this.takenOut.size === 0) return;
+    this.reload();
+    const entry = this.started.get(status.job_id);
+    if (entry === undefined || entry.followups.size > 0 || entry.restartedAs !== undefined) return;
+    const { job } = entry;
+    const attempts = job.attempts - status.attempts_used;
+    if (attempts < 1 || this.donors.every((donor) => job.donors.deny.includes(donor))) return;
+    const envelopes = await this.call('read the results', () => this.link.results(job.job_id));
+    const last = envelopes.at(-1);
+    if (last === undefined) return;
+    let donor: KeyId;
+    try {
+      const opened = open(last);
+      if (opened.kind !== 'result' && opened.kind !== 'sealed_result') return;
+      ({ donor } = opened.payload);
+    } catch {
+      // Altered on the way: `result` says so, and it is no reason for a new job.
+      return;
+    }
+    const since = this.takenOut.get(donor);
+    if (since === undefined || status.since_ms < since) return;
+    await this.replace(entry, 0, '', () => this.again(entry, { run: job.run, inputs: job.inputs, attempts }, entry.refs));
   }
 
   /**
@@ -348,7 +429,7 @@ export class Bridge {
       job_id: jobId,
       state: status.state,
       phase: status.worker?.progress?.phase ?? null,
-      tail: status.worker?.progress?.tail ?? '',
+      tail: this.tailOf(status),
       last_beat_ms: status.worker?.last_beat_ms ?? null,
     };
   }
@@ -382,14 +463,24 @@ export class Bridge {
     const jobs = statuses.flatMap((status) => {
       if (status === null || isSettled(status.state)) return [];
       const { summary, reason } = explain(status, null, null);
-      const lines = (status.worker?.progress?.tail ?? '').split('\n').map(printable);
+      const lines = this.tailOf(status).split('\n').map(printable);
       return [{ job_id: status.job_id, state: status.state, summary, reason, last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
     });
     return { jobs, mark: { cursor, open: jobs.map((job) => job.job_id) } };
   }
 
+  /**
+   * What the work last printed. A sealed job's lines open with the project's keys alone, so also for
+   * a job another bridge of the project started.
+   */
+  private tailOf(status: JobStatus): string {
+    const progress = status.worker?.progress;
+    if (progress?.sealed_tail === undefined || status.worker === undefined) return progress?.tail ?? '';
+    return openTail(progress.sealed_tail, this.secrets.jobKey(status.job_id), status.job_id, status.worker.donor);
+  }
+
   private async view(status: JobStatus): Promise<JobView> {
-    let last: Result | null = null;
+    let last: ClearResult | null = null;
     let bad: string | null = null;
     const entry = this.started.get(status.job_id);
     // A failed job's result says why; a done one's says where the time went.
@@ -455,8 +546,11 @@ export class Bridge {
     const entry = this.mustKnow(jobId);
     const latest = await this.latest(entry);
     const file = latest?.payload.files.find((candidate) => candidate.name === name);
-    if (file === undefined) throw new NectaryError('not_found', `the latest result has no file ${name}`, { details: { name } });
-    const bytes = await this.call('download a file', () => this.link.getBlob(file.sha256));
+    if (latest === null || file === undefined) throw new NectaryError('not_found', `the latest result has no file ${name}`, { details: { name } });
+    const ref = latest.refs.get(name);
+    const stored = await this.call('download a file', () => this.link.getBlob(ref?.stored ?? file.sha256));
+    // A sealed file that does not open is as wrong as one with other bytes: neither is handed on.
+    const bytes = ref === undefined ? stored : (openStored(ref, stored) ?? new Uint8Array(0));
     if (sha256Hex(bytes) !== file.sha256 || bytes.length !== file.size) {
       throw new NectaryError('hash_mismatch', `the node's copy of ${name} is not what the donor signed`, {
         details: { name, sha256: file.sha256 },
@@ -480,23 +574,22 @@ export class Bridge {
   }
 
   private verify(entry: Started, envelope: Envelope): Verified {
-    let opened;
-    try {
-      opened = openAs('result', envelope);
-    } catch (thrown) {
-      const why = thrown instanceof Error ? thrown.message : String(thrown);
-      throw new NectaryError('bad_signature', `a result of the job does not verify: ${why}`);
-    }
-    const { payload, sha256 } = opened;
+    const opened = openResult(envelope, this.secrets.jobKey(entry.job.job_id), entry.clear);
+    const { payload, sha256, refs } = opened;
     if (payload.job_id !== entry.job.job_id || payload.job_sha256 !== entry.sha256) {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another job');
+    }
+    // Every message of a job names the one before it: a result answers the follow-up sent with its seq.
+    const sent = entry.followups.get(payload.seq);
+    if (opened.followup_sha256 !== null && sent !== undefined && opened.followup_sha256 !== payloadSha(sent.envelope)) {
+      throw new NectaryError('hash_mismatch', 'a result of the job answers another follow-up than the one sent');
     }
     if (!this.donors.includes(payload.donor) || entry.job.donors.deny.includes(payload.donor)) {
       throw new NectaryError('bad_signature', `a result is signed by ${donorName(payload.donor)}, which this project does not accept`, {
         details: { donor: payload.donor },
       });
     }
-    return { payload, sha256 };
+    return { payload, sha256, refs };
   }
 
   // ---- send --------------------------------------------------------------------------------------
@@ -530,8 +623,7 @@ export class Bridge {
     const envelope =
       earlier !== undefined && earlier.text === text
         ? earlier.envelope
-        : seal(
-            'followup',
+        : signFollowup(
             {
               job_id: jobId,
               project: this.key.id,
@@ -540,7 +632,10 @@ export class Bridge {
               instructions: text,
               expires_at_ms: this.clock.nowMs() + this.expiresInMs,
             },
+            entry.clear,
             this.key,
+            this.secrets,
+            this.random,
           );
     entry.followups.set(seq, { text, envelope });
     if (earlier?.envelope !== envelope) this.persist();
@@ -550,7 +645,7 @@ export class Bridge {
     } catch (thrown) {
       if (!(thrown instanceof NectaryError) || thrown.code !== 'donor_lost') throw thrown;
     }
-    return this.restart(entry, latest.payload, seq, text);
+    return this.restart(entry, latest, seq, text);
   }
 
   /**
@@ -558,7 +653,12 @@ export class Bridge {
    * at `seq` that the old donor will never answer. Once it is submitted the follow-up is dropped
    * from the old job, so it is neither restarted again nor counted twice.
    */
-  private async restart(entry: Started, last: Result, seq: number, text: string): Promise<SendAnswer> {
+  private restart(entry: Started, last: Verified, seq: number, text: string): Promise<SendAnswer> {
+    return this.replace(entry, seq, text, () => this.successor(entry, last, seq, text));
+  }
+
+  /** Submits the new job that takes the place of `entry`, made once for each seq and text. */
+  private async replace(entry: Started, seq: number, text: string, build: () => Started): Promise<SendAnswer> {
     const key = `${seq}\u0000${text}`;
     const done = entry.restarts.get(key);
     if (done !== undefined) return done;
@@ -568,7 +668,7 @@ export class Bridge {
       this.reload();
       const known = entry.successors.get(key);
       if (known !== undefined) return known;
-      const made = this.successor(entry, last, seq, text);
+      const made = build();
       entry.successors.set(key, made);
       this.started.set(made.job.job_id, made);
       this.persist();
@@ -584,7 +684,7 @@ export class Bridge {
     return answer;
   }
 
-  private successor(entry: Started, last: Result, seq: number, text: string): Started {
+  private successor(entry: Started, last: Verified, seq: number, text: string): Started {
     const run = entry.job.run;
     if (run.kind !== 'agent') throw new NectaryError('state_conflict', 'only an agent job takes a follow-up');
     const said = [...entry.followups.entries()]
@@ -593,33 +693,40 @@ export class Bridge {
       .map(([, followup]) => followup.text);
     const instructions = [run.instructions, ...said, text].join('\n\n');
     const kept = entry.job.inputs.filter((input) => input.path !== PREVIOUS_DIR && !input.path.startsWith(`${PREVIOUS_DIR}/`));
-    const previous: Input[] = last.files.map((file) => ({
+    const previous: Input[] = last.payload.files.map((file) => ({
       kind: 'blob',
       sha256: file.sha256,
       size: file.size,
       path: `${PREVIOUS_DIR}/${file.name}`,
     }));
+    // The files of the last result go on as the donor sealed them: the node has those blobs.
+    const refs = new Map(entry.refs);
+    for (const file of last.payload.files) {
+      const ref = last.refs.get(file.name);
+      if (ref !== undefined && !refs.has(file.sha256)) refs.set(file.sha256, ref);
+    }
     if (kept.length + previous.length > MAX_INPUTS) {
       throw new NectaryError('too_large', 'the job and its last result have more files than a job may carry', {
         details: { limit: MAX_INPUTS },
       });
     }
-    const { job } = entry;
+    return this.again(entry, { run: { ...run, instructions }, inputs: [...kept, ...previous], attempts: entry.job.attempts }, refs);
+  }
+
+  /** A new job with the needs of `entry`, for the donors accepted now. */
+  private again(entry: Started, what: Pick<Job, 'run' | 'inputs' | 'attempts'>, refs: Map<string, BlobRef>): Started {
+    const { needs, donors } = entry.job;
     const draft: JobDraft = {
       job_id: toHex(this.random.bytes(16)),
       project: this.key.id,
       created_at_ms: this.clock.nowMs(),
       expires_at_ms: this.clock.nowMs() + this.expiresInMs,
-      run: { ...run, instructions },
-      inputs: [...kept, ...previous],
-      needs: job.needs,
-      donors: job.donors,
-      attempts: job.attempts,
+      ...what,
+      needs,
+      donors: { allow: this.allowed(donors.deny), deny: donors.deny },
     };
-    const envelope = seal('job', draft, this.key);
-    const { payload, sha256 } = openAs('job', envelope);
     // The new job's blobs are the old job's and the result's: the node has them, unless closed.
-    return { job: payload, envelope, sha256, blobs: entry.blobs, ...fresh() };
+    return this.sealed(draft, entry.blobs, refs);
   }
 
   // ---- stop, close, workers ----------------------------------------------------------------------
@@ -687,11 +794,11 @@ export class Bridge {
         };
       }
       const ago = duration(this.clock.nowMs() - known.last_seen_ms);
-      const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}`)].join(', ') || 'nothing';
+      const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}${known.models?.[adapter] === undefined ? '' : ` (says it is ${known.models[adapter]})`}`)].join(', ') || 'nothing';
       const paused = known.paused ?? [];
       const pauses = paused.map((pause) => ` ${this.pauseWords(pause)}.`).join('');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${pauses}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${toolWords(known.agent_tools)}${pauses}`
         : `${name} is offline, last seen ${ago} ago.`;
       return { ...known, paused, name, summary };
     });
@@ -745,16 +852,22 @@ export class Bridge {
    * journal is a file anyone with access could edit.
    */
   private absorb(saved: SavedState): void {
-    const closedThere = saved.jobs.filter((job) => job.closed === true).map((job) => openAs('job', job.envelope).payload.job_id);
+    const closedThere = saved.jobs.filter((job) => job.closed === true).map((job) => jobIdOf(job.envelope));
     // What the other bridge forgot and this one did not goes before this one's own, which are newer.
     const theirs = [...new Set([...(saved.forgotten ?? []), ...closedThere])].filter((jobId) => !this.forgotten.includes(jobId));
     for (const jobId of theirs) this.drop(jobId);
     this.forgotten = [...theirs, ...this.forgotten].slice(-MAX_FORGOTTEN);
     const gone = new Set(this.forgotten);
     for (const job of saved.jobs) {
-      const { payload, sha256 } = openAs('job', job.envelope);
-      if (gone.has(payload.job_id)) continue;
-      if (payload.project !== this.key.id || job.envelope.key !== this.key.id) {
+      const head = jobHeadOf(job.envelope);
+      if (gone.has(head.job_id)) continue;
+      if (head.project !== this.key.id || job.envelope.key !== this.key.id) {
+        throw new NectaryError('bad_request', `the journal holds job ${head.job_id} of another project`, {
+          details: { job_id: head.job_id, project: head.project },
+        });
+      }
+      const { job: payload, sha256, refs, clear } = openJob(job.envelope, this.secrets);
+      if (payload.project !== this.key.id) {
         throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another project`, {
           details: { job_id: payload.job_id, project: payload.project },
         });
@@ -766,12 +879,12 @@ export class Bridge {
           const bytes = this.journal!.getBlob(hash);
           if (bytes !== null && sha256Hex(bytes) === hash) blobs.set(hash, bytes);
         }
-        entry = { job: payload, envelope: job.envelope, sha256, blobs, ...fresh() };
+        entry = { job: payload, envelope: job.envelope, sha256, blobs, refs, clear, ...fresh() };
         this.started.set(payload.job_id, entry);
       }
       for (const restart of job.restarts) if (!entry.restarts.has(restart.key)) entry.restarts.set(restart.key, restart.answer);
       for (const followup of job.followups) {
-        openAs('followup', followup.envelope);
+        checkFollowup(followup.envelope);
         const taken = entry.restarts.has(`${followup.seq}\u0000${followup.text}`);
         if (!taken && !entry.followups.has(followup.seq)) entry.followups.set(followup.seq, { text: followup.text, envelope: followup.envelope });
       }
@@ -782,7 +895,7 @@ export class Bridge {
       if (entry.restartedAs === undefined && job.restarted_as !== undefined) entry.restartedAs = job.restarted_as;
     }
     for (const job of saved.jobs) {
-      const entry = this.started.get(openAs('job', job.envelope).payload.job_id);
+      const entry = this.started.get(jobIdOf(job.envelope));
       if (entry === undefined) continue;
       for (const successor of job.successors) {
         const next = this.started.get(successor.job_id);
@@ -826,6 +939,7 @@ export class Bridge {
    * when it never answered.
    */
   private async call<T>(what: string, fn: () => Promise<T>): Promise<T> {
+    this.readDonors();
     for (let retry = 1; ; retry += 1) {
       try {
         return await fn();
@@ -848,4 +962,14 @@ function fresh(): Pick<Started, 'followups' | 'restarts' | 'successors'> {
 
 function asHashes(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function machineWords(resources: WorkerInfo['resources']): string {
+  const { os, arch, gpus = [] } = resources ?? {};
+  const parts = [[os, arch].filter((part) => part !== undefined).join(' '), ...gpus.map((gpu) => `GPU ${gpu.model} with ${gpu.memory_mb} MB`)].filter((part) => part !== '');
+  return parts.length === 0 ? '' : ` Machine: ${parts.join(', ')}.`;
+}
+
+function toolWords(tools: string[] | undefined): string {
+  return tools === undefined || tools.length === 0 ? '' : ` Its agents may run: ${tools.join(', ')}.`;
 }

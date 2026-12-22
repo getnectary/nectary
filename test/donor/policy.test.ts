@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentToolsFor, misfitReason, offerFrom, parsePolicy, type Policy } from '../../src/donor/index.ts';
+import { agentToolsFor, misfitReason, offerFrom, parsePolicy, sandboxFor, type Policy } from '../../src/donor/index.ts';
 import { JobSchema, NectaryError, type JobDraft } from '../../src/protocol/index.ts';
 import { agentJob, commandJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -12,6 +12,7 @@ function policy(overrides: Partial<Policy> = {}): Policy {
   return {
     projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
+    agent_images: { fake: [IMAGE] },
     images: [IMAGE],
     resources: { cpu: 4, memory_mb: 8192, gpu: false },
     egress: ['registry.npmjs.org'],
@@ -47,6 +48,12 @@ describe('donor policy', () => {
 
   it('refuses an agent job naming no adapter the donor drives with policy_adapter', () => {
     expect(misfitReason(agent({ run: { kind: 'agent', instructions: 'x', adapters: ['other'] } }), policy())).toBe('policy_adapter');
+  });
+
+  it('refuses a model that does not look like a name with policy_adapter, and takes the names providers use', () => {
+    const asks = (model: string) => misfitReason(agent({ run: { kind: 'agent', instructions: 'x', adapters: ['fake'], model } }), policy());
+    for (const model of ['--dangerously-skip-permissions', '-m', '', 'a b', 'a;b', 'a\n--x', '$(id)']) expect(asks(model)).toBe('policy_adapter');
+    for (const model of ['claude-sonnet-5-6', 'sonnet[1m]', 'openai/gpt-5', 'kimi-k2:latest', 'claude-x@20270101']) expect(asks(model)).toBeNull();
   });
 
   it('refuses direct execution for a project not trusted with it with policy_sandbox', () => {
@@ -89,6 +96,7 @@ describe('donor policy', () => {
       free_slots: 1,
       holding: ['f'.repeat(32)],
       egress: ['registry.npmjs.org'],
+      agent_tools: { [project.id]: [] },
     });
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);
   });
@@ -135,5 +143,51 @@ describe('donor policy: what an agent may run', () => {
   it('refuses rules that are not a tool name with an optional rule in parentheses', () => {
     for (const bad of ['', 'Bash(', 'Bash(a)(b)', '(make)', 'Bash(a\nb)', 7]) expect(problem([bad])).toMatch(/^bad_request: /);
     expect(problem('Bash(*)')).toMatch(/^bad_request: /);
+  });
+});
+
+describe('donor policy: what it tells of the machine', () => {
+  const raw = (resources: Record<string, unknown>, slots = 1) => ({
+    projects: { [project.id]: { kinds: ['command'], sandboxes: ['host'] } },
+    resources: { cpu: 1, memory_mb: 512, ...resources },
+    max_wall_s: 60,
+    max_out_bytes: 1000,
+    slots,
+    keep_idle_ms: 0,
+  });
+  const card = { model: 'RTX 5090', memory_mb: 32_768 };
+
+  it('offers the hardware its owner wrote, and nothing of what is left out', () => {
+    expect(offerFrom(parsePolicy(raw({ arch: 'amd64', os: 'linux', gpus: [card] })), 1, []).resources).toEqual({ cpu: 1, memory_mb: 512, arch: 'amd64', os: 'linux', gpu: true, gpus: [card] });
+    expect(offerFrom(parsePolicy(raw({})), 1, []).resources).toEqual({ cpu: 1, memory_mb: 512 });
+  });
+
+  it('refuses cards with more than one slot unless its owner lets jobs share them, and never tells of that', () => {
+    expect(() => parsePolicy(raw({ gpus: [card] }, 2))).toThrow(/same card/);
+    expect(offerFrom(parsePolicy(raw({ gpus: [card], share_gpus: true }, 2)), 1, []).resources).not.toHaveProperty('share_gpus');
+  });
+
+  it('refuses an architecture or a system it does not know, so a slip is not a donor no job finds', () => {
+    expect(() => parsePolicy(raw({ arch: 'x86' }))).toThrow(/resources\.arch/);
+    expect(() => parsePolicy(raw({ os: 'mac' }))).toThrow(/resources\.os/);
+  });
+});
+
+describe('donor policy: a job that asks for hardware', () => {
+  const card = { model: 'Big', memory_mb: 24_000 };
+  const mac = policy({ projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker', 'host'] } }, resources: { cpu: 4, memory_mb: 8192, arch: 'arm64', os: 'macos' } });
+  const pc = policy({ resources: { cpu: 4, memory_mb: 8192, arch: 'amd64', os: 'linux', gpus: [card] } });
+  const asks = (resources: Record<string, unknown>, sandbox: 'any' | 'host' | 'docker' = 'any') => command({ needs: { sandbox, resources } });
+
+  it('is refused with policy_resources whatever the node matched, unless the policy has it', () => {
+    for (const needs of [{ arch: 'amd64' }, { gpus: [{ memory_mb: 16_000 }] }, { gpu: true }]) {
+      expect(misfitReason(asks(needs), pc)).toBeNull();
+      expect(misfitReason(asks(needs), mac)).toBe('policy_resources');
+    }
+    expect(misfitReason(asks({ os: 'linux' }, 'host'), mac)).toBe('policy_resources');
+  });
+
+  it('runs where its system is: linux in Docker, the machine\'s own outside', () => {
+    expect([sandboxFor(asks({ os: 'linux' }), mac), sandboxFor(asks({ os: 'macos' }), mac), sandboxFor(asks({}), mac)]).toEqual(['docker', 'host', 'docker']);
   });
 });

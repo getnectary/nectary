@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Bridge, PREVIOUS_DIR } from '../../src/bridge/index.ts';
+import { Bridge, PREVIOUS_DIR, sealInput } from '../../src/bridge/index.ts';
 import { Donor, type Policy, type Workspaces } from '../../src/donor/index.ts';
 import { MemoryStore, Node, type ResultRecord } from '../../src/node/index.ts';
 import {
@@ -7,26 +7,26 @@ import {
   fromBase64Url,
   fromUtf8,
   NectaryError,
-  openAs,
-  seal,
   sha256Hex,
   toBase64Url,
   utf8,
   type Envelope,
-  type KeyPair,
   type Run,
 } from '../../src/protocol/index.ts';
 import {
   DirectLink,
   DirectProjectLink,
   FakeRunner,
+  clearJob,
   MemoryWorkspace,
   newKeyPair,
   NOTES,
+  resignResult,
   SeededRandom,
   T0,
   VirtualClock,
   type FakeScript,
+  type TestKey,
 } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(207);
@@ -53,6 +53,7 @@ function policy(overrides: Partial<Policy> = {}): Policy {
   return {
     projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
+    agent_images: { fake: ['fake-agent'] },
     images: [],
     resources: { cpu: 8, memory_mb: 16_384 },
     egress: [],
@@ -90,22 +91,23 @@ class TamperStore extends MemoryStore {
 }
 
 interface DonorSetup {
-  key: KeyPair;
+  key: TestKey;
   script?: FakeScript | ((job: Parameters<FakeRunner['run']>[0]) => FakeScript);
   policy?: Partial<Policy>;
 }
 
-function world() {
+function world(newDonors?: () => string[] | null) {
   const store = new TamperStore();
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(5));
   const link = new DirectProjectLink(node, project.id);
-  const bridge = new Bridge({ key: project, link, donors: [donorA.id, donorB.id], clock, random: new SeededRandom(11) });
+  const bridge = new Bridge({ key: project, secrets: project.secrets, link, donors: [donorA.id, donorB.id], clock, random: new SeededRandom(11), ...(newDonors === undefined ? {} : { newDonors }) });
   const donor = (setup: DonorSetup) => {
     const donorLink = new DirectLink(node, store, setup.key.id);
     const runner = new FakeRunner(clock, setup.script ?? SUMMARY);
     const instance = new Donor({
       key: setup.key,
+      box: setup.key.box,
       link: donorLink,
       runner,
       workspaces: new Spaces(),
@@ -118,7 +120,7 @@ function world() {
     instance.start();
     return { donor: instance, link: donorLink, runner };
   };
-  const jobOf = (jobId: string) => openAs('job', store.getJob(project.id, jobId)!.envelope).payload;
+  const jobOf = (jobId: string) => clearJob(store.getJob(project.id, jobId)!.envelope, project);
   /** Lets the clock run while `promise` is pending, as a queen's tool call would. */
   const during = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
     const caught = promise.then(
@@ -152,7 +154,11 @@ describe('bridge: start', () => {
     expect(job.donors.allow).toEqual([donorA.id, donorB.id]);
     expect(job.attempts).toBe(3);
     expect(job.inputs).toEqual([{ kind: 'blob', sha256: NOTES.sha256, size: NOTES.size, path: NOTES.path }]);
-    expect(w.store.getBlob(project.id, NOTES.sha256)).toEqual(NOTES.bytes);
+    // The node holds the input sealed, under the hash of the sealed bytes: never the file itself.
+    const sealed = sealInput(project.secrets, NOTES.bytes);
+    expect(w.store.getBlob(project.id, NOTES.sha256)).toBeNull();
+    expect(w.store.getBlob(project.id, sealed.ref.stored)).toEqual(sealed.sealed);
+    expect(Buffer.from(sealed.sealed).includes(Buffer.from(NOTES.bytes))).toBe(false);
 
     const other = await w.bridge.start({ run: BUILD, attempts: 5, deny: [donorB.id] });
     expect(w.jobOf(other.job_id)).toMatchObject({ attempts: 5, donors: { allow: [donorA.id, donorB.id], deny: [donorB.id] } });
@@ -226,7 +232,7 @@ describe('bridge: start', () => {
     const clock = new VirtualClock(T0);
     const node = new Node(new MemoryStore(), clock, new SeededRandom(1));
     expect(
-      () => new Bridge({ key: project, link: new DirectProjectLink(node, project.id), donors: [], clock, random: new SeededRandom(2) }),
+      () => new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [], clock, random: new SeededRandom(2) }),
     ).toThrow(NectaryError);
   });
 });
@@ -308,6 +314,24 @@ describe('bridge: status, wait, logs, workers', () => {
     ]);
     expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake.`);
     expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
+  });
+
+  it('says which commands agents may run for this project, the model and the machine, and nothing of another project\'s', async () => {
+    const w = world();
+    const rules = (agent_tools: string[]) => ({ kinds: ['agent' as const], sandboxes: ['docker' as const], agent_tools });
+    w.donor({
+      key: donorA,
+      policy: {
+        projects: { [project.id]: rules(['Bash(make:*)']), [stranger.id]: rules(['Bash(their-tool:*)']) },
+        resources: { cpu: 8, memory_mb: 16_384, arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090', memory_mb: 32_768 }] },
+        models: { fake: 'deepseek-chat' },
+      },
+    });
+    await w.clock.advanceAsync(1_000);
+    const workers = await w.bridge.workers();
+    expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: 'deepseek-chat' }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
+    expect(workers[0]!.summary).toMatch(/adapter fake \(says it is deepseek-chat\)\. Machine: linux amd64, GPU RTX 5090 with 32768 MB\. Its agents may run: Bash\(make:\*\)\.$/);
+    expect(JSON.stringify(workers)).not.toContain('their-tool');
   });
 });
 
@@ -410,8 +434,7 @@ describe('bridge: result and files', () => {
   it('rejects a result signed by a donor outside the allow list', async () => {
     const { w, job_id } = await doneJob();
     w.store.alterResult = (record) => {
-      const payload = openAs('result', record.envelope).payload;
-      return { ...record, envelope: seal('result', { ...payload, donor: stranger.id }, stranger) };
+      return { ...record, envelope: resignResult(record.envelope, project, stranger, (payload) => ({ ...payload, donor: stranger.id })) };
     };
     expect(await codeOf(w.bridge.result(job_id))).toBe('bad_signature');
   });
@@ -419,8 +442,7 @@ describe('bridge: result and files', () => {
   it('rejects a well-signed result that answers another job as hash_mismatch', async () => {
     const { w, job_id } = await doneJob();
     w.store.alterResult = (record) => {
-      const payload = openAs('result', record.envelope).payload;
-      return { ...record, envelope: seal('result', { ...payload, job_sha256: 'c'.repeat(64) }, donorA) };
+      return { ...record, envelope: resignResult(record.envelope, project, donorA, (payload) => ({ ...payload, job_sha256: 'c'.repeat(64) })) };
     };
     expect(await codeOf(w.bridge.result(job_id))).toBe('hash_mismatch');
   });
@@ -553,6 +575,63 @@ describe('bridge: send', () => {
     const w = world();
     const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
     expect(await codeOf(w.bridge.send(job_id, 'Hurry.'))).toBe('state_conflict');
+  });
+});
+
+describe('bridge: a donor taken out while it runs', () => {
+  function editable() {
+    let next: string[] | null = null;
+    const w = world(() => {
+      const given = next;
+      next = null;
+      return given;
+    });
+    return { ...w, accept: (donors: string[]) => (next = donors) };
+  }
+
+  it('refuses the result it still sends, and tries the job elsewhere with the attempts left', async () => {
+    const w = editable();
+    const a = w.donor({ key: donorA });
+    const { job_id } = await w.during(w.bridge.start({ run: BUILD, files: [NOTES_FILE] }), 1_000);
+    await w.during(w.bridge.status(job_id), 20_000);
+    w.accept([donorB.id]);
+    await w.bridge.workers();
+    await w.clock.advanceAsync(60_000);
+    expect(await codeOf(w.bridge.result(job_id))).toBe('bad_signature');
+    const view = await w.bridge.status(job_id);
+    expect(view.restarted_as).toBeDefined();
+    expect(w.jobOf(view.restarted_as!)).toMatchObject({ donors: { allow: [donorB.id] }, attempts: 2, run: BUILD });
+    // Asked again, the same new job.
+    expect((await w.bridge.status(job_id)).restarted_as).toBe(view.restarted_as);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+
+    a.donor.stop();
+    w.donor({ key: donorB });
+    const done = await w.during(w.bridge.wait(view.restarted_as!, 120_000), 120_000);
+    expect(done.state).toBe('done');
+    expect((await w.bridge.result(view.restarted_as!)).donor).toBe(donorB.id);
+  });
+
+  it('does not make again by itself a job that ended before the donor was taken out', async () => {
+    const w = editable();
+    w.donor({ key: donorA });
+    const { job_id } = await w.during(w.bridge.start({ run: BUILD }), 90_000);
+    expect((await w.bridge.result(job_id)).status).toBe('done');
+    w.accept([donorB.id]);
+    await w.clock.advanceAsync(1_000);
+    expect((await w.bridge.status(job_id)).restarted_as).toBeUndefined();
+    expect(await codeOf(w.bridge.result(job_id))).toBe('bad_signature');
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('names only the donors accepted now in a new job, and starts none when there are none', async () => {
+    const w = editable();
+    w.accept([donorB.id]);
+    const { job_id } = await w.during(w.bridge.start({ run: BUILD }), 1_000);
+    expect(w.jobOf(job_id).donors.allow).toEqual([donorB.id]);
+    w.accept([]);
+    expect(await codeOf(w.bridge.start({ run: BUILD }))).toBe('bad_request');
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
   });
 });
 

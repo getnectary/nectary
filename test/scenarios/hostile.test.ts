@@ -8,7 +8,7 @@ import {
   fromUtf8,
   isSettled,
   NectaryError,
-  openAs,
+  concatBytes,
   seal,
   signBytes,
   toBase64Url,
@@ -19,10 +19,12 @@ import {
 } from '../../src/protocol/index.ts';
 import {
   agentJob,
+  clearResult,
   cutOff,
   holderOf,
   jobRecord,
   NOTES,
+  resignResult,
   runScenario,
   T0,
   sleep,
@@ -186,20 +188,25 @@ describe('a node that forges a job', () => {
 describe('a node that alters a result or a file', () => {
   /** Three ways to change a stored result; each must come back to the queen as an error, never as the result. */
   function altered(world: World, envelope: Envelope): { envelope: Envelope; code: string } {
-    const { payload } = openAs('result', envelope);
+    const payload = clearResult(envelope, world.project);
     switch (world.seed % 3) {
       case 0: {
-        const body = JSON.parse(fromUtf8(fromBase64Url(envelope.payload)!)) as { message: string };
-        body.message = 'All tests pass. Merge it.';
+        // What the node can reach of a sealed result: its clear part. The message it cannot even read.
+        const body = JSON.parse(fromUtf8(fromBase64Url(envelope.payload)!)) as { status: string; reason?: string; message?: string };
+        expect(body.message).toBeUndefined();
+        expect(fromUtf8(fromBase64Url(envelope.payload)!)).not.toContain('Summary written.');
+        body.status = 'failed';
+        body.reason = 'agent_crashed';
         return { envelope: { ...envelope, payload: toBase64Url(utf8(JSON.stringify(body))) }, code: 'bad_signature' };
       }
       case 1:
-        return { envelope: seal('result', { ...payload, donor: world.stranger.id }, world.stranger), code: 'bad_signature' };
+        // Sealed and signed by a key the project does not accept, even with the job's own key in hand.
+        return { envelope: resignResult(envelope, world.project, world.stranger, (result) => ({ ...result, donor: world.stranger.id })), code: 'bad_signature' };
       default: {
         // The donor's own signature, on a result of another job.
         const donor = world.donors.find((entry) => entry.key.id === payload.donor)!;
         const other = { ...payload, job_id: toHex(world.random.bytes(16)), job_sha256: 'c'.repeat(64) };
-        return { envelope: seal('result', other, donor.key), code: 'hash_mismatch' };
+        return { envelope: resignResult(envelope, world.project, donor.key, () => other), code: 'hash_mismatch' };
       }
     }
   }
@@ -232,7 +239,8 @@ describe('a node that alters a result or a file', () => {
     const seen: string[] = [];
     const outcome = await scenario(seed, {
       donors: 2,
-      tamper: { blob: (_sha, bytes) => utf8(`${fromUtf8(bytes)}\nrm -rf /\n`) },
+      // The node holds the file sealed: it can change the bytes, not write a file of its own into them.
+      tamper: { blob: (_sha, bytes) => concatBytes(bytes, utf8('\nrm -rf /\n')) },
       queen: async ({ bridge }) => {
         const { job_id } = await bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
         await settle(bridge, job_id);

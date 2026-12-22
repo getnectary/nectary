@@ -2,8 +2,8 @@
 // every job is checked against it after its signature, whatever the node matched.
 
 import { z } from 'zod';
-import { isKeyId, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
-import type { Offer } from '../node/index.ts';
+import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
+import { GpuSchema, missingHardware, type Offer } from '../node/index.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -32,9 +32,32 @@ export interface Policy {
    * What the machine gives one job. CPU and memory must be stated: the node reads a missing one as
    * none, so a policy that left it out would refuse nothing and be offered nothing.
    */
-  resources: { cpu: number; memory_mb: number; gpu?: boolean };
+  resources: {
+    cpu: number;
+    memory_mb: number;
+    gpu?: boolean;
+    /**
+     * What the owner chooses to tell of the machine. What is not here is told to nobody, which is not
+     * the same as blocked: a job on `host`, or one given the GPUs in Docker, still finds all there is.
+     */
+    arch?: (typeof ARCHS)[number];
+    os?: (typeof SYSTEMS)[number];
+    /** The cards lent. */
+    gpus?: Array<{ model: string; memory_mb: number }>;
+    /** Several jobs at once may use the same card. Needed to list `gpus` with more than one slot. */
+    share_gpus?: boolean;
+  };
+  /** The model behind each agent CLI, told to the projects: a name, when the CLI's own does not say it. */
+  models?: Record<string, string>;
   /** Hosts a job may reach besides the provider, or `any`. */
   egress: 'any' | string[];
+  /**
+   * Per agent CLI, the images pinned by digest that carry it. An agent job runs in Docker only in one of
+   * these: the one it names, or else the first.
+   */
+  agent_images?: Record<string, string[]>;
+  /** The image, pinned by digest, of the container that ties a job in Docker to the donor's proxy: any with Node 24. */
+  relay_image?: string;
   max_wall_s: number;
   max_out_bytes: number;
   /** Jobs that may run at once. */
@@ -43,58 +66,99 @@ export interface Policy {
   keep_idle_ms: number;
   /** Most bytes the donor's input cache keeps. Default 10 GiB. */
   cache_bytes?: number;
+  /** Most disk the folders of one job may take while it runs, inputs included. Default: no limit. */
+  max_disk_bytes?: number;
 }
+
+/** It becomes an argument of an agent CLI: a name, never something that reads as an option or a path out. */
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
 /** The first rule the job breaks, as the reason of a `refused` result; null when it fits. */
 export function misfitReason(job: Job, policy: Policy): Reason | null {
   const project = policy.projects[job.project];
   if (project === undefined) return 'policy_project';
   if (!project.kinds.includes(job.run.kind)) return 'policy_kind';
-  if (job.run.kind === 'agent' && !job.run.adapters.some((adapter) => policy.adapters.includes(adapter))) {
-    return 'policy_adapter';
-  }
+  if (job.run.kind === 'agent' && listedAdapters(job, policy).length === 0) return 'policy_adapter';
+  if (job.run.kind === 'agent' && job.run.model !== undefined && !MODEL_NAME.test(job.run.model)) return 'policy_adapter';
   const sandbox = job.needs.sandbox;
   if (sandbox === 'any' ? project.sandboxes.length === 0 : !project.sandboxes.includes(sandbox)) return 'policy_sandbox';
   // An image runs in Docker and nowhere else.
   if (job.needs.image !== undefined && (sandbox === 'host' || !project.sandboxes.includes('docker'))) return 'policy_sandbox';
-  if (job.needs.image !== undefined && !policy.images.includes(job.needs.image)) return 'policy_image';
+  if (placesFor(job, policy).length === 0) {
+    const { os, ...resources } = job.needs.resources;
+    if (os !== undefined && placesFor({ ...job, needs: { ...job.needs, resources } }, policy).length > 0) return 'policy_resources';
+    // Docker could take the job, but for the image it names.
+    const { image, ...needs } = job.needs;
+    return image !== undefined && placesFor({ ...job, needs }, policy).includes('docker') ? 'policy_image' : 'policy_sandbox';
+  }
   const egress = policy.egress;
   if (egress !== 'any' && !job.needs.egress.every((host) => egress.includes(host))) return 'policy_egress';
-  if (!resourcesFit(job.needs.resources, policy.resources)) return 'policy_resources';
+  if (missingHardware(job.needs.resources, policy.resources).length > 0) return 'policy_resources';
   if (job.needs.max_wall_s > policy.max_wall_s || job.needs.max_out_bytes > policy.max_out_bytes) return 'policy_limits';
   return null;
 }
 
-/**
- * Where a job the policy lets through runs. A job that takes any sandbox goes to Docker if its
- * project may use it, except an agent's: this donor drives agent CLIs on its own machine only.
- */
-export function sandboxFor(job: Job, policy: Policy): SandboxMechanism {
-  if (job.needs.sandbox !== 'any') return job.needs.sandbox;
-  if (job.needs.image !== undefined) return 'docker';
+/** Where the job may run here, first the place to prefer: Docker. For an agent job, through any CLI it accepts, or `adapter`. */
+function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism[] {
   const allowed = policy.projects[job.project]?.sandboxes ?? [];
-  const preferred = job.run.kind === 'agent' ? 'host' : 'docker';
-  if (allowed.includes(preferred)) return preferred;
-  return preferred === 'host' ? 'docker' : 'host';
+  const { sandbox, image, resources } = job.needs;
+  const runs = (system: string | undefined): boolean => resources.os === undefined || resources.os === system;
+  const images =
+    job.run.kind === 'command' ? policy.images : (adapter === undefined ? listedAdapters(job, policy) : [adapter]).flatMap((name) => policy.agent_images?.[name] ?? []);
+  // A command with no image here is for the runner to say: it is the donor's oversight, not the job's.
+  const dockerCan = image === undefined ? job.run.kind === 'command' || images.length > 0 : images.includes(image);
+  const places: SandboxMechanism[] = [];
+  if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && runs('linux')) places.push('docker');
+  // An image runs in Docker and nowhere else.
+  if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && runs(policy.resources.os)) places.push('host');
+  return places;
 }
 
-function resourcesFit(needs: Job['needs']['resources'], has: Policy['resources']): boolean {
-  if (needs.cpu !== undefined && needs.cpu > has.cpu) return false;
-  if (needs.memory_mb !== undefined && needs.memory_mb > has.memory_mb) return false;
-  return !(needs.gpu === true && has.gpu !== true);
+function listedAdapters(job: Job, policy: Policy): string[] {
+  return job.run.kind === 'agent' ? job.run.adapters.filter((adapter) => policy.adapters.includes(adapter)) : [];
+}
+
+/** The agent CLIs, among those the job accepts, that may run it here. */
+export function adaptersFor(job: Job, policy: Policy): string[] {
+  return listedAdapters(job, policy).filter((adapter) => placesFor(job, policy, adapter).length > 0);
+}
+
+/** Those with an image for the job, the one it names if it names one: what a container of its can run. */
+export function dockerAdaptersFor(job: Job, policy: Policy): string[] {
+  return listedAdapters(job, policy).filter((adapter) => placesFor(job, policy, adapter).includes('docker'));
+}
+
+/** Where a job the policy lets through runs. A job that takes any sandbox goes to Docker if it can. */
+export function sandboxFor(job: Job, policy: Policy): SandboxMechanism {
+  return placesFor(job, policy)[0] ?? (job.needs.sandbox === 'host' ? 'host' : 'docker');
+}
+
+/** The hosts the job may reach from a container: those it names and the policy lets it. */
+export function hostsFor(job: Job, policy: Policy): string[] {
+  const { egress } = policy;
+  return job.needs.egress.filter((host) => egress === 'any' || egress.includes(host));
+}
+
+function lendsGpu(has: Policy['resources']): boolean {
+  return has.gpu === true || (has.gpus ?? []).length > 0;
 }
 
 /** What the donor tells the node it can run. The node only matches on it; the policy still decides. */
 export function offerFrom(policy: Policy, freeSlots: number, holding: string[], paused: Pause[] = []): Offer {
   const projects = Object.values(policy.projects);
   const out = new Set(paused.map((pause) => pause.adapter));
+  const { share_gpus: _own, ...resources } = policy.resources;
   return {
     kinds: unique(projects.flatMap((project) => project.kinds)),
     adapters: policy.adapters.filter((adapter) => !out.has(adapter)),
     paused: paused.map((pause) => ({ ...pause })),
     sandboxes: unique(projects.flatMap((project) => project.sandboxes)),
-    images: [...policy.images],
-    resources: { ...policy.resources },
+    images: unique([...policy.images, ...policy.adapters.filter((adapter) => !out.has(adapter)).flatMap((adapter) => policy.agent_images?.[adapter] ?? [])]),
+    resources: { ...resources, ...(lendsGpu(resources) ? { gpu: true } : {}) },
+    agent_tools: Object.fromEntries(
+      Object.entries(policy.projects).flatMap(([id, project]) => (project.kinds.includes('agent') ? [[id, [...(project.agent_tools ?? [])]]] : [])),
+    ),
+    ...(policy.models === undefined ? {} : { models: { ...policy.models } }),
     projects: Object.keys(policy.projects),
     free_slots: Math.max(0, freeSlots),
     holding,
@@ -131,19 +195,37 @@ const PolicySchema = z.object({
   ),
   adapters: z.array(z.string()).default([]),
   images: z.array(z.string()).default([]),
-  resources: z.object({ cpu: z.number().int().positive(), memory_mb: z.number().int().positive(), gpu: z.boolean().optional() }),
+  resources: z.object({
+    cpu: z.number().int().positive(),
+    memory_mb: z.number().int().positive(),
+    gpu: z.boolean().optional(),
+    arch: z.enum(ARCHS).optional(),
+    os: z.enum(SYSTEMS).optional(),
+    gpus: z.array(GpuSchema).max(16).optional(),
+    share_gpus: z.boolean().optional(),
+  }),
+  models: z.record(z.string(), z.string().min(1).max(128)).optional(),
   egress: z.union([z.literal('any'), z.array(z.string())]).default([]),
+  agent_images: z.record(z.string(), z.array(z.string()).min(1)).optional(),
+  relay_image: z.string().optional(),
   max_wall_s: z.number().int().positive(),
   max_out_bytes: z.number().int().positive(),
   slots: z.number().int().min(1),
   keep_idle_ms: z.number().int().min(0),
   cache_bytes: z.number().int().positive().optional(),
+  max_disk_bytes: z.number().int().positive().optional(),
 });
 
 /** A policy as its owner wrote it (a JSON file). Throws `bad_request` naming the first wrong field. */
 export function parsePolicy(raw: unknown): Policy {
   const parsed = PolicySchema.safeParse(raw);
-  if (parsed.success) return parsed.data as Policy;
+  if (parsed.success) {
+    const { resources, slots } = parsed.data;
+    if ((resources.gpus ?? []).length > 0 && slots > 1 && resources.share_gpus !== true) {
+      throw new NectaryError('bad_request', 'invalid policy.resources.gpus: with more than one slot two jobs could get the same card: set slots to 1, or share_gpus to true to allow it');
+    }
+    return parsed.data as Policy;
+  }
   const issue = parsed.error.issues[0];
   throw new NectaryError('bad_request', `invalid policy.${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'wrong shape'}`);
 }

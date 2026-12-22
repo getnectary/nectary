@@ -14,7 +14,7 @@ import { realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_TEXT_CHARS } from '../../protocol/index.ts';
 import type { Claimed, FailedReason, RunOutcome } from '../runner.ts';
-import type { AgentAdapter, AgentReader, AgentTurn } from './adapter.ts';
+import { splitEnv, type AgentAdapter, type AgentReader, type AgentTurn, type Contained } from './adapter.ts';
 
 export interface ClaudeAdapterOptions {
   /** The CLI to run. Default `claude`, found on PATH. */
@@ -36,6 +36,13 @@ export interface ClaudeAdapterOptions {
    */
   env?: Record<string, string>;
 }
+
+const PROVIDER = 'https://api.anthropic.com';
+const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+/** Another way to the provider, with a credential the proxy does not know how to add. */
+const OTHER_WAYS = ['ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+/** Settings that say nothing secret. */
+const PASSES = /^(ANTHROPIC_(MODEL|SMALL_FAST_MODEL|DEFAULT_[A-Z]+_MODEL)|API_TIMEOUT_MS|CLAUDE_CODE_(MAX_OUTPUT_TOKENS|SUBAGENT_MODEL|EFFORT_LEVEL|DISABLE_[A-Z_]+))$/;
 
 /** Set by the runner or tied to where the CLI keeps its login and sessions: not the donor's to change. */
 const RESERVED_ENV = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'KIMI_CODE_HOME', 'CODEX_HOME'];
@@ -86,7 +93,7 @@ export class ClaudeAdapter implements AgentAdapter {
   private readonly bin: string;
   private readonly home: string;
   private readonly configDir: string | null;
-  private readonly permissionMode: string;
+  private readonly permissionMode: NonNullable<ClaudeAdapterOptions['permissionMode']>;
   private readonly extraEnv: Record<string, string>;
 
   constructor(options: ClaudeAdapterOptions) {
@@ -116,6 +123,27 @@ export class ClaudeAdapter implements AgentAdapter {
 
   env(): Record<string, string> {
     return { ...this.extraEnv, HOME: this.home, ...(this.configDir === null ? {} : { CLAUDE_CONFIG_DIR: this.configDir }) };
+  }
+
+  contained(): Contained | string {
+    const keys = KEYS.filter((name) => (this.extraEnv[name] ?? '') !== '');
+    if (keys.length === 0) return `claude uses a login of its own, which stays on this machine: give it ${KEYS.join(' or ')} in --claude-env`;
+    if (keys.length > 1) return `--claude-env has both ${KEYS.join(' and ')}: keep one`;
+    const other = OTHER_WAYS.find((name) => this.extraEnv[name] !== undefined);
+    if (other !== undefined) return `--claude-env has ${other}, which cannot be kept outside a container`;
+    const key = keys[0]!;
+    const { env, left } = splitEnv(this.extraEnv, PASSES, [key, 'ANTHROPIC_BASE_URL']);
+    return {
+      provider: this.extraEnv.ANTHROPIC_BASE_URL ?? PROVIDER,
+      credential: this.extraEnv[key]!,
+      left,
+      inside: ({ home, address, token }) =>
+        new ClaudeAdapter({
+          home,
+          permissionMode: this.permissionMode,
+          env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...env, ANTHROPIC_BASE_URL: address, [key]: token },
+        }),
+    };
   }
 
   reader(): ClaudeReader {

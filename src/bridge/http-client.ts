@@ -45,7 +45,7 @@ export class HttpProjectLink implements ProjectLink {
   }
 
   async getBlob(sha256: string): Promise<Uint8Array> {
-    return (await this.http.call({ method: 'GET', path: `/v1/blobs/${seg(sha256)}` })) as Uint8Array;
+    return (await this.http.call({ method: 'GET', path: `/v1/blobs/${seg(sha256)}`, blob: true })) as Uint8Array;
   }
 
   async events(cursor: number, waitMs: number): Promise<NodeEvent[]> {

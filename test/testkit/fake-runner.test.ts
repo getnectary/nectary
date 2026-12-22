@@ -63,12 +63,12 @@ describe('fake runner', () => {
       end: { kind: 'finish', at_ms: 1_000, message: 'all done' },
     });
     await run.advance(10);
-    expect(run.workspace.listOut()).toEqual(['logs/a.txt']);
+    expect(run.workspace.listOut().map((file) => file.name)).toEqual(['logs/a.txt']);
     await run.advance(989);
     expect(run.outcome()).toBeUndefined();
     await run.advance(1);
     expect(run.outcome()).toEqual({ kind: 'exited', code: 0, message: 'all done' });
-    expect(run.workspace.listOut()).toEqual(['logs/a.txt', 'summary.md']);
+    expect(run.workspace.listOut().map((file) => file.name)).toEqual(['logs/a.txt', 'summary.md']);
     expect(fromUtf8(run.workspace.readOut('summary.md')!)).toBe('sum');
   });
 
@@ -110,7 +110,7 @@ describe('fake runner', () => {
     await run.advance(100);
     expect(run.outcome()).toEqual({ kind: 'stopped' });
     expect(run.output.map((piece) => piece.chunk)).toEqual(['a']);
-    expect(run.workspace.listOut()).toEqual([]);
+    expect(run.workspace.listOut().map((file) => file.name)).toEqual([]);
     expect(run.clock.pending).toBe(0);
   });
 
@@ -126,7 +126,7 @@ describe('fake runner', () => {
     const run = start({ files: [{ name: '../escape', content: 'x' }], end: { kind: 'finish', at_ms: 5, message: 'ok' } });
     await run.advance(5);
     expect(run.outcome()).toMatchObject({ kind: 'crashed' });
-    expect(run.workspace.listOut()).toEqual([]);
+    expect(run.workspace.listOut().map((file) => file.name)).toEqual([]);
   });
 
   it('picks the script per job and records every run with its start time', async () => {
@@ -147,7 +147,7 @@ describe('fake runner', () => {
     for (let i = 0; i < 2; i += 1) {
       const run = start(script);
       await run.advance(10);
-      results.push({ output: run.output, files: run.workspace.listOut(), outcome: run.outcome() });
+      results.push({ output: run.output, files: run.workspace.listOut().map((file) => file.name), outcome: run.outcome() });
     }
     expect(results[1]).toEqual(results[0]);
   });

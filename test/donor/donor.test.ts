@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { explain } from '../../src/bridge/index.ts';
-import { Donor, NoReply, type NodeLink, type Policy, type Workspaces } from '../../src/donor/index.ts';
+import { Donor, NoReply, type DonorEvent, type NodeLink, type OutFile, type Policy, type Workspaces } from '../../src/donor/index.ts';
 import { DEFAULT_LEASE_MS, MemoryStore, Node, type Beat, type ClaimAnswer } from '../../src/node/index.ts';
 import {
   fromUtf8,
@@ -40,6 +40,7 @@ function policy(overrides: Partial<Policy> = {}): Policy {
   return {
     projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
+    agent_images: { fake: ['fake-agent'] },
     images: [],
     resources: { cpu: 8, memory_mb: 16_384 },
     egress: [],
@@ -90,8 +91,8 @@ const SUMMARY: FakeScript = {
 
 /** A workspace whose out/ lists a name a real file system could hold and the protocol may not. */
 class EscapingWorkspace extends MemoryWorkspace {
-  override listOut(): string[] {
-    return ['../escape.txt', ...super.listOut()];
+  override listOut(maxFiles?: number): OutFile[] {
+    return [{ name: '../escape.txt', size: 7 }, ...super.listOut(maxFiles)];
   }
 
   override readOut(name: string): Uint8Array | null {
@@ -112,7 +113,7 @@ class FlakyRunner extends FakeRunner {
   }
 }
 
-function world(options: { script?: ConstructorParameters<typeof FakeRunner>[1]; policy?: Partial<Policy>; keepResults?: number; newPolicy?: () => Policy | null; link?: (inner: DirectLink) => NodeLink } = {}) {
+function world(options: { script?: ConstructorParameters<typeof FakeRunner>[1]; policy?: Partial<Policy>; keepResults?: number; newPolicy?: () => Policy | null; onEvent?: (event: DonorEvent) => void; onProblem?: (text: string) => void; link?: (inner: DirectLink) => NodeLink } = {}) {
   const store = new MemoryStore();
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(5));
@@ -132,6 +133,8 @@ function world(options: { script?: ConstructorParameters<typeof FakeRunner>[1]; 
     claimEveryMs: CLAIM_MS,
     beatEveryMs: BEAT_MS,
     ...(options.newPolicy === undefined ? {} : { newPolicy: options.newPolicy }),
+    ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
+    ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
     ...(options.keepResults === undefined ? {} : { keepResults: options.keepResults }),
   });
   const submit = (draft: JobDraft) => {
@@ -879,11 +882,12 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
 });
 
 describe('donor loop: a policy changed while it runs', () => {
-  function editable(script?: FakeScript, start: Partial<Policy> = {}) {
+  function editable(script?: FakeScript, start: Partial<Policy> = {}, onEvent?: (event: DonorEvent) => void) {
     let next: Policy | null = null;
     const w = world({
       policy: start,
       ...(script === undefined ? {} : { script }),
+      ...(onEvent === undefined ? {} : { onEvent }),
       newPolicy: () => {
         const given = next;
         next = null;
@@ -905,17 +909,41 @@ describe('donor loop: a policy changed while it runs', () => {
     expect(w.stateOf(job.job_id)).toBe('done');
   });
 
-  it('does not touch a running job of a project it withdraws, and keeps no workspace of it after', async () => {
+  it('stops the running job of a project it withdraws and says why, and leaves the other projects\' alone', async () => {
+    const events: DonorEvent[] = [];
+    const other = newKeyPair(keys);
+    const allowed = policy().projects[project.id]!;
+    const w = editable(undefined, { slots: 2, projects: { [project.id]: allowed, [other.id]: allowed } }, (event) => events.push(event));
+    const mine = w.submit(agentJob(project, keys, { inputs: [] }));
+    const theirs = commandJob(other, keys);
+    w.node.jobs.submit(seal('job', theirs, other));
+    w.donor.start();
+    await w.clock.advanceAsync(1_000);
+    expect(w.donor.holdings().map((held) => held.phase)).toEqual(['running', 'running']);
+    w.edit({ slots: 2, projects: { [other.id]: allowed } });
+    await w.clock.advanceAsync(CLAIM_MS);
+    expect(w.results(mine.job_id)).toMatchObject([
+      { payload: { status: 'failed', reason: 'cancelled', files: [], message: expect.stringContaining('withdrew this project') } },
+    ]);
+    expect(w.spaces.dropped).toContain(mine.job_id);
+    expect(w.spaces.dropped).not.toContain(theirs.job_id);
+    expect(w.donor.holdings()).toMatchObject([{ job_id: theirs.job_id, phase: 'running' }]);
+    expect(events.filter((event) => event.job_id === mine.job_id).map((event) => event.kind)).toEqual(['started', 'withdrawn']);
+    await w.clock.advanceAsync(60_000);
+    expect(w.node.jobs.status(other.id, theirs.job_id).state).toBe('done');
+    expect(w.results(mine.job_id)).toHaveLength(1);
+  });
+
+  it('leaves a running job alone when only the limits of its project change', async () => {
     const w = editable();
     const job = w.submit(agentJob(project, keys));
     w.donor.start();
     await w.clock.advanceAsync(1_000);
-    w.edit({ projects: {} });
+    w.edit({ max_wall_s: 1, projects: { [project.id]: { kinds: ['command'], sandboxes: ['host'] } } });
     await w.clock.advanceAsync(60_000);
-    expect(offered(w).projects).toEqual([]);
     expect(w.results(job.job_id)[0]?.payload.status).toBe('done');
+    // Its workspace is not kept for a follow-up the new policy would not take.
     expect(w.donor.holdings()).toEqual([]);
-    expect(w.spaces.dropped).toEqual([job.job_id]);
   });
 
   it('drops the idle workspace of a project it withdraws, and a follow-up then finds the donor gone', async () => {
@@ -941,6 +969,8 @@ describe('donor loop: a policy changed while it runs', () => {
 describe('donor loop: a job that accepts several agent CLIs', () => {
   const both = { run: { kind: 'agent' as const, instructions: 'x', adapters: ['other', 'fake', 'spare'] } };
 
+  const IMAGES = { fake: ['fake-agent'], spare: ['spare-agent'] };
+
   /** What the runner was given to choose from, per run. */
   function spied(script: ConstructorParameters<typeof FakeRunner>[1], over: Partial<Policy>) {
     const w = world({ script, policy: over });
@@ -954,7 +984,7 @@ describe('donor loop: a job that accepts several agent CLIs', () => {
   }
 
   it('gives the runner only those the policy lists, in the order the job prefers', async () => {
-    const w = spied(SUMMARY, { adapters: ['spare', 'fake'] });
+    const w = spied(SUMMARY, { adapters: ['spare', 'fake'], agent_images: IMAGES });
     w.submit(agentJob(project, keys, both));
     w.donor.start();
     await w.clock.advanceAsync(1_000);
@@ -963,11 +993,124 @@ describe('donor loop: a job that accepts several agent CLIs', () => {
 
   it('leaves out one that is paused, so the next job runs on the other at once', async () => {
     const limited: FakeScript = { end: { kind: 'crash', at_ms: 1_000, error: 'limit', reason: 'provider_rate_limited' } };
-    const w = spied(limited, { adapters: ['fake', 'spare'] });
+    const w = spied(limited, { adapters: ['fake', 'spare'], agent_images: IMAGES });
     w.submit(agentJob(project, keys, both));
     w.submit(agentJob(project, keys, both));
     w.donor.start();
     await w.clock.advanceAsync(60_000);
     expect(w.given).toEqual([['fake', 'spare'], ['spare']]);
+  });
+
+  it('gives the runner only those that can run where the job may: one with no image does not run in Docker', async () => {
+    const w = spied(SUMMARY, { adapters: ['fake', 'spare'], agent_images: { spare: ['spare-agent'] } });
+    w.submit(agentJob(project, keys, both));
+    w.donor.start();
+    await w.clock.advanceAsync(1_000);
+    expect(w.given).toEqual([['spare']]);
+  });
+});
+
+describe('donor loop: what a job or a node does cannot stop it', () => {
+  it('a workspace that cannot be dropped is said, and the donor goes on claiming and beating', async () => {
+    const problems: string[] = [];
+    const w = world({ onProblem: (text) => problems.push(text) });
+    w.spaces.drop = () => {
+      throw new Error('ENOTEMPTY');
+    };
+    const first = w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(70_000);
+    expect(w.stateOf(first.job_id)).toBe('done');
+    expect(problems).toEqual([expect.stringContaining('ENOTEMPTY')]);
+    expect(w.donor.holdings()).toEqual([]);
+
+    const second = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(CLAIM_MS + BEAT_MS);
+    expect(w.stateOf(second.job_id)).toBe('running');
+    await w.clock.advanceAsync(60_000);
+    expect(w.stateOf(second.job_id)).toBe('done');
+  });
+
+  it('reads no file of an out/ over the limit in bytes or in number of files', async () => {
+    const big: FakeScript = { files: [{ name: 'a', content: 'x'.repeat(600) }, { name: 'b', content: 'x'.repeat(600) }], end: { kind: 'finish', at_ms: 1_000, message: 'ok' } };
+    const many: FakeScript = {
+      files: Array.from({ length: MAX_RESULT_FILES + 1 }, (_, index) => ({ name: `f${index}`, content: '' })),
+      end: { kind: 'finish', at_ms: 1_000, message: 'ok' },
+    };
+    for (const script of [big, many]) {
+      const w = world({ script });
+      let reads = 0;
+      const create = w.spaces.create.bind(w.spaces);
+      w.spaces.create = (jobId) => {
+        const space = create(jobId);
+        const readOut = space.readOut.bind(space);
+        space.readOut = (...args) => {
+          reads += 1;
+          return readOut(...args);
+        };
+        return space;
+      };
+      const job = w.submit(commandJob(project, keys, { needs: { max_out_bytes: 1_000 } }));
+      w.donor.start();
+      await w.clock.advanceAsync(10_000);
+      expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'failed', reason: 'out_too_large', files: [] });
+      expect(reads).toBe(0);
+    }
+  });
+
+  it('never runs more jobs at once than its slots, whatever the node hands out', async () => {
+    let tap!: TapLink;
+    const problems: string[] = [];
+    const w = world({ link: (inner) => (tap = new TapLink(inner)), onProblem: (text) => problems.push(text) });
+    const handOut = (count: number) => {
+      for (let i = 0; i < count; i += 1) {
+        const lease_id = `${tap.offered.length}`.padStart(32, 'e');
+        tap.offered.push({ lease_id, deadline_ms: T0 + 60_000, job: seal('job', commandJob(project, keys), project) });
+      }
+    };
+    handOut(6);
+    w.donor.start();
+    for (let at = 0; at < 300_000; at += 5_000) {
+      await w.clock.advanceAsync(5_000);
+      expect(w.donor.snapshot().jobs.filter((job) => job.phase === 'running').length).toBeLessThanOrEqual(1);
+      expect(w.donor.holdings().length).toBeLessThanOrEqual(2);
+    }
+    expect(problems.some((text) => text.includes('no slot free'))).toBe(true);
+  });
+
+  it('a job handed out as its last slot is taken waits with its lease, says why, and runs when the slot is free', async () => {
+    let tap!: TapLink;
+    const w = world({ link: (inner) => (tap = new TapLink(inner)) });
+    w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(1_000);
+    // The node's own answer to a claim made while a slot was free, arriving late.
+    const next = w.submit(commandJob(project, keys));
+    const late = w.node.leases.claim(donorKey.id, 'f'.repeat(32), { ...w.donor['offer'](), free_slots: 1 });
+    tap.offered.push(late.lease!);
+    await w.clock.advanceAsync(40_000);
+    expect(w.runner.runs).toHaveLength(1);
+    expect(w.node.jobs.status(project.id, next.job_id)).toMatchObject({ state: 'leased' });
+    expect(w.donor.snapshot().jobs.find((job) => job.job_id === next.job_id)?.tail).toContain('waiting for a free slot');
+    await w.clock.advanceAsync(70_000);
+    expect(w.stateOf(next.job_id)).toBe('done');
+    expect(w.runner.runs.filter((run) => run.job_id === next.job_id)).toHaveLength(1);
+  });
+
+  it('answers a held job offered again from what it has, with no slot free', async () => {
+    const w = world();
+    const held = w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(45_000);
+    w.link.reachable = false;
+    await w.clock.advanceAsync(70_000);
+    expect(w.stateOf(held.job_id)).not.toBe('done');
+    const busy = w.donor['works'].get(held.job_id)!;
+    expect(busy.phase).toBe('sending');
+    w.donor['policy'] = { ...policy(), slots: 0 };
+    w.link.reachable = true;
+    await w.clock.advanceAsync(120_000);
+    expect(w.stateOf(held.job_id)).toBe('done');
+    expect(w.runner.runs).toHaveLength(1);
   });
 });

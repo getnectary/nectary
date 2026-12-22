@@ -29,6 +29,35 @@ export interface AgentAdapter {
   reader(): AgentReader;
   /** Deletes what the CLI kept of a session run in `cwd`, once its job is dropped. */
   forget?(session: string, cwd: string): void;
+  /** How the CLI works in a container with its credential left outside, or why it cannot. */
+  contained?(): Contained | string;
+}
+
+export interface Contained {
+  /** Base URL of the provider the donor uses the CLI with. */
+  provider: string;
+  /** What the provider knows the donor by. Never given to `inside`. */
+  credential: string;
+  /** The donor's variables that stay out of the container, by name: they may hold anything. */
+  left: string[];
+  inside(at: InsideContainer): AgentAdapter;
+}
+
+export interface InsideContainer {
+  home: string;
+  /** Where the provider's base URL is, as seen from in there. */
+  address: string;
+  /** Given to the CLI as its key. */
+  token: string;
+}
+
+/** The donor's variables that may go in, and the names of the rest, those in `known` aside. */
+export function splitEnv(env: Record<string, string>, passes: RegExp, known: string[]): { env: Record<string, string>; left: string[] } {
+  const entries = Object.entries(env);
+  return {
+    env: Object.fromEntries(entries.filter(([name]) => passes.test(name) && !known.includes(name))),
+    left: entries.map(([name]) => name).filter((name) => !passes.test(name) && !known.includes(name)),
+  };
 }
 
 export interface AgentReader {

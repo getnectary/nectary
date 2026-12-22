@@ -1,5 +1,5 @@
-// Runs a `command` job in a container of its own, from an image the donor's policy lists. The job
-// sees its folder, a HOME and a /tmp of its own, and the image; nothing else of the donor's disk.
+// Runs a job in a container of its own, from an image the donor's policy lists. The job sees its
+// folder, a HOME and a /tmp of its own, and the image; nothing else of the donor's disk.
 //
 //   /job/work   the job's current directory: inputs, and out/
 //   /job/home   HOME
@@ -8,18 +8,29 @@
 // It runs as the donor's own user with no capabilities, within the CPU and memory the job asks for
 // or, when it asks for none, what the policy gives one job.
 //
-// Network: none, unless the job names hosts and the policy says `any`. Docker cannot limit a
-// container to some hosts, so a policy that lists hosts gets a container with no network rather
-// than one with all of it. Inputs are fetched by the donor, outside the container, either way.
+// Network: none. A job that names hosts the policy lets it reach finds an HTTP proxy on its loopback,
+// told of by the usual variables, and nothing else: its container shares the loopback of a second one,
+// also with no network, whose only tie is a pipe to the donor's process, where the proxy decides
+// (`relay.ts`, `egress-proxy.ts`). Inputs are fetched by the donor, outside the container, either way.
+//
+// An agent's CLI finds its provider on that same port, where the donor adds its credential
+// (`credential-proxy.ts`): the container holds only a token that dies with the run. The CLI keeps its
+// session in the job's HOME, so a follow-up goes on with it from a new container.
 //
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
+import { readFileSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
+import type { AgentAdapter, AgentReader, Contained, InsideContainer } from './adapters/adapter.ts';
+import { saveSession, turnFor } from './agent-turn.ts';
+import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
+import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
-import type { Policy } from './policy.ts';
+import { agentToolsFor, dockerAdaptersFor, hostsFor, type Policy } from './policy.ts';
+import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 
 export interface DockerRunnerOptions {
@@ -33,12 +44,23 @@ export interface DockerRunnerOptions {
   docker?: string;
   /** Between asking the work to stop and killing it. Docker counts whole seconds. */
   graceMs?: number;
+  /** How the job's proxy looks up and judges addresses, for tests. */
+  egress?: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
+  /** Agent CLIs this donor drives. Without one, agent jobs end `crashed`. */
+  adapters?: AgentAdapter[];
 }
+
+/** node:24-alpine, for amd64 and arm64: small, and it runs the relay as it is written. */
+export const DEFAULT_RELAY_IMAGE = 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f';
+/** Hosts refused that the job's output names, each once. */
+const MAX_REFUSED_SAID = 20;
 
 const LABEL = 'nectary.work';
 const MAX_PROCESSES = 4096;
 /** How long after the grace period a docker that does not answer is given up on. */
 const STUCK_MS = 15_000;
+/** How long the relay may take to listen, its image being there already. */
+const RELAY_START_MS = 60_000;
 /** An image pinned by digest, as the protocol wants it. Never starts with `-`, so it is no option. */
 const PINNED = /^[a-z0-9][a-z0-9._\-/:]*@sha256:[0-9a-f]{64}$/;
 
@@ -49,6 +71,25 @@ interface State {
   OOMKilled: boolean;
   Error: string;
 }
+
+/** The way out of one job's container. */
+interface Relay {
+  /** The container whose network the job's shares. */
+  container: string;
+  port: number;
+  close: () => void;
+}
+
+/** What one run executes, and for an agent how its output is read. */
+interface Plan {
+  image: string;
+  argv: string[];
+  env: Record<string, string>;
+  stdin: string | null;
+  agent: { name: string; reader: AgentReader } | null;
+}
+
+type Print = (chunk: string, from: 'stdout' | 'stderr') => void;
 
 interface Ran {
   code: number;
@@ -63,6 +104,8 @@ export class DockerRunner implements Runner {
   private readonly policy: () => Policy;
   private readonly docker: string;
   private readonly graceMs: number;
+  private readonly egress: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
+  private readonly adapters: AgentAdapter[];
 
   constructor(options: DockerRunnerOptions) {
     this.clock = options.clock;
@@ -71,6 +114,8 @@ export class DockerRunner implements Runner {
     this.policy = options.policy;
     this.docker = options.docker ?? 'docker';
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
+    this.egress = options.egress ?? {};
+    this.adapters = options.adapters ?? [];
   }
 
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle {
@@ -81,11 +126,13 @@ export class DockerRunner implements Runner {
     let current: ChildProcess | null = null;
     let created = false;
     let giveUp: (() => void) | null = null;
+    let relay: Relay | null = null;
+    let credential: CredentialProxy | null = null;
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
 
-    const call = (args: string[], print?: (chunk: string) => void): Promise<Ran> =>
-      this.call(args, (child) => (current = child), print);
+    const call = (args: string[], print?: Print, stdin?: string | null): Promise<Ran> =>
+      this.call(args, (child) => (current = child), print, stdin);
 
     const stop = (): void => {
       if (stopped) return;
@@ -105,18 +152,19 @@ export class DockerRunner implements Runner {
     };
 
     const work = async (): Promise<RunOutcome> => {
-      if (job.run.kind !== 'command') throw new Error('this donor runs agent jobs on its own machine only, not in Docker');
-      if (followup !== undefined) throw new Error('a command job takes no follow-up');
+      if (job.run.kind === 'command' && followup !== undefined) throw new Error('a command job takes no follow-up');
       if (!(workspace instanceof DiskWorkspace)) throw new Error('the Docker runner needs a workspace on disk');
-      const image = job.needs.image ?? policy.images[0];
-      if (image === undefined || !PINNED.test(image)) throw new Error('no image pinned by digest to run the job in');
+      const planned = this.plan(job, workspace, policy, followup);
+      const { image } = planned;
+      if (!PINNED.test(image)) throw new Error('no image pinned by digest to run the job in');
 
-      onOutput('nectary: fetching inputs\n');
+      // A follow-up continues in the folder as the work left it: inputs are put in place once.
+      if (followup === undefined) onOutput('nectary: fetching inputs\n');
       const from = this.clock.nowMs();
       const fetched = <T extends RunOutcome>(outcome: T): T => ({ ...outcome, fetch_ms });
       let fetch_ms = 0;
       try {
-        await workspace.stage(job);
+        if (followup === undefined) await workspace.stage(job);
       } catch (thrown) {
         fetch_ms = this.clock.nowMs() - from;
         const hash = thrown instanceof NectaryError && thrown.code === 'hash_mismatch';
@@ -126,31 +174,46 @@ export class DockerRunner implements Runner {
           reason: hash ? 'input_hash_mismatch' : 'input_fetch_failed',
         });
       }
-      if (!stopped && (await call(['image', 'inspect', '--format', '{{.Id}}', image])).code !== 0 && !stopped) {
-        onOutput(`nectary: pulling image ${image}\n`);
-        const pulled = await call(['pull', image], onOutput);
+      const hosts = hostsFor(job, policy);
+      const relayImage = policy.relay_image ?? DEFAULT_RELAY_IMAGE;
+      const needsRelay = hosts.length > 0 || planned.contained !== null;
+      for (const wanted of !needsRelay ? [image] : [image, relayImage]) {
+        if (stopped || (await call(['image', 'inspect', '--format', '{{.Id}}', wanted])).code === 0 || stopped) continue;
+        onOutput(`nectary: pulling image ${wanted}\n`);
+        const pulled = await call(['pull', wanted], onOutput);
         fetch_ms = this.clock.nowMs() - from;
-        if (!stopped && pulled.code !== 0) return fetched({ kind: 'crashed', error: `could not pull ${image}: ${pulled.stderr.trim()}` });
+        if (!stopped && pulled.code !== 0) return fetched({ kind: 'crashed', error: `could not pull ${wanted}: ${pulled.stderr.trim()}` });
       }
       fetch_ms = this.clock.nowMs() - from;
       if (stopped) return fetched({ kind: 'stopped' });
 
-      const network = policy.egress === 'any' && job.needs.egress.length > 0;
-      if (!network && job.needs.egress.length > 0) {
-        onOutput('nectary: no network in the container: this donor limits which hosts a job may reach, and Docker cannot\n');
+      const token = toHex(this.random.bytes(32));
+      if (planned.contained !== null) {
+        credential = new CredentialProxy({ provider: planned.contained.provider, credential: planned.contained.credential, token });
       }
+      if (needsRelay) {
+        const own = credential;
+        relay = await this.openRelay(`${name}-net`, relayImage, { hosts, ...(own === null ? {} : { own: (req, res) => own.handle(req, res) }) }, onOutput, (child) => (current = child));
+        if (stopped) return fetched({ kind: 'stopped' });
+      }
+      const plan = planned.ready(relay === null ? null : { home: '/job/home', address: `http://127.0.0.1:${relay.port}`, token });
       const limits = {
         cpu: job.needs.resources.cpu ?? policy.resources.cpu,
         memory_mb: job.needs.resources.memory_mb ?? policy.resources.memory_mb,
       };
-      const [command, ...args] = job.run.argv;
+      const [command, ...args] = plan.argv;
       const made = await call([
         'create',
         '--name', name,
         '--label', `${LABEL}=${this.root}`,
         '--pull', 'never',
         '--init',
-        '--network', network ? 'bridge' : 'none',
+        ...(plan.stdin === null ? [] : ['--interactive']),
+        // Nothing is written but in the mounts below, which the donor measures.
+        '--read-only',
+        // For the programs that insist on it: in memory, within the job's limit.
+        '--tmpfs', '/var/tmp',
+        '--network', relay === null ? 'none' : `container:${relay.container}`,
         '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
         '--cap-drop', 'ALL',
         '--security-opt', 'no-new-privileges',
@@ -159,13 +222,15 @@ export class DockerRunner implements Runner {
         '--memory', `${limits.memory_mb}m`,
         // The same as the memory: no swap on top of it.
         '--memory-swap', `${limits.memory_mb}m`,
-        ...(job.needs.resources.gpu === true ? ['--gpus', 'all'] : []),
+        ...(job.needs.resources.gpu === true || (job.needs.resources.gpus ?? []).length > 0 ? ['--gpus', 'all'] : []),
         '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
         '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
         '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
         '--workdir', '/job/work',
         '--env', 'HOME=/job/home',
         '--env', 'TMPDIR=/tmp',
+        ...(relay === null ? [] : proxyEnv(relay.port).flatMap((variable) => ['--env', variable])),
+        ...Object.entries(plan.env).flatMap(([variable, value]) => ['--env', `${variable}=${value}`]),
         // The image's own entrypoint would wrap the job's command.
         `--entrypoint=${command}`,
         image,
@@ -176,10 +241,18 @@ export class DockerRunner implements Runner {
 
       let tail = '';
       created = true;
-      const started = await call(['start', '--attach', name], (chunk) => {
-        tail = (tail + chunk).slice(-MESSAGE_CHARS);
-        onOutput(chunk);
-      });
+      const { agent } = plan;
+      const started = await call(
+        ['start', '--attach', ...(plan.stdin === null ? [] : ['--interactive']), name],
+        (chunk, from) => {
+          const shown = agent === null ? chunk : agent.reader[from](chunk);
+          if (shown === '') return;
+          tail = (tail + shown).slice(-MESSAGE_CHARS);
+          onOutput(shown);
+        },
+        plan.stdin,
+      );
+      if (agent !== null && agent.reader.session !== null) saveSession(workspace, { adapter: agent.name, session: agent.reader.session, where: 'docker' });
       if (stopped) return fetched({ kind: 'stopped' });
       const state = await this.state(name);
       if (state === null || state.Status !== 'exited') {
@@ -188,8 +261,10 @@ export class DockerRunner implements Runner {
       if (state.OOMKilled) {
         const line = `nectary: the job went over its ${limits.memory_mb} MB of memory\n`;
         tail += line;
+        agent?.reader.stderr(line);
         onOutput(line);
       }
+      if (agent !== null) return fetched(agent.reader.end(state.ExitCode));
       return fetched({ kind: 'exited', code: state.ExitCode, message: tail });
     };
 
@@ -197,18 +272,133 @@ export class DockerRunner implements Runner {
       .catch((thrown: unknown): RunOutcome => ({ kind: 'crashed', error: messageOf(thrown) }))
       .then(async (result) => {
         giveUp?.();
+        credential?.close();
+        relay?.close();
         // By name, and also after a stop during `create`: it may have been made all the same.
-        await this.call(['rm', '--force', '--volumes', name]).catch(() => undefined);
+        await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`])]).catch(() => undefined);
         return result;
       });
     return { outcome: Promise.race([ended, early]), stop };
   }
 
-  /** Removes the containers a donor of this work folder left when it stopped. */
-  removeLeftovers(): void {
+  /**
+   * What the run needs settled before anything is fetched. `ready` gives the rest once the way out is
+   * open: an agent's CLI is told of an address and a token that exist only then.
+   */
+  private plan(job: Job, space: DiskWorkspace, policy: Policy, followup: Followup | undefined): { image: string; contained: Contained | null; ready: (at: InsideContainer | null) => Plan } {
+    if (job.run.kind === 'command') {
+      const { argv } = job.run;
+      const image = job.needs.image ?? policy.images[0] ?? '';
+      return { image, contained: null, ready: () => ({ image, argv, env: {}, stdin: null, agent: null }) };
+    }
+    const able = dockerAdaptersFor(job, policy);
+    if (able.length === 0) throw new Error(`this donor has no image to run ${job.run.adapters.join(', ')} in`);
+    const { adapter, turn } = turnFor(job, this.adapters.filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
+    const contained = adapter.contained?.() ?? `${adapter.name} cannot run in a container`;
+    if (typeof contained === 'string') throw new Error(contained);
+    const image = job.needs.image ?? policy.agent_images?.[adapter.name]?.[0] ?? '';
+    const ready = (at: InsideContainer | null): Plan => {
+      if (at === null) throw new Error('no way to the provider');
+      const inside = contained.inside(at);
+      return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { name: adapter.name, reader: inside.reader() } };
+    };
+    return { image, contained, ready };
+  }
+
+  /** Resolves once the relay listens; rejects with what docker said when it does not. */
+  private openRelay(name: string, image: string, lets: Pick<EgressProxyOptions, 'hosts' | 'own'>, print: (chunk: string) => void, started: (child: ChildProcess) => void): Promise<Relay> {
+    const source = readFileSync(new URL('./relay.ts', import.meta.url), 'utf8');
+    const child = spawn(
+      this.docker,
+      [
+        'run',
+        '--name', name,
+        '--label', `${LABEL}=${this.root}`,
+        '--pull', 'never',
+        '--init',
+        '--interactive',
+        '--network', 'none',
+        '--read-only',
+        '--user', '65534:65534',
+        '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges',
+        '--pids-limit', '64',
+        '--memory', '256m',
+        '--memory-swap', '256m',
+        '--entrypoint=node',
+        image,
+        '--input-type=module-typescript',
+        '--eval', `${source}\nserve();`,
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    started(child);
+    const said = new Set<string>();
+    const proxy = new EgressProxy({
+      ...this.egress,
+      ...lets,
+      clock: this.clock,
+      onRefused: (host, why) => {
+        if (said.has(host) || said.size >= MAX_REFUSED_SAID) return;
+        said.add(host);
+        print(`nectary: connection refused: ${why}\n`);
+      },
+    });
+    let closing = false;
+    const close = (): void => {
+      closing = true;
+      proxy.close();
+      child.stdin.end();
+    };
+    return new Promise((resolve, reject) => {
+      let errors = '';
+      let listening = false;
+      const fail = (why: string): void => {
+        if (listening) {
+          if (!closing) print(`nectary: the way out of the container is gone, so the job has no network from here: ${why}\n`);
+          return;
+        }
+        close();
+        reject(new Error(`could not give the container its network: ${why}`));
+      };
+      const late = this.clock.after(RELAY_START_MS, () => {
+        child.kill('SIGKILL');
+        fail(`no answer in ${RELAY_START_MS / 1000} s`);
+      });
+      child.stderr.on('data', (bytes: Buffer) => (errors = (errors + bytes.toString('utf8')).slice(-MESSAGE_CHARS)));
+      child.on('error', (error) => fail(error.message));
+      child.on('close', (code) => {
+        late();
+        proxy.close();
+        fail(errors.trim() || `it ended with code ${String(code)}`);
+      });
+      new Mux(child.stdout, child.stdin, {
+        stream: (stream) => proxy.accept(stream),
+        ready: (port) => {
+          late();
+          listening = true;
+          resolve({ container: name, port, close });
+        },
+      });
+    });
+  }
+
+  /**
+   * Removes the containers a donor of this work folder left when it stopped. True only when none is
+   * there any more, as docker itself says: then every run of before is over.
+   */
+  removeLeftovers(): boolean {
+    const ids = this.leftovers();
+    if (ids === null) return false;
+    if (ids.length === 0) return true;
+    spawnSync(this.docker, ['rm', '--force', '--volumes', ...ids], { stdio: 'ignore', timeout: 2 * STUCK_MS });
+    return this.leftovers()?.length === 0;
+  }
+
+  /** Null when docker does not answer. */
+  private leftovers(): string[] | null {
     const listed = spawnSync(this.docker, ['ps', '--all', '--quiet', '--filter', `label=${LABEL}=${this.root}`], { encoding: 'utf8', timeout: STUCK_MS });
-    const ids = (listed.stdout ?? '').split('\n').filter((id) => id !== '');
-    if (ids.length > 0) spawnSync(this.docker, ['rm', '--force', '--volumes', ...ids], { stdio: 'ignore', timeout: 2 * STUCK_MS });
+    return listed.status === 0 ? listed.stdout.split('\n').filter((id) => id !== '') : null;
   }
 
   private async state(name: string): Promise<State | null> {
@@ -217,17 +407,20 @@ export class DockerRunner implements Runner {
     return JSON.parse(ran.stdout) as State;
   }
 
-  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: (chunk: string) => void): Promise<Ran> {
+  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: Print, stdin: string | null = null): Promise<Ran> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.docker, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(this.docker, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       started(child);
+      // Work that ends before reading all of it closes the pipe: that is its business.
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(stdin ?? '');
       const kept = { stdout: '', stderr: '' };
       for (const which of ['stdout', 'stderr'] as const) {
         const decoder = new TextDecoder();
         const read = (chunk: string): void => {
           if (chunk === '') return;
           kept[which] = (kept[which] + chunk).slice(-64 * 1024);
-          print?.(chunk);
+          print?.(chunk, which);
         };
         child[which].on('data', (bytes: Buffer) => read(decoder.decode(bytes, { stream: true })));
         child[which].on('end', () => read(decoder.decode()));
@@ -236,6 +429,19 @@ export class DockerRunner implements Runner {
       child.on('close', (code) => resolve({ code: code ?? -1, ...kept }));
     });
   }
+}
+
+/** How the usual tools are told of a proxy: curl, git and most others, Node, and the JVM. */
+function proxyEnv(port: number): string[] {
+  const url = `http://127.0.0.1:${port}`;
+  const local = 'localhost,127.0.0.1,::1';
+  const java = ['http', 'https'].map((scheme) => `-D${scheme}.proxyHost=127.0.0.1 -D${scheme}.proxyPort=${port}`).join(' ');
+  return [
+    ...['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].map((name) => `${name}=${url}`),
+    ...['no_proxy', 'NO_PROXY'].map((name) => `${name}=${local}`),
+    'NODE_USE_ENV_PROXY=1',
+    `JAVA_TOOL_OPTIONS=${java}`,
+  ];
 }
 
 /** Why Docker on this machine cannot run jobs, or null. */
@@ -250,20 +456,74 @@ export function isPinnedImage(image: string): boolean {
   return PINNED.test(image);
 }
 
-/** Sends each job to Docker or to the donor's own machine, and says in the outcome which it was. */
+export interface DiskLimit {
+  clock: Clock;
+  /** Most bytes the job's folders may take, or none. Read when a run starts. */
+  maxBytes: () => number | undefined;
+  /** Between one count and the next. */
+  everyMs?: number;
+}
+
+const DEFAULT_DISK_EVERY_MS = 5_000;
+
+/**
+ * Sends each job to Docker or to the donor's own machine, and says in the outcome which it was. Stops a
+ * run whose folders grow past the donor's limit, wherever it runs.
+ */
 export class SandboxRunner implements Runner {
   private readonly runners: { docker: Runner; host: Runner };
   private readonly choose: (job: Job) => 'docker' | 'host';
+  private readonly disk: DiskLimit | null;
 
-  constructor(runners: { docker: Runner; host: Runner }, choose: (job: Job) => 'docker' | 'host') {
+  constructor(runners: { docker: Runner; host: Runner }, choose: (job: Job) => 'docker' | 'host', disk?: DiskLimit) {
     this.runners = runners;
     this.choose = choose;
+    this.disk = disk ?? null;
+  }
+
+  sandboxFor(job: Job): 'docker' | 'host' {
+    return this.choose(job);
   }
 
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle {
-    const sandbox = this.choose(job);
+    const sandbox = this.sandboxFor(job);
     const handle = this.runners[sandbox].run(job, workspace, onOutput, followup);
-    return { outcome: handle.outcome.then((outcome) => ({ ...outcome, sandbox })), stop: () => handle.stop() };
+    const limit = this.disk?.maxBytes();
+    const watch = limit === undefined || !(workspace instanceof DiskWorkspace) ? null : this.watch(workspace, limit, handle);
+    const outcome = handle.outcome
+      .finally(() => watch?.end())
+      .then((ended): RunOutcome => {
+        if (watch?.over() !== true) return { ...ended, sandbox };
+        const error = `the job took more than the ${limit} bytes of disk this donor gives one job, so it was stopped`;
+        return { ...(ended.fetch_ms === undefined ? {} : { fetch_ms: ended.fetch_ms }), kind: 'crashed', reason: 'out_too_large', error, sandbox };
+      });
+    return { outcome, stop: () => handle.stop() };
+  }
+
+  /** Counts on a period, never two counts at once: a big folder takes a while. */
+  private watch(workspace: DiskWorkspace, limit: number, handle: RunHandle): { over: () => boolean; end: () => void } {
+    const { clock, everyMs = DEFAULT_DISK_EVERY_MS } = this.disk!;
+    let over = false;
+    let ended = false;
+    let cancel = (): void => undefined;
+    const next = (): void => {
+      cancel = clock.after(everyMs, () => {
+        void workspace.diskBytes(limit).then((bytes) => {
+          if (ended) return;
+          if (bytes <= limit) return next();
+          over = true;
+          handle.stop();
+        });
+      });
+    };
+    next();
+    return {
+      over: () => over,
+      end: () => {
+        ended = true;
+        cancel();
+      },
+    };
   }
 }
 

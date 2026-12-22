@@ -10,10 +10,18 @@ import type { Followup, Job, REASONS_BY_STATUS, ResultDraft } from '../protocol/
 export interface Workspace {
   /** Writes `bytes` to `out/<name>`, replacing a file of that name. `name` is a safe relative path. */
   writeOut(name: string, bytes: Uint8Array): void;
-  /** Names of the files in `out/`, relative to it, sorted. */
-  listOut(): string[];
-  /** Content of `out/<name>`, or null when there is no such file. */
-  readOut(name: string): Uint8Array | null;
+  /**
+   * The files in `out/`, by name relative to it, sorted, with their sizes and none of them read.
+   * Stops once past `maxFiles`: a longer list than that means "too many", not all of them.
+   */
+  listOut(maxFiles?: number): OutFile[];
+  /** Content of `out/<name>`, or null when there is no such file. Throws `too_large` past `maxBytes`. */
+  readOut(name: string, maxBytes?: number): Uint8Array | null;
+}
+
+export interface OutFile {
+  name: string;
+  size: number;
 }
 
 /**
@@ -53,4 +61,6 @@ export interface Runner {
    * job's earlier run in the same workspace and, for an agent, the same session.
    */
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle;
+  /** Where `run` would put the job now, for a runner with a choice. */
+  sandboxFor?(job: Job): 'docker' | 'host';
 }

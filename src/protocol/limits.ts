@@ -9,6 +9,8 @@ export const MAX_TEXT_CHARS = 100_000;
 export const MAX_INPUTS = 256;
 export const MAX_RESULT_FILES = 1000;
 export const MAX_ATTEMPTS = 10;
+/** Donors one job can be sealed for. Each wrap is some 190 bytes of a payload that has a limit. */
+export const MAX_KEY_WRAPS = 256;
 export const MAX_WALL_S = 7 * 24 * 3600;
 
 export const DEFAULT_WALL_S = 3600;

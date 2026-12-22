@@ -3,7 +3,7 @@
 // again, so the loops above never see that code and never take it for the end of their work.
 
 import { errorFromWire, NectaryError, toBase64Url, type Envelope, type KeyId, type KeyPair } from '../protocol/index.ts';
-import { isLoopback, sessionInput, type Beat, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
+import { DEFAULT_MAX_BLOB_BYTES, isLoopback, sessionInput, type Beat, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
 import { NoReply, type NodeLink } from './link.ts';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -17,6 +17,8 @@ export interface HttpSessionOptions {
   fetch?: Fetch;
   /** How long a call may take, beyond what it asks the node to wait, before it counts as no reply. */
   timeoutMs?: number;
+  /** Most bytes a blob may have; a longer reply is not read. Default: the node's own limit. */
+  maxBlobBytes?: number;
 }
 
 export interface Request {
@@ -24,11 +26,18 @@ export interface Request {
   path: string;
   json?: unknown;
   bytes?: Uint8Array;
+  /** The reply is a blob, which may be larger than any JSON. */
+  blob?: boolean;
   /** How long the node may hold the call on purpose (a long poll). */
   holdMs?: number;
 }
 
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+/**
+ * Most bytes of a JSON reply. Far over what the node takes in one body: the results of a job come in
+ * one answer, one signed envelope for each attempt and follow-up.
+ */
+export const MAX_REPLY_JSON_BYTES = 16 * 1024 * 1024;
 
 export class HttpSession {
   private readonly url: string;
@@ -36,6 +45,7 @@ export class HttpSession {
   private readonly role: Role;
   private readonly fetch: Fetch;
   private readonly timeoutMs: number;
+  private readonly maxBlobBytes: number;
   /** The session being opened or in use; shared, so calls that start together open one. */
   private token: Promise<string> | null = null;
   /** How many sessions this client opened: a test reads it to see a renewal happen. */
@@ -51,6 +61,7 @@ export class HttpSession {
     this.role = options.role;
     this.fetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+    this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
   }
 
   get keyId(): KeyId {
@@ -86,7 +97,7 @@ export class HttpSession {
     const { nonce } = (await this.send({ method: 'POST', path: '/v1/auth/challenge', json: { key: this.key.id, role: this.role } }, null)) as {
       nonce: string;
     };
-    const sig = toBase64Url(this.key.sign(sessionInput(this.role, nonce)));
+    const sig = toBase64Url(this.key.sign(sessionInput(this.role, nonce, new URL(this.url).origin)));
     const { token } = (await this.send(
       { method: 'POST', path: '/v1/auth/session', json: { key: this.key.id, role: this.role, nonce, sig } },
       null,
@@ -117,7 +128,7 @@ export class HttpSession {
         body: body as BodyInit | undefined,
         signal: AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)),
       });
-      bytes = new Uint8Array(await response.arrayBuffer());
+      bytes = await readReply(response, request.blob === true ? this.maxBlobBytes : MAX_REPLY_JSON_BYTES);
     } catch (thrown) {
       throw new NoReply(`no reply from the node: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
     }
@@ -131,6 +142,26 @@ export class HttpSession {
     if (!type.startsWith('application/json')) throw new NoReply(`HTTP ${response.status} without an error body`);
     throw errorFromWire(safeParse(bytes));
   }
+}
+
+/** The body, given up as soon as it is over `limit`: whoever answers must not fill our memory. */
+async function readReply(response: Response, limit: number): Promise<Uint8Array> {
+  if (response.body === null) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  // Leaving the loop by a throw cancels the stream, and with it the connection.
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > limit) throw new Error(`the reply is over ${limit} bytes`);
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
 }
 
 function parse(bytes: Uint8Array): unknown {
@@ -172,7 +203,7 @@ export class HttpNodeLink implements NodeLink {
   }
 
   async getBlob(project: KeyId, sha256: string): Promise<Uint8Array> {
-    const answer = await this.http.call({ method: 'GET', path: `/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}` });
+    const answer = await this.http.call({ method: 'GET', path: `/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}`, blob: true });
     if (!(answer instanceof Uint8Array)) throw new NectaryError('internal', 'the node answered a blob with no bytes');
     return answer;
   }

@@ -10,10 +10,12 @@ import {
   type KeyId,
   type ResultStatus,
 } from '../protocol/index.ts';
-import { DEFAULT_MAX_PROJECT_BYTES, putBlobWithin, type QuotaOptions } from './quota.ts';
+import { Admission } from './admission.ts';
+import { DEFAULT_MAX_PROJECT_BYTES, putDonorBlob, type QuotaOptions } from './quota.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
 import { misfit, refusedBefore } from './matching.ts';
+import { readResult } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
 
@@ -37,6 +39,8 @@ export interface ClaimReply {
 
 /** A held job is over for good in these states. `lost` is not: a late result is still taken. */
 const GONE_STATES: readonly JobState[] = ['cancelled', 'closed', 'done', 'failed', 'expired'];
+
+const MAY_TAKE_RESULT: readonly JobState[] = ['queued', 'leased', 'running', 'lost'];
 
 export interface HeartbeatAnswer {
   deadline_ms: number;
@@ -63,6 +67,7 @@ export class Leases {
   private readonly random: Random;
   private readonly deadlines: Deadlines;
   private readonly maxProjectBytes: number;
+  private readonly admission: Admission;
 
   constructor(
     store: Store,
@@ -70,7 +75,9 @@ export class Leases {
     random: Random,
     deadlines: Deadlines,
     options: Partial<LeaseOptions & QuotaOptions> = {},
+    admission: Admission = new Admission(),
   ) {
+    this.admission = admission;
     this.store = store;
     this.clock = clock;
     this.random = random;
@@ -150,7 +157,11 @@ export class Leases {
       status: 'active',
       pending: [],
     };
+    // With nothing else in hand, what it stored for a result that never came is of no use, and would
+    // take the room of the next one.
+    const stale = this.unfinished(donor, job.project).length === 0 ? this.store.listUploads(job.project, donor) : [];
     this.store.transaction(() => {
+      for (const { sha256 } of stale) this.store.deleteBlob(job.project, sha256);
       applyEvent(this.store, this.clock, { ...job, attempts_used: lease.attempt }, 'claim');
       this.store.putLease(lease);
       this.store.putClaim({ donor, claim_id: claimId, lease_id: lease.lease_id, at_ms: now });
@@ -212,13 +223,16 @@ export class Leases {
   }
 
   result(leaseId: string, raw: unknown): ResultAnswer {
-    const { payload, sha256, key } = openAs('result', raw);
+    const { view: payload, sha256, key } = readResult(raw);
     const lease = this.store.getLease(leaseId);
     if (lease === null) throw new NectaryError('not_found', 'no such lease', { details: { lease_id: leaseId } });
     if (key !== lease.donor) throw new NectaryError('forbidden', 'the result is not signed by the lease holder');
     const job = this.jobOf(lease);
     if (payload.job_id !== lease.job_id || payload.job_sha256 !== job.sha256) {
       throw new NectaryError('bad_request', 'the result answers another job');
+    }
+    if (payload.sealed !== (jobPayload(job).sealed_for !== null)) {
+      throw new NectaryError('bad_request', 'a result is sealed if and only if its job is');
     }
 
     const earlier = this.store
@@ -237,7 +251,7 @@ export class Leases {
     const late = lease.status === 'ended';
     if (late && !(job.state === 'lost' && this.isLatest(lease))) throw leaseExpired(leaseId);
 
-    const missing = [...new Set(payload.files.map((file) => file.sha256))].filter(
+    const missing = [...new Set(payload.blobs)].filter(
       (hash) => this.store.getBlob(lease.project, hash) === null,
     );
     if (missing.length > 0) {
@@ -276,6 +290,7 @@ export class Leases {
       const moved = applyEvent(this.store, this.clock, job, eventFor(payload.status, retry));
       this.store.putLease(after);
       this.store.putResult(record);
+      this.store.settleBlobs(lease.project, payload.blobs);
       return moved;
     });
     if (keeps) {
@@ -293,24 +308,29 @@ export class Leases {
    * no-op; `hash_mismatch` when the bytes are not `sha256`.
    */
   putBlob(donor: KeyId, project: KeyId, sha256: string, bytes: Uint8Array): void {
-    this.mustHaveWorkedFor(donor, project);
-    // Twice the project's own limit: a project that filled its space still gets its results.
-    putBlobWithin(this.store, 2 * this.maxProjectBytes, project, sha256, bytes);
+    if (this.workedOn(donor, project).length === 0) throw notItsProject();
+    const allowance = this.unfinished(donor, project).reduce((total, job) => total + jobPayload(job).needs.max_out_bytes, 0);
+    // The ceiling is twice the project's own limit: one that filled its space still gets its results.
+    putDonorBlob(this.store, allowance, 2 * this.maxProjectBytes, project, donor, sha256, bytes);
   }
 
-  /** A blob of a project the donor has held a lease for: the inputs of its jobs. */
+  /** An input of a job the donor has held a lease for. Any other blob does not exist for it. */
   getBlob(donor: KeyId, project: KeyId, sha256: string): Uint8Array {
-    this.mustHaveWorkedFor(donor, project);
-    const bytes = this.store.getBlob(project, sha256);
+    const jobs = this.workedOn(donor, project);
+    if (jobs.length === 0) throw notItsProject();
+    const named = jobs.some((job) => jobPayload(job).blobs.includes(sha256));
+    const bytes = named ? this.store.getBlob(project, sha256) : null;
     if (bytes === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
     return bytes;
   }
 
-  private mustHaveWorkedFor(donor: KeyId, project: KeyId): void {
-    const held = this.store
-      .listJobs(project)
-      .some((job) => this.store.listLeases(project, job.job_id).some((lease) => lease.donor === donor));
-    if (!held) throw new NectaryError('forbidden', 'the donor holds no lease for this project');
+  private workedOn(donor: KeyId, project: KeyId, states?: readonly JobState[]): JobRecord[] {
+    return this.store.listJobs(project, states).filter((job) => this.store.listLeases(project, job.job_id).some((lease) => lease.donor === donor));
+  }
+
+  /** Jobs the donor had a lease on that may still take a result: `lost` ones take a late one. */
+  private unfinished(donor: KeyId, project: KeyId): JobRecord[] {
+    return this.workedOn(donor, project, MAY_TAKE_RESULT);
   }
 
   /**
@@ -320,9 +340,8 @@ export class Leases {
   private pick(donor: KeyId, offer: CheckedOffer): JobRecord | null {
     const candidates = this.store
       .listProjects()
-      .filter((project) => offer.projects.includes(project))
-      .flatMap((project) => this.store.listJobs(project))
-      .filter((job) => job.state === 'queued')
+      .filter((project) => this.admission.project(project) && offer.projects.includes(project))
+      .flatMap((project) => this.store.listJobs(project, ['queued']))
       .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor));
     candidates.sort((a, b) => a.submitted_at_ms - b.submitted_at_ms);
     const held = candidates.find(
@@ -370,7 +389,9 @@ export class Leases {
 function printedSomething(lease: LeaseRecord, beat: Beat): boolean {
   if (beat.progress.phase !== 'running') return false;
   if (lease.output_at_ms === null) return true;
-  return beat.progress.tail !== undefined && beat.progress.tail !== lease.progress?.tail;
+  const { tail, sealed_tail } = beat.progress;
+  if (sealed_tail !== undefined) return sealed_tail !== lease.progress?.sealed_tail;
+  return tail !== undefined && tail !== lease.progress?.tail;
 }
 
 function eventFor(status: ResultStatus, retry: boolean): JobEvent {
@@ -383,6 +404,10 @@ function eventFor(status: ResultStatus, retry: boolean): JobEvent {
     case 'refused':
       return retry ? 'result_refused_retry' : 'result_refused_final';
   }
+}
+
+function notItsProject(): NectaryError {
+  return new NectaryError('forbidden', 'the donor holds no lease for this project');
 }
 
 function leaseExpired(leaseId: string): NectaryError {

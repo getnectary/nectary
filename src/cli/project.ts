@@ -5,9 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Bridge, DirJournal, HttpProjectLink } from '../bridge/index.ts';
+import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, loadKey } from './common.ts';
+import { fail, loadIdentity } from './common.ts';
 
 export const DEFAULT_DIR = '.nectary';
 /** The node and donors the bridge was last started with, so the plain commands need no flags. */
@@ -20,7 +21,11 @@ export interface ProjectFlags {
   donor: string[];
 }
 
-export function openBridge(values: ProjectFlags): { bridge: Bridge; project: KeyId } {
+/**
+ * `keep`: these flags become the project's (a bridge that starts). The donors in the project's file are
+ * then read again as it changes; those given to one command for itself are not.
+ */
+export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge; project: KeyId } {
   const saved = readConfig(values.dir);
   const node = values.node ?? saved?.node;
   const donors = values.donor.length > 0 ? values.donor : (saved?.donors ?? []);
@@ -32,11 +37,30 @@ export function openBridge(values: ProjectFlags): { bridge: Bridge; project: Key
   // The directory holds the project key: never let it reach the project's history.
   const ignore = join(values.dir, '.gitignore');
   if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
-  const key = loadKey(values.key ?? join(values.dir, 'project.key'), systemRandom);
+  const { key, secrets } = loadIdentity(values.key ?? join(values.dir, 'project.key'), systemRandom);
+  if (keep) saveConfig(values.dir, node, donors);
+  const path = join(values.dir, CONFIG);
+  const watched =
+    keep || values.donor.length === 0
+      ? new WatchedFile({
+          name: path,
+          what: 'accepted donors',
+          read: () => readFileSync(path, 'utf8'),
+          parse: (text) => {
+            const { donors: listed } = parseConfig(text);
+            const wrong = listed.find((donor) => !isKeyId(donor));
+            if (wrong !== undefined) throw new Error(`not a key id: ${wrong}`);
+            return listed;
+          },
+          say: (line) => void process.stderr.write(`${line}\n`),
+        })
+      : null;
   const bridge = new Bridge({
     key,
+    secrets,
     link: new HttpProjectLink({ url: node, key }),
     donors,
+    ...(watched === null ? {} : { newDonors: () => watched.poll() }),
     clock: systemClock,
     random: systemRandom,
     journal: new DirJournal(join(values.dir, 'journal')),
@@ -44,7 +68,7 @@ export function openBridge(values: ProjectFlags): { bridge: Bridge; project: Key
   return { bridge, project: key.id };
 }
 
-export function saveConfig(dir: string, node: string, donors: string[]): void {
+function saveConfig(dir: string, node: string, donors: string[]): void {
   const path = join(dir, CONFIG);
   // Whole or not at all: a command may read it while the bridge starts.
   const temp = `${path}.${process.pid}.tmp`;
@@ -56,10 +80,14 @@ function readConfig(dir: string): { node: string; donors: string[] } | null {
   const path = join(dir, CONFIG);
   if (!existsSync(path)) return null;
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as { node?: unknown; donors?: unknown };
-    if (typeof raw.node === 'string' && Array.isArray(raw.donors)) return { node: raw.node, donors: raw.donors.map(String) };
+    return parseConfig(readFileSync(path, 'utf8'));
   } catch {
-    // Said below, like any other wrong content.
+    fail(`${path}: not {"node", "donors"}; delete it and give --node and --donor`);
   }
-  fail(`${path}: not {"node", "donors"}; delete it and give --node and --donor`);
+}
+
+function parseConfig(text: string): { node: string; donors: string[] } {
+  const raw = JSON.parse(text) as { node?: unknown; donors?: unknown } | null;
+  if (typeof raw?.node !== 'string' || !Array.isArray(raw.donors)) throw new Error('not {"node", "donors"}');
+  return { node: raw.node, donors: raw.donors.map(String) };
 }

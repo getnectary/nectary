@@ -6,16 +6,18 @@ import {
   openAs,
   transition,
   type Envelope,
-  type Job,
   type JobState,
   type KeyId,
 } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
+import { Admission } from './admission.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
 import { waiting, type Waiting } from './matching.ts';
-import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, putBlobWithin, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, putProjectBlob, type QuotaOptions } from './quota.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
+import { readFollowup, readJob, readResult } from './view.ts';
+import type { CheckedOffer } from './wire.ts';
 import type { Progress } from './wire.ts';
 
 export interface SubmitAnswer {
@@ -68,10 +70,16 @@ export interface WorkerInfo {
   online: boolean;
   last_seen_ms: number;
   free_slots: number;
-  kinds: Array<Job['run']['kind']>;
+  kinds: Array<'agent' | 'command'>;
   adapters: string[];
   /** Agent CLIs it has but leaves out for now, and why. */
   paused: Array<{ adapter: string; why: 'rate_limited' | 'not_logged_in'; until_ms: number | null }>;
+  /** What the donor gives one job. */
+  resources?: CheckedOffer['resources'];
+  /** What agents may run without asking for this project. Absent: the donor does not say. */
+  agent_tools?: string[];
+  /** The model behind each agent CLI, as the donor declares it. */
+  models?: Record<string, string>;
 }
 
 const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
@@ -84,13 +92,16 @@ export class Jobs {
   private readonly store: Store;
   private readonly clock: Clock;
   private readonly deadlines: Deadlines;
+  private readonly admission: Admission;
 
   constructor(
     store: Store,
     clock: Clock,
     deadlines: Deadlines = new Deadlines(store, clock),
     options: Partial<LeaseOptions & QuotaOptions> = {},
+    admission: Admission = new Admission(),
   ) {
+    this.admission = admission;
     this.store = store;
     this.clock = clock;
     this.deadlines = deadlines;
@@ -100,7 +111,7 @@ export class Jobs {
   }
 
   submit(raw: unknown): SubmitAnswer {
-    const { payload, sha256 } = openAs('job', raw);
+    const { view: payload, sha256 } = readJob(raw);
     // Only the four checked fields are kept. Anything else on the object was never verified and
     // would otherwise be stored and handed on to donors.
     const { type, payload: body, key, sig } = raw as Envelope;
@@ -119,13 +130,11 @@ export class Jobs {
 
     assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
     // Refused here rather than on a donor, where it would fail anyway and use up an attempt.
-    const missing = payload.inputs.flatMap((input) =>
-      input.kind === 'blob' && this.store.getBlob(payload.project, input.sha256) === null ? [input.sha256] : [],
-    );
+    const missing = payload.blobs.filter((hash) => this.store.getBlob(payload.project, hash) === null);
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the job', { details: { sha256: missing } });
     }
-    const open = this.store.listJobs(payload.project).filter((other) => UNFINISHED.includes(other.state)).length;
+    const open = this.store.listJobs(payload.project, UNFINISHED).length;
     if (open >= this.maxOpenJobs) {
       throw new NectaryError('quota_exceeded', `the project has ${open} jobs waiting or running, the most this node takes`, {
         details: { limit: this.maxOpenJobs },
@@ -143,6 +152,8 @@ export class Jobs {
     };
     this.store.transaction(() => {
       this.store.putJob(job);
+      // An input a donor happened to store first is the project's now: it names it.
+      this.store.settleBlobs(job.project, this.blobsNamedBy(job));
       this.store.appendEvent(job.project, { at_ms: job.submitted_at_ms, job_id: job.job_id, kind: 'submitted' });
     });
     this.armQueueDeadline(job);
@@ -171,7 +182,7 @@ export class Jobs {
     };
     if (job.state === 'queued') {
       // A donor silent for a lease period would have lost a lease too: the same yardstick.
-      status.waiting = waiting(this.store, job, jobPayload(job), this.clock.nowMs(), this.leaseMs);
+      status.waiting = waiting(this.store, job, jobPayload(job), this.clock.nowMs(), this.leaseMs, this.admission);
     }
     if (job.state === 'leased' || job.state === 'running') {
       const lease = this.store.listLeases(project, jobId).find((candidate) => candidate.status === 'active');
@@ -185,7 +196,7 @@ export class Jobs {
    * checks run in a fixed order and none of them writes, so a refused follow-up leaves no trace.
    */
   followup(raw: unknown): FollowupAnswer {
-    const { payload, sha256 } = openAs('followup', raw);
+    const { view: payload, sha256 } = readFollowup(raw);
     const job = this.mustGet(payload.project, payload.job_id);
     const answer = { job_id: job.job_id, seq: payload.seq, sha256 };
 
@@ -198,6 +209,10 @@ export class Jobs {
     }
 
     assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
+    // A sealed job goes on sealed, and a clear one clear: neither side is made to speak the other's way.
+    if (payload.sealed !== (jobPayload(job).sealed_for !== null)) {
+      throw new NectaryError('bad_request', 'a follow-up is sealed if and only if its job is');
+    }
     if (jobPayload(job).run.kind !== 'agent') {
       throw new NectaryError('state_conflict', 'only an agent job can take a follow-up', { details: { state: job.state } });
     }
@@ -310,7 +325,7 @@ export class Jobs {
 
   /** Content-addressed, so a repeat is a no-op. Throws `hash_mismatch` when the bytes are not `sha256`. */
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
-    putBlobWithin(this.store, this.maxProjectBytes, project, sha256, bytes);
+    putProjectBlob(this.store, this.maxProjectBytes, project, sha256, bytes);
   }
 
   getBlob(project: KeyId, sha256: string): Uint8Array {
@@ -324,7 +339,7 @@ export class Jobs {
     const now = this.clock.nowMs();
     return this.store
       .listDonors()
-      .filter((known) => known.offer.projects.includes(project))
+      .filter((known) => this.admission.donor(known.donor) && known.offer.projects.includes(project))
       .map((known) => ({
         donor: known.donor,
         online: now - known.seen_ms <= this.leaseMs,
@@ -333,6 +348,9 @@ export class Jobs {
         kinds: [...known.offer.kinds],
         adapters: [...known.offer.adapters],
         paused: (known.offer.paused ?? []).map((pause) => ({ ...pause })),
+        resources: { ...known.offer.resources },
+        ...(known.offer.agent_tools?.[project] === undefined ? {} : { agent_tools: [...known.offer.agent_tools[project]] }),
+        ...(known.offer.models === undefined ? {} : { models: { ...known.offer.models } }),
       }));
   }
 
@@ -352,11 +370,8 @@ export class Jobs {
 
   /** Blob inputs of the job and the files of its stored results. */
   blobsNamedBy(job: JobRecord): string[] {
-    const inputs = jobPayload(job).inputs.flatMap((input) => (input.kind === 'blob' ? [input.sha256] : []));
-    const files = this.store
-      .listResults(job.project, job.job_id)
-      .flatMap((result) => openAs('result', result.envelope).payload.files.map((file) => file.sha256));
-    return [...inputs, ...files];
+    const files = this.store.listResults(job.project, job.job_id).flatMap((result) => readResult(result.envelope).view.blobs);
+    return [...jobPayload(job).blobs, ...files];
   }
 
   /** Another project's job is answered exactly like a job that does not exist. */

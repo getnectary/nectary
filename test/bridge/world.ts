@@ -4,17 +4,19 @@
 import { Bridge, type Journal } from '../../src/bridge/index.ts';
 import { Donor, type Policy, type Workspaces } from '../../src/donor/index.ts';
 import { MemoryStore, Node } from '../../src/node/index.ts';
-import { openAs, type KeyPair, type Run } from '../../src/protocol/index.ts';
+import type { Run } from '../../src/protocol/index.ts';
 import {
   DirectLink,
   DirectProjectLink,
   FakeRunner,
   MemoryWorkspace,
+  clearJob,
   newKeyPair,
   SeededRandom,
   T0,
   VirtualClock,
   type FakeScript,
+  type TestKey,
 } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(414);
@@ -43,6 +45,7 @@ function policy(): Policy {
   return {
     projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
+    agent_images: { fake: ['fake-agent'] },
     images: [],
     resources: { cpu: 8, memory_mb: 16_384 },
     egress: [],
@@ -67,9 +70,10 @@ export function world(options: { journal?: Journal; script?: FakeScript } = {}) 
   const node = new Node(store, clock, new SeededRandom(5));
   const link = new DirectProjectLink(node, project.id);
   let seed = 11;
-  const bridgeOver = (journal: Journal | undefined = options.journal, key: KeyPair = project) =>
+  const bridgeOver = (journal: Journal | undefined = options.journal, key: TestKey = project) =>
     new Bridge({
       key,
+      secrets: key.secrets,
       link,
       donors: [donorA.id, donorB.id],
       clock,
@@ -77,11 +81,12 @@ export function world(options: { journal?: Journal; script?: FakeScript } = {}) 
       ...(journal === undefined ? {} : { journal }),
     });
   const bridge = bridgeOver();
-  const donor = (key: KeyPair) => {
+  const donor = (key: TestKey) => {
     const donorLink = new DirectLink(node, store, key.id);
     const runner = new FakeRunner(clock, options.script ?? SUMMARY);
     const instance = new Donor({
       key,
+      box: key.box,
       link: donorLink,
       runner,
       workspaces: new Spaces(),
@@ -94,7 +99,7 @@ export function world(options: { journal?: Journal; script?: FakeScript } = {}) 
     instance.start();
     return { donor: instance, link: donorLink, runner };
   };
-  const jobOf = (jobId: string) => openAs('job', store.getJob(project.id, jobId)!.envelope).payload;
+  const jobOf = (jobId: string) => clearJob(store.getJob(project.id, jobId)!.envelope, project);
   /** Lets the clock run while `promise` is pending, as a queen's tool call would. */
   const during = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
     const caught = promise.then(

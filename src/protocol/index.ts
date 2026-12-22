@@ -7,4 +7,5 @@ export * from './keys.ts';
 export * from './limits.ts';
 export * from './messages.ts';
 export * from './retry.ts';
+export * from './sealing.ts';
 export * from './states.ts';

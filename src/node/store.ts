@@ -158,7 +158,8 @@ export interface Store {
   /** Inserts or replaces the job with the same project and job_id. */
   putJob(job: JobRecord): void;
   getJob(project: KeyId, jobId: string): JobRecord | null;
-  listJobs(project: KeyId): JobRecord[];
+  /** Of those states only, when given: a claim has no use for the closed ones. */
+  listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[];
   /** Projects with at least one job, in the order they first appeared. */
   listProjects(): KeyId[];
   /**
@@ -196,6 +197,15 @@ export interface Store {
   deleteBlob(project: KeyId, sha256: string): void;
   /** Bytes of all the project's blobs together. */
   blobBytes(project: KeyId): number;
+  /**
+   * Notes that a donor stored this blob and no result has named it yet: it counts against the donor,
+   * not the project. Gone with the blob, or once `settleBlobs` says whose it is.
+   */
+  putUpload(project: KeyId, sha256: string, donor: KeyId): void;
+  /** The blobs are the project's from now on. */
+  settleBlobs(project: KeyId, sha256s: string[]): void;
+  /** Blobs of the project waiting for a result to name them, of that donor or of all. */
+  listUploads(project: KeyId, donor?: KeyId): Array<{ sha256: string; size: number }>;
   /** Every blob of every project, by name only. */
   listBlobs(): Array<{ project: KeyId; sha256: string }>;
 
@@ -234,6 +244,7 @@ export class MemoryStore implements Store {
   private readonly results = new Map<string, ResultRecord>();
   private readonly followups = new Map<string, FollowupRecord>();
   private readonly blobs = new Map<string, Uint8Array>();
+  private readonly uploads = new Map<string, { project: KeyId; sha256: string; donor: KeyId }>();
   private readonly donors = new Map<KeyId, DonorRecord>();
   private readonly events = new Map<KeyId, NodeEvent[]>();
   private inTransaction = false;
@@ -252,6 +263,7 @@ export class MemoryStore implements Store {
       results: new Map(this.results),
       followups: new Map(this.followups),
       blobs: new Map(this.blobs),
+      uploads: new Map(this.uploads),
       donors: new Map(this.donors),
       events: new Map([...this.events].map(([project, list]) => [project, [...list]] as const)),
     };
@@ -269,6 +281,7 @@ export class MemoryStore implements Store {
       restore(this.results, saved.results);
       restore(this.followups, saved.followups);
       restore(this.blobs, saved.blobs);
+      restore(this.uploads, saved.uploads);
       restore(this.donors, saved.donors);
       restore(this.events, saved.events);
       throw error;
@@ -298,8 +311,8 @@ export class MemoryStore implements Store {
     return job === undefined ? null : structuredClone(job);
   }
 
-  listJobs(project: KeyId): JobRecord[] {
-    return [...this.jobs.values()].filter((job) => job.project === project).map((job) => structuredClone(job));
+  listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[] {
+    return [...this.jobs.values()].filter((job) => job.project === project && (states === undefined || states.includes(job.state))).map((job) => structuredClone(job));
   }
 
   listProjects(): KeyId[] {
@@ -412,6 +425,21 @@ export class MemoryStore implements Store {
 
   deleteBlob(project: KeyId, sha256: string): void {
     this.blobs.delete(key(project, sha256));
+    this.uploads.delete(key(project, sha256));
+  }
+
+  putUpload(project: KeyId, sha256: string, donor: KeyId): void {
+    this.uploads.set(key(project, sha256), { project, sha256, donor });
+  }
+
+  settleBlobs(project: KeyId, sha256s: string[]): void {
+    for (const sha256 of sha256s) this.uploads.delete(key(project, sha256));
+  }
+
+  listUploads(project: KeyId, donor?: KeyId): Array<{ sha256: string; size: number }> {
+    return [...this.uploads.values()]
+      .filter((upload) => upload.project === project && (donor === undefined || upload.donor === donor))
+      .map(({ sha256 }) => ({ sha256, size: this.blobs.get(key(project, sha256))?.length ?? 0 }));
   }
 
   blobBytes(project: KeyId): number {

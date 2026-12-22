@@ -249,6 +249,16 @@ describe.each(STORES)('%s', (_name, make) => {
     });
   });
 
+  it('lists the jobs of the states asked for, oldest first', () => {
+    const store = make();
+    const jobs = (['queued', 'closed', 'running', 'queued'] as const).map((state) => ({ ...jobRecord(), state }));
+    for (const job of jobs) store.putJob(job);
+    expect(store.listJobs(projectA.id, ['queued', 'running']).map((job) => job.job_id)).toEqual([0, 2, 3].map((index) => jobs[index]!.job_id));
+    store.putJob({ ...jobs[0]!, state: 'closed' });
+    expect(store.listJobs(projectA.id, ['queued'])).toEqual([jobs[3]]);
+    expect(store.listJobs(projectB.id, ['queued'])).toEqual([]);
+  });
+
   describe('blobs', () => {
     const bytes = utf8('hello world\n');
     const name = sha256Hex(bytes);

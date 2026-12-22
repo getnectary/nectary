@@ -1,6 +1,8 @@
+import { createServer, request, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
-import { HttpNodeLink, HttpSession, NoReply } from '../../src/donor/index.ts';
+import { HttpNodeLink, HttpSession, MAX_REPLY_JSON_BYTES, NoReply } from '../../src/donor/index.ts';
 import { MemoryStore, Node, NodeServer, sessionInput, type Offer } from '../../src/node/index.ts';
 import {
   ALL_ERROR_CODES,
@@ -76,7 +78,7 @@ async function raw(url: string, method: string, path: string, options: { token?:
 async function tokenFor(url: string, key: KeyPair, role: 'project' | 'donor'): Promise<string> {
   const { json } = await raw(url, 'POST', '/v1/auth/challenge', { json: { key: key.id, role } });
   const nonce = json.nonce as string;
-  const sig = toBase64Url(key.sign(sessionInput(role, nonce)));
+  const sig = toBase64Url(key.sign(sessionInput(role, nonce, new URL(url).origin)));
   const session = await raw(url, 'POST', '/v1/auth/session', { json: { key: key.id, role, nonce, sig } });
   return session.json.token as string;
 }
@@ -202,6 +204,21 @@ describe('node over HTTP: the donor side', () => {
     expect([other.status, other.json.error?.code]).toEqual([403, 'forbidden']);
   });
 
+  it('has no blob for a donor but the inputs of its own jobs: not another donor\'s result', async () => {
+    const w = await setup();
+    const { donor, project } = await heldJob(w);
+    await donor.putBlob(projectA.id, outFile.sha256, outBytes);
+    const input = utf8('input of the other job');
+    await project.putBlob(sha256Hex(input), input);
+    const inputs = [{ kind: 'blob' as const, sha256: sha256Hex(input), size: input.length, path: 'i' }];
+    await project.submit(seal('job', agentJob(projectA, keys, { inputs }), projectA));
+    const other = w.donor(donorB);
+    expect((await other.claim('c2', OFFER)).lease).not.toBeNull();
+    expect(await other.getBlob(projectA.id, sha256Hex(input))).toEqual(input);
+    expect(await codeOf(other.getBlob(projectA.id, outFile.sha256))).toBe('not_found');
+    expect(await codeOf(other.getBlob(projectA.id, NOTES.sha256))).toBe('not_found');
+  });
+
   it('refuses a donor upload into a project it never held a lease for, with forbidden', async () => {
     const w = await setup();
     await heldJob(w);
@@ -247,7 +264,7 @@ describe('node over HTTP: sessions', () => {
     expect(first).not.toBe(second);
     const open = (nonce: string) =>
       raw(w.url, 'POST', '/v1/auth/session', {
-        json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectA.sign(sessionInput('project', nonce))) },
+        json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectA.sign(sessionInput('project', nonce, new URL(w.url).origin))) },
       });
     const once = await open(first);
     expect((await open(first)).json).toEqual(once.json);
@@ -260,7 +277,7 @@ describe('node over HTTP: sessions', () => {
     const { json } = await raw(w.url, 'POST', '/v1/auth/challenge', { json: { key: projectA.id, role: 'project' } });
     const nonce = json.nonce as string;
     const reply = await raw(w.url, 'POST', '/v1/auth/session', {
-      json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectB.sign(sessionInput('project', nonce))) },
+      json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectB.sign(sessionInput('project', nonce, new URL(w.url).origin))) },
     });
     expect([reply.status, reply.json.error?.code]).toEqual([400, 'bad_signature']);
   });
@@ -270,9 +287,40 @@ describe('node over HTTP: sessions', () => {
     const { json } = await raw(w.url, 'POST', '/v1/auth/challenge', { json: { key: projectA.id, role: 'project' } });
     const nonce = json.nonce as string;
     const reply = await raw(w.url, 'POST', '/v1/auth/session', {
-      json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectA.sign(sessionInput('donor', nonce))) },
+      json: { key: projectA.id, role: 'project', nonce, sig: toBase64Url(projectA.sign(sessionInput('donor', nonce, new URL(w.url).origin))) },
     });
     expect(reply.json.error?.code).toBe('bad_signature');
+  });
+
+  it('refuses a signature made for another node, whatever the request says: a node cannot pass on a challenge as its own', async () => {
+    const [victim, hostile] = [await setup(), await setup()];
+    // The hostile node hands the victim's challenge to the client, which signs in to the hostile one.
+    const { json } = await raw(victim.url, 'POST', '/v1/auth/challenge', { json: { key: projectA.id, role: 'project' } });
+    const nonce = json.nonce as string;
+    const sig = toBase64Url(projectA.sign(sessionInput('project', nonce, new URL(hostile.url).origin)));
+    const body = JSON.stringify({ key: projectA.id, role: 'project', nonce, sig });
+    const reply = await new Promise<number>((resolve, reject) => {
+      const req = request(`${victim.url}/v1/auth/session`, { method: 'POST', headers: { host: new URL(hostile.url).host } }, (res) => {
+        res.resume();
+        resolve(res.statusCode!);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    expect(reply).toBe(ERROR_CODES.bad_signature.http);
+    const own = toBase64Url(projectA.sign(sessionInput('project', nonce, new URL(victim.url).origin)));
+    expect((await raw(victim.url, 'POST', '/v1/auth/session', { json: { key: projectA.id, role: 'project', nonce, sig: own } })).status).toBe(200);
+  });
+
+  it('is reached by any name of this machine, and by another address only once told of it', async () => {
+    const w = await setup();
+    const { port } = new URL(w.url);
+    await new HttpProjectLink({ url: `http://localhost:${port}`, key: projectA }).workers();
+    // A proxy in front: the client knows the node by the proxy's address.
+    const behind = new HttpProjectLink({ url: 'https://node.example/', key: projectA, fetch: (url, init) => fetch(url.replace('https://node.example', w.url), init) });
+    expect(await codeOf(behind.workers())).toBe('bad_signature');
+    w.server.answersAt('https://node.example');
+    expect(await behind.workers()).toEqual([]);
   });
 
   it('opens a new session by itself once the old one ran out: the caller never sees unauthenticated', async () => {
@@ -308,6 +356,71 @@ describe('node over HTTP: sessions', () => {
     const link = w.project();
     await w.server.close();
     expect(await codeOf(link.workers())).toBe('no_reply');
+  });
+});
+
+describe('a reply has a size limit', () => {
+  const plain: Server[] = [];
+  afterEach(() => {
+    for (const server of plain.splice(0)) {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  /** Opens sessions as a node would, then answers every other call with `answer`. */
+  async function hostile(answer: (res: ServerResponse) => void): Promise<string> {
+    const server = createServer((req, res) => {
+      if (!req.url!.startsWith('/v1/auth/')) return answer(res);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(req.url!.endsWith('challenge') ? { nonce: 'n' } : { token: 't' }));
+    });
+    plain.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  /** Writes for as long as the other side reads; returns how much was taken. */
+  function flood(res: ServerResponse, type: string): { sent: number } {
+    const count = { sent: 0 };
+    const chunk = Buffer.alloc(256 * 1024, 0x20);
+    res.writeHead(200, { 'content-type': type });
+    const more = (): void => {
+      while (!res.destroyed) {
+        count.sent += chunk.length;
+        if (!res.write(chunk)) return void res.once('drain', more);
+      }
+    };
+    more();
+    return count;
+  }
+
+  it('a JSON reply that never ends is cut past the limit and counts as no reply', async () => {
+    let count = { sent: 0 };
+    const url = await hostile((res) => (count = flood(res, 'application/json')));
+    expect(await codeOf(new HttpProjectLink({ url, key: projectA }).workers())).toBe('no_reply');
+    // What the sockets hold on top of the limit is the system's, a few MB at most.
+    expect(count.sent).toBeLessThan(MAX_REPLY_JSON_BYTES + 16 * 1024 * 1024);
+  });
+
+  it('a blob over the limit is no reply, and one right at it arrives whole', async () => {
+    const send = (size: number) => (res: ServerResponse) => {
+      res.setHeader('content-type', 'application/octet-stream');
+      res.end(Buffer.alloc(size, 7));
+    };
+    const over = new HttpNodeLink({ url: await hostile(send(1_001)), key: donorA, maxBlobBytes: 1_000 });
+    expect(await codeOf(over.getBlob(projectA.id, 'a'.repeat(64)))).toBe('no_reply');
+    const exact = new HttpNodeLink({ url: await hostile(send(1_000)), key: donorA, maxBlobBytes: 1_000 });
+    expect(await exact.getBlob(projectA.id, 'a'.repeat(64))).toEqual(new Uint8Array(1_000).fill(7));
+  });
+
+  it('a JSON reply larger than one request may be still arrives: a job with many results', async () => {
+    const value = ['x'.repeat(3 * 1024 * 1024)];
+    const url = await hostile((res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(value));
+    });
+    expect(await new HttpProjectLink({ url, key: projectA }).results('j')).toEqual(value);
   });
 });
 

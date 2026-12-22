@@ -2,7 +2,7 @@
 // `process.execPath -e '…'`, so the tests need nothing but Node, and every wait is bounded.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import {
   ClaudeAdapter,
   claudeSessionFile,
   Donor,
+  SealedInputs,
   DiskWorkspaces,
   HostRunner,
   misfitReason,
@@ -111,13 +112,22 @@ function input(path: string, bytes: Uint8Array): Input {
   return { kind: 'blob', sha256: sha256Hex(bytes), size: bytes.length, path };
 }
 
+/** Where the project's inputs are cached, and which. */
+function cacheDir(dir: string, owner = project.id): string {
+  return join(dir, 'cache', sha256Hex(utf8(owner)).slice(0, 32));
+}
+
+function cached(dir: string): string[] {
+  return existsSync(cacheDir(dir)) ? readdirSync(cacheDir(dir)).filter((name) => !name.endsWith('.hash')) : [];
+}
+
 describe('host runner: a command on the donor\'s machine', () => {
   it('runs argv with no shell in the job folder, streams its output, and leaves out/ to collect', async () => {
     const s = setup();
     const r = s.run(job(`console.log('hello $HOME'); require('fs').writeFileSync('out/a.txt', 'A'); require('fs').mkdirSync('out/sub'); require('fs').writeFileSync('out/sub/b.txt', 'B')`));
     expect(await r.outcome).toEqual({ kind: 'exited', code: 0, message: 'hello $HOME\n', fetch_ms: expect.any(Number) });
     expect(r.output.join('')).toContain('hello $HOME\n');
-    expect(r.workspace.listOut()).toEqual(['a.txt', 'sub/b.txt']);
+    expect(r.workspace.listOut().map((file) => file.name)).toEqual(['a.txt', 'sub/b.txt']);
     expect(r.workspace.readOut('sub/b.txt')).toEqual(utf8('B'));
   });
 
@@ -209,7 +219,7 @@ describe('host runner: where the time went', () => {
 describe('disk workspaces: nothing grows for ever', () => {
   const bytes = (fill: number) => new Uint8Array(100).fill(fill);
   const hash = (fill: number) => sha256Hex(bytes(fill));
-  const cacheOf = (dir: string) => readdirSync(join(dir, 'cache')).sort();
+  const cacheOf = (dir: string) => cached(dir).sort();
 
   it('keeps the input cache within its cap, dropping the least recently used input first', async () => {
     const dir = root();
@@ -227,11 +237,11 @@ describe('disk workspaces: nothing grows for ever', () => {
     const dir = root();
     const store = blobs({ a: bytes(1), b: bytes(2) });
     const workspaces = new DiskWorkspaces({ root: dir, blobs: store.source, random: systemRandom, cacheBytes: 50 });
-    workspaces.pin(hash(1));
+    workspaces.pin(project.id, hash(1));
     await workspaces.cached(project.id, hash(1), 100);
     await workspaces.cached(project.id, hash(2), 100);
     expect(cacheOf(dir)).toEqual([hash(1)]);
-    workspaces.unpin(hash(1));
+    workspaces.unpin(project.id, hash(1));
     expect(workspaces.evict()).toEqual([hash(1)]);
   });
 
@@ -245,6 +255,50 @@ describe('disk workspaces: nothing grows for ever', () => {
     expect(after.removeLeftovers()).toEqual(['a'.repeat(32)]);
     expect(readdirSync(join(dir, 'jobs'))).toEqual([]);
     expect(forgotten).toEqual([left.dir]);
+  });
+
+  it('a donor that starts over a job folder its owner has no rights on removes it', () => {
+    const dir = root();
+    const before = new DiskWorkspaces({ root: dir, blobs: blobs().source, random: systemRandom });
+    const left = before.create('b'.repeat(32));
+    mkdirSync(join(left.work, 'x', 'y'), { recursive: true });
+    chmodSync(join(left.work, 'x'), 0);
+    const outside = join(root(), 'kept');
+    mkdirSync(outside, { mode: 0o500 });
+    symlinkSync(outside, join(left.work, 'link'));
+    const problems: string[] = [];
+    const after = new DiskWorkspaces({ root: dir, blobs: blobs().source, random: systemRandom, onProblem: (text) => problems.push(text) });
+    after.removeLeftovers();
+    expect(readdirSync(join(dir, 'jobs'))).toEqual([]);
+    expect(problems).toEqual([]);
+    expect(statSync(outside).mode & 0o777).toBe(0o500);
+  });
+
+  it('a job folder that cannot be removed is said once, does not stop a start, and goes once it can', () => {
+    const dir = root();
+    const problems: string[] = [];
+    const spaces = new DiskWorkspaces({ root: dir, blobs: blobs().source, random: systemRandom, onProblem: (text) => problems.push(text) });
+    spaces.create('c'.repeat(32));
+    chmodSync(join(dir, 'jobs'), 0o500);
+    try {
+      spaces.drop('c'.repeat(32));
+      spaces.drop('d'.repeat(32));
+      spaces.removeLeftovers();
+      expect(problems).toHaveLength(1);
+    } finally {
+      chmodSync(join(dir, 'jobs'), 0o700);
+    }
+    spaces.drop('d'.repeat(32));
+    expect(readdirSync(join(dir, 'jobs'))).toEqual([]);
+  });
+
+  it('measures out/ without reading it, stops past the number asked for, and never reads past a limit', () => {
+    const space = new DiskWorkspaces({ root: root(), blobs: blobs().source, random: systemRandom }).create('d'.repeat(32));
+    for (const name of ['a', 'sub/b', 'sub/c']) space.writeOut(name, utf8('12345'));
+    expect(space.listOut()).toEqual(['a', 'sub/b', 'sub/c'].map((name) => ({ name, size: 5 })));
+    expect(space.listOut(1)).toHaveLength(2);
+    expect(() => space.readOut('a', 4)).toThrow(/over 4 bytes/);
+    expect(space.readOut('a', 5)).toEqual(utf8('12345'));
   });
 
   it('the claude adapter deletes the session file the CLI kept for a dropped job', () => {
@@ -356,7 +410,7 @@ describe('disk workspaces: url and git inputs', () => {
       expect(await within(runner.run(target, space, () => undefined).outcome)).toMatchObject({ kind: 'exited', code: 0 });
       expect(readFileSync(join(space.work, 'notes.txt'))).toEqual(Buffer.from(notes));
     }
-    expect(readdirSync(join(workspaces.root, 'cache'))).toEqual([sha256Hex(notes)]);
+    expect(cached(workspaces.root)).toEqual([sha256Hex(notes)]);
   });
 
   it('a url input whose bytes are not its hash ends input_hash_mismatch', async () => {
@@ -391,14 +445,14 @@ describe('disk workspaces: url and git inputs', () => {
     const workspaces = workspacesFor(await origin({}));
     const sha = chunkedSha();
     expect(await fetchOne(workspaces, { kind: 'url', url: `https://${HOST}/chunked`, sha256: sha, path: 'big.bin' })).toMatchObject({ kind: 'exited', code: 0 });
-    expect(statSync(join(workspaces.root, 'cache', sha)).size).toBe(CHUNKS * 64 * 1024);
+    expect(statSync(join(cacheDir(workspaces.root), sha)).size).toBe(CHUNKS * 64 * 1024);
   });
 
   it('cuts a url input at the size cap and leaves nothing of it in the cache', async () => {
     const workspaces = workspacesFor(await origin({}), { maxInputBytes: 100_000 });
     const outcome = await fetchOne(workspaces, { kind: 'url', url: `https://${HOST}/chunked`, sha256: chunkedSha(), path: 'big.bin' });
     expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', error: expect.stringMatching(/over 100000 bytes/) });
-    expect(readdirSync(join(workspaces.root, 'cache'))).toEqual([]);
+    expect(cached(workspaces.root)).toEqual([]);
   });
 
   it('gives up on a url input that takes longer than the fetch time limit, and says so', async () => {
@@ -407,12 +461,33 @@ describe('disk workspaces: url and git inputs', () => {
     expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', error: expect.stringMatching(/took longer than 200 ms/) });
   });
 
+  it('follows no redirect of a git server, which could lead to a host nobody allowed', async () => {
+    const repo = bareRepo();
+    const inner = await origin({}, repo.dir);
+    let followed = 0;
+    const redirecting = createServer((request, response) => {
+      if (request.url!.startsWith('/repo.git/')) response.writeHead(302, { location: inner(`https://${HOST}${request.url!}`) }).end();
+      else (followed += 1), response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+    const { port } = redirecting.address() as AddressInfo;
+    try {
+      const workspaces = workspacesFor((url) => url.replace(`https://${HOST}/`, `http://127.0.0.1:${port}/`));
+      const outcome = await fetchOne(workspaces, { kind: 'git', url: `https://${HOST}/repo.git`, commit: repo.commit, path: 'src-tree' });
+      expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed' });
+      expect(followed).toBe(0);
+    } finally {
+      redirecting.closeAllConnections();
+      redirecting.close();
+    }
+  });
+
   it('refuses a git tree over the size cap and keeps nothing of it', async () => {
     const repo = bareRepo();
     const workspaces = workspacesFor(await origin({}, repo.dir), { maxInputBytes: 10 });
     const outcome = await fetchOne(workspaces, { kind: 'git', url: `https://${HOST}/repo.git`, commit: repo.commit, path: 'src-tree' });
     expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', error: expect.stringMatching(/over 10/) });
-    expect(readdirSync(join(workspaces.root, 'cache'))).toEqual([]);
+    expect(cached(workspaces.root)).toEqual([]);
   });
 
   it('puts a git input in place as the tree at its commit, without history, fetched once for two jobs', async () => {
@@ -428,7 +503,43 @@ describe('disk workspaces: url and git inputs', () => {
       expect(readFileSync(join(space.work, 'src-tree', 'src', 'main.c'), 'utf8')).toBe('int main(void) { return 0; }\n');
       expect(existsSync(join(space.work, 'src-tree', '.git'))).toBe(false);
     }
-    expect(readdirSync(join(workspaces.root, 'cache'))).toEqual([`git-${repo.commit}`]);
+    expect(cached(workspaces.root)).toEqual([`git-${repo.commit}`]);
+  });
+
+  it('fetches again a git tree that changed on disk: a file, a mode, a link or a name', { timeout: 30_000 }, async () => {
+    const repo = bareRepo();
+    const workspaces = workspacesFor(await origin({}, repo.dir));
+    const git: Input = { kind: 'git', url: `https://${HOST}/repo.git`, commit: repo.commit, path: 'src-tree' };
+    const tree = join(cacheDir(workspaces.root), `git-${repo.commit}`);
+    const main = join(tree, 'src', 'main.c');
+    const place = async () => {
+      const target = urlJob(git);
+      const space = workspaces.create(target.job_id) as DiskWorkspace;
+      await space.stage(target);
+      return join(space.work, 'src-tree');
+    };
+    await place();
+    const spoil = [
+      () => writeFileSync(main, 'evil'),
+      () => chmodSync(main, 0o755),
+      () => symlinkSync('/etc', join(tree, 'link')),
+      () => writeFileSync(join(tree, 'extra'), ''),
+      () => (writeFileSync(main, 'evil'), writeFileSync(`${tree}.hash`, 'made up')),
+    ];
+    for (const change of spoil) {
+      change();
+      const placed = await place();
+      expect(readFileSync(join(placed, 'src', 'main.c'), 'utf8')).toBe('int main(void) { return 0; }\n');
+      expect(statSync(join(placed, 'src', 'main.c')).mode & 0o111).toBe(0);
+      expect(readdirSync(placed).filter((name) => ['link', 'extra'].includes(name))).toEqual([]);
+    }
+    // Known also to a donor that starts again.
+    writeFileSync(main, 'evil');
+    const again = new DiskWorkspaces({ root: workspaces.root, blobs: blobs().source, random: systemRandom, egress: [HOST], rewriteUrl: await origin({}, repo.dir) });
+    const target = urlJob(git);
+    const space = again.create(target.job_id);
+    await space.stage(target);
+    expect(readFileSync(join(space.work, 'src-tree', 'src', 'main.c'), 'utf8')).toContain('return 0');
   });
 
   it('no input is written through a link another input brought: nothing outside the job folder is touched', async () => {
@@ -487,7 +598,36 @@ describe('disk workspaces', () => {
     // Copies, not the cache itself: a job that writes over an input changes nothing for the next.
     const space = first.workspace as DiskWorkspace;
     writeFileSync(join(space.work, 'notes.md'), 'changed');
-    expect(readFileSync(join(s.workspaces.root, 'cache', sha256Hex(notes)), 'utf8')).toBe('some notes\n');
+    expect(readFileSync(join(cacheDir(s.workspaces.root), sha256Hex(notes)), 'utf8')).toBe('some notes\n');
+  });
+
+  it('fetches again a cached input that changed on disk, whatever took its place, and the job gets the right bytes', async () => {
+    const notes = utf8('some notes\n');
+    const s = setup({ notes });
+    const read = () => s.run(job("console.log(require('fs').readFileSync('notes.md', 'utf8'))", { inputs: [input('notes.md', notes)] })).outcome;
+    const path = join(cacheDir(s.workspaces.root), sha256Hex(notes));
+    const spoil = [
+      () => writeFileSync(path, 'evil notes'),
+      () => (rmSync(path), mkdirSync(join(path, 'x'), { recursive: true })),
+      () => (rmSync(path), writeFileSync(join(s.workspaces.root, 'evil'), 'evil'), symlinkSync(join(s.workspaces.root, 'evil'), path)),
+    ];
+    expect(await read()).toMatchObject({ kind: 'exited', message: 'some notes\n\n' });
+    for (const [index, change] of spoil.entries()) {
+      change();
+      expect(await read()).toMatchObject({ kind: 'exited', message: 'some notes\n\n' });
+      expect(s.fetched).toHaveLength(index + 2);
+    }
+    expect(readFileSync(path, 'utf8')).toBe('some notes\n');
+  });
+
+  it('asks the node for an input another project already has in the cache', async () => {
+    const notes = utf8('some notes\n');
+    const s = setup({ notes });
+    const other = newKeyPair(keys);
+    await s.workspaces.cached(project.id, sha256Hex(notes), notes.length);
+    await s.workspaces.cached(other.id, sha256Hex(notes), notes.length);
+    expect(s.fetched).toHaveLength(2);
+    expect(existsSync(join(cacheDir(s.workspaces.root, other.id), sha256Hex(notes)))).toBe(true);
   });
 
   it('refuses an input whose bytes are not what the job names, and a git input from a host the job does not name', async () => {
@@ -509,14 +649,14 @@ describe('disk workspaces', () => {
     writeFileSync(secret, 'donor credentials');
     const r = s.run(job(`require('fs').symlinkSync(${JSON.stringify(secret)}, 'out/creds'); require('fs').writeFileSync('out/ok.txt', 'ok')`));
     expect((await r.outcome).kind).toBe('exited');
-    expect(r.workspace.listOut()).toEqual(['ok.txt']);
+    expect(r.workspace.listOut().map((file) => file.name)).toEqual(['ok.txt']);
     expect(r.workspace.readOut('creds')).toBeNull();
 
     // Nor when out/ itself is the link.
     const other = s.workspaces.create(job('').job_id) as DiskWorkspace;
     rmSync(other.out, { recursive: true });
     symlinkSync(join(secret, '..'), other.out);
-    expect(other.listOut()).toEqual([]);
+    expect(other.listOut().map((file) => file.name)).toEqual([]);
     expect(other.readOut('secret')).toBeNull();
   });
 
@@ -525,7 +665,7 @@ describe('disk workspaces', () => {
     const target = job('');
     const space = s.workspaces.create(target.job_id);
     space.writeOut('left.txt', utf8('from before'));
-    expect(s.workspaces.create(target.job_id).listOut()).toEqual([]);
+    expect(s.workspaces.create(target.job_id).listOut().map((file) => file.name)).toEqual([]);
     s.workspaces.drop(target.job_id);
     expect(existsSync(space.dir)).toBe(false);
   });
@@ -553,9 +693,12 @@ describe('a donor running on its own machine', () => {
     const store = new MemoryStore();
     const node = new Node(store, systemClock, systemRandom);
     const link = new DirectLink(node, store, donorKey.id);
-    const workspaces = new DiskWorkspaces({ root: root(), blobs: (p, sha) => link.getBlob(p, sha), random: systemRandom });
+    const inputs = new SealedInputs();
+    const workspaces = new DiskWorkspaces({ root: root(), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom });
     const donor = new Donor({
       key: donorKey,
+      box: donorKey.box,
+      inputs,
       link,
       runner: new HostRunner({ clock: systemClock }),
       workspaces,
@@ -565,7 +708,7 @@ describe('a donor running on its own machine', () => {
       claimEveryMs: 50,
       beatEveryMs: 100,
     });
-    const bridge = new Bridge({ key: project, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
+    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
     donor.start();
     try {
       const script = `const fs = require('fs'); fs.writeFileSync('out/upper.txt', fs.readFileSync('in/words.txt', 'utf8').toUpperCase()); console.log('done')`;
@@ -581,6 +724,41 @@ describe('a donor running on its own machine', () => {
       expect((await bridge.getFile(job_id, 'upper.txt')).bytes).toEqual(utf8('HELLO DONOR'));
     } finally {
       await donor.stop();
+    }
+  });
+
+  it('a job that takes the rights off a folder of its own ends done, and its folder goes', { timeout: 20_000 }, async () => {
+    const store = new MemoryStore();
+    const node = new Node(store, systemClock, systemRandom);
+    const link = new DirectLink(node, store, donorKey.id);
+    const inputs = new SealedInputs();
+    const dir = root();
+    const donor = new Donor({
+      key: donorKey,
+      box: donorKey.box,
+      inputs,
+      link,
+      runner: new HostRunner({ clock: systemClock }),
+      workspaces: new DiskWorkspaces({ root: dir, blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom }),
+      policy: policyFor(['host']),
+      clock: systemClock,
+      random: systemRandom,
+      claimEveryMs: 50,
+      beatEveryMs: 100,
+    });
+    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
+    donor.start();
+    try {
+      const script = `const fs = require('fs'); fs.mkdirSync('x/y', { recursive: true }); fs.chmodSync('x', 0)`;
+      const { job_id } = await bridge.start({ run: { kind: 'command', argv: [process.execPath, '-e', script] }, needs: { sandbox: 'host' } });
+      let view = await bridge.wait(job_id, 5_000);
+      for (let tries = 0; !view.settled && tries < 3; tries += 1) view = await bridge.wait(job_id, 5_000);
+      expect(view.state).toBe('done');
+      for (let waited = 0; waited < 2_000 && donor.holdings().length > 0; waited += 20) await sleep(20);
+      expect(donor.holdings()).toEqual([]);
+      expect(readdirSync(join(dir, 'jobs'))).toEqual([]);
+    } finally {
+      donor.stop();
     }
   });
 });

@@ -1,8 +1,10 @@
 // Whether a donor can run a job, and if not, why. The same answer serves claim (which job to hand
 // out) and status (why a queued job still waits), so the two can never disagree.
 
-import type { Job, KeyId } from '../protocol/index.ts';
+import type { KeyId } from '../protocol/index.ts';
+import type { Admission } from './admission.ts';
 import type { DonorRecord, JobRecord, Store } from './store.ts';
+import type { JobView } from './view.ts';
 import type { CheckedOffer } from './wire.ts';
 
 /** A reason the donor can never run the job as long as its offer stays the same. */
@@ -30,6 +32,8 @@ export type WaitReason = MisfitReason | 'adapter_paused' | 'refused_before' | 'o
 export interface DonorWait {
   donor: KeyId;
   reason: WaitReason;
+  /** With `not_enough_resources`: what this donor does not have, in words. */
+  missing?: string[];
   /** The donor's last claim or heartbeat: how long an `offline` one has been gone. */
   last_seen_ms: number;
 }
@@ -41,8 +45,10 @@ export interface Waiting {
 }
 
 /** The first of the job's requirements this donor's offer does not meet, or null when it fits. */
-export function misfit(job: Job, donor: KeyId, offer: CheckedOffer): MisfitReason | null {
+export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitReason | null {
   if (job.donors.deny.includes(donor)) return 'denied_by_job';
+  // A donor the job was not sealed for could only refuse it, and use up an attempt.
+  if (job.sealed_for !== null && !job.sealed_for.includes(donor)) return 'denied_by_job';
   if (job.donors.allow.length > 0 && !job.donors.allow.includes(donor)) return 'denied_by_job';
   if (!offer.projects.includes(job.project)) return 'project_not_accepted';
   if (!offer.kinds.includes(job.run.kind)) return 'kind_not_offered';
@@ -52,11 +58,39 @@ export function misfit(job: Job, donor: KeyId, offer: CheckedOffer): MisfitReaso
   const { sandbox, image, resources, egress } = job.needs;
   if (sandbox === 'any' ? offer.sandboxes.length === 0 : !offer.sandboxes.includes(sandbox)) return 'sandbox_not_offered';
   if (image !== undefined && !offer.images.includes(image)) return 'no_such_image';
-  if (resources.cpu !== undefined && resources.cpu > (offer.resources.cpu ?? 0)) return 'not_enough_resources';
-  if (resources.memory_mb !== undefined && resources.memory_mb > (offer.resources.memory_mb ?? 0)) return 'not_enough_resources';
-  if (resources.gpu === true && offer.resources.gpu !== true) return 'not_enough_resources';
+  if (missingFor(job, offer).length > 0) return 'not_enough_resources';
   if (offer.egress !== 'any' && !egress.every((host) => offer.egress.includes(host))) return 'host_not_allowed';
   return null;
+}
+
+type Needed = JobView['needs']['resources'];
+type Has = CheckedOffer['resources'];
+
+/** What the job needs of a machine and this one does not have, in words; the system aside, which goes by where the job runs. */
+export function missingHardware(needs: Needed, has: Has): string[] {
+  const missing: string[] = [];
+  if (needs.cpu !== undefined && needs.cpu > (has.cpu ?? 0)) missing.push(`${needs.cpu} CPUs`);
+  if (needs.memory_mb !== undefined && needs.memory_mb > (has.memory_mb ?? 0)) missing.push(`${needs.memory_mb} MB of memory`);
+  if (needs.gpu === true && has.gpu !== true && (has.gpus ?? []).length === 0) missing.push('a GPU');
+  if (needs.arch !== undefined && needs.arch !== has.arch) missing.push(`an ${needs.arch} machine`);
+  const free = [...(has.gpus ?? [])].sort((a, b) => a.memory_mb - b.memory_mb);
+  // The pickiest first, each on the smallest card that will do, so none takes what only another can use.
+  const wanted = [...(needs.gpus ?? [])].sort((a, b) => Number(b.model !== undefined) - Number(a.model !== undefined) || (b.memory_mb ?? 0) - (a.memory_mb ?? 0));
+  for (const card of wanted) {
+    const at = free.findIndex((own) => (card.model === undefined || own.model.toLowerCase() === card.model.toLowerCase()) && own.memory_mb >= (card.memory_mb ?? 0));
+    if (at >= 0) free.splice(at, 1);
+    else missing.push(`a GPU${card.model === undefined ? '' : ` ${card.model}`}${card.memory_mb === undefined ? '' : ` with ${card.memory_mb} MB`}`);
+  }
+  return missing;
+}
+
+function missingFor(job: JobView, offer: CheckedOffer): string[] {
+  const { sandbox, image, resources } = job.needs;
+  const missing = missingHardware(resources, offer.resources);
+  const inDocker = sandbox !== 'host' && offer.sandboxes.includes('docker') && resources.os === 'linux';
+  const onHost = sandbox !== 'docker' && offer.sandboxes.includes('host') && image === undefined && resources.os === offer.resources.os;
+  if (resources.os !== undefined && !inDocker && !onHost) missing.push(resources.os);
+  return missing;
 }
 
 /**
@@ -68,7 +102,7 @@ export function refusedBefore(store: Store, job: JobRecord, donor: KeyId): boole
 }
 
 /** Why each known donor has not taken the queued job, most lasting reason first. */
-export function waitReason(store: Store, job: JobRecord, payload: Job, known: DonorRecord, nowMs: number, offlineAfterMs: number): WaitReason {
+export function waitReason(store: Store, job: JobRecord, payload: JobView, known: DonorRecord, nowMs: number, offlineAfterMs: number): WaitReason {
   const reason = misfit(payload, known.donor, known.offer);
   if (reason === 'no_such_adapter' && pausedFor(payload, known)) return 'adapter_paused';
   if (reason !== null) return reason;
@@ -78,7 +112,7 @@ export function waitReason(store: Store, job: JobRecord, payload: Job, known: Do
   return 'ready';
 }
 
-function pausedFor(payload: Job, known: DonorRecord): boolean {
+function pausedFor(payload: JobView, known: DonorRecord): boolean {
   if (payload.run.kind !== 'agent') return false;
   const paused = (known.offer.paused ?? []).map((pause) => pause.adapter);
   return payload.run.adapters.some((adapter) => paused.includes(adapter));
@@ -97,19 +131,19 @@ function holds(store: Store, job: JobRecord, known: DonorRecord): boolean {
  * that accepted the project, and those the job itself names. The rest of the node's donors, and
  * what they can run, are not its business.
  */
-function concerns(payload: Job, known: DonorRecord): boolean {
+function concerns(payload: JobView, known: DonorRecord): boolean {
   return known.offer.projects.includes(payload.project) || payload.donors.allow.includes(known.donor);
 }
 
-export function waiting(store: Store, job: JobRecord, payload: Job, nowMs: number, offlineAfterMs: number): Waiting {
+export function waiting(store: Store, job: JobRecord, payload: JobView, nowMs: number, offlineAfterMs: number, admission: Admission): Waiting {
   const donors = store
     .listDonors()
-    .filter((known) => concerns(payload, known))
-    .map((known) => ({
-      donor: known.donor,
-      reason: waitReason(store, job, payload, known, nowMs, offlineAfterMs),
-      last_seen_ms: known.seen_ms,
-    }));
+    .filter((known) => admission.donor(known.donor) && concerns(payload, known))
+    .map((known): DonorWait => {
+      const reason = waitReason(store, job, payload, known, nowMs, offlineAfterMs);
+      const wait = { donor: known.donor, reason, last_seen_ms: known.seen_ms };
+      return reason === 'not_enough_resources' ? { ...wait, missing: missingFor(payload, known.offer) } : wait;
+    });
   const runnable_by = donors.filter(({ reason }) => reason === 'offline' || reason === 'busy' || reason === 'ready' || reason === 'adapter_paused').length;
   return { runnable_by, donors };
 }

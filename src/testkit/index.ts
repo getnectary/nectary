@@ -8,3 +8,4 @@ export * from './transport.ts';
 export * from './scenario.ts';
 export * from './hosting.ts';
 export * from './loopback.ts';
+export * from './unsealed.ts';

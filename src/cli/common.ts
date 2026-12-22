@@ -1,8 +1,8 @@
 // What the three commands share: flags, the key file, and stopping on a signal.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { keyPairFromSeed, toHex, type KeyPair } from '../protocol/index.ts';
+import { donorBoxFromSeed, keyPairFromSeed, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 
 export function flags<T extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: T) {
@@ -14,10 +14,25 @@ export function flags<T extends NonNullable<ParseArgsConfig['options']>>(argv: s
  * The file is the identity: losing it loses the key, sharing it shares the key.
  */
 export function loadKey(path: string, random: Random): KeyPair {
+  return loadIdentity(path, random).key;
+}
+
+/** What one key file gives: the key that signs, and what seals and opens with the same seed. */
+export interface Identity {
+  key: KeyPair;
+  /** For a project: seals its jobs and opens their results. */
+  secrets: ProjectSecrets;
+  /** For a donor: opens the jobs sealed for it. */
+  box: DonorBox;
+}
+
+export function loadIdentity(path: string, random: Random): Identity {
   if (!existsSync(path)) writeFileSync(path, toHex(random.bytes(32)) + '\n', { mode: 0o600, flag: 'wx' });
+  if ((statSync(path).mode & 0o077) !== 0) throw new Error(`${path}: others can read this key, and whoever has it is you: chmod 600 ${path}`);
   const hex = readFileSync(path, 'utf8').trim();
   if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${path} is not a key file (64 hex digits)`);
-  return keyPairFromSeed(new Uint8Array(Buffer.from(hex, 'hex')));
+  const seed = new Uint8Array(Buffer.from(hex, 'hex'));
+  return { key: keyPairFromSeed(seed), secrets: projectSecretsFromSeed(seed), box: donorBoxFromSeed(seed) };
 }
 
 /** Runs `stop` once on SIGINT or SIGTERM, then exits with 0, or 1 if stopping failed. */
@@ -38,6 +53,23 @@ export function onSignal(stop: () => Promise<void> | void): void {
   };
   process.on('SIGINT', handler);
   process.on('SIGTERM', handler);
+}
+
+/**
+ * A fault nobody caught ends the process, but never in silence: `before` gives the terminal back, so
+ * that what is written after it can be read.
+ */
+export function onCrash(before: () => void): void {
+  // Node hands it unhandled rejections too.
+  process.on('uncaughtException', (error: unknown) => {
+    try {
+      before();
+    } finally {
+      const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      writeSync(2, `nectary: stopped by a fault nobody caught\n${text}\n`);
+      process.exit(1);
+    }
+  });
 }
 
 export function fail(message: string): never {

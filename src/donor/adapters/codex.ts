@@ -13,7 +13,7 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Claimed, RunOutcome } from '../runner.ts';
-import type { AgentAdapter, AgentTurn } from './adapter.ts';
+import { splitEnv, type AgentAdapter, type AgentTurn, type Contained } from './adapter.ts';
 import { failureReason, hint, JsonLinesReader, mustAllowAnyCommand, text, withNote, type FailureWords } from './json-lines.ts';
 
 export interface CodexAdapterOptions {
@@ -23,14 +23,17 @@ export interface CodexAdapterOptions {
   home: string;
   /** Variables the donor adds, e.g. `CODEX_API_KEY`. */
   env?: Record<string, string>;
+  /** Set where a container holds the CLI: the provider's base URL. Its own sandbox does not start in one. */
+  containedAt?: string;
 }
+
+const PROVIDER = 'https://api.openai.com/v1';
 
 const FLAGS = [
   '--json',
   '--skip-git-repo-check',
   '--ignore-user-config',
   '--ignore-rules',
-  '--sandbox', 'workspace-write',
   '-c', 'approval_policy="never"',
   '-c', 'features.hooks=false',
   '-c', 'project_doc_max_bytes=0',
@@ -51,17 +54,20 @@ export class CodexAdapter implements AgentAdapter {
   private readonly bin: string;
   private readonly home: string;
   private readonly extraEnv: Record<string, string>;
+  private readonly containedAt: string | null;
 
   constructor(options: CodexAdapterOptions) {
     this.bin = options.bin ?? 'codex';
     this.home = options.home;
     this.extraEnv = { ...options.env };
+    this.containedAt = options.containedAt ?? null;
   }
 
   command(turn: AgentTurn): string[] {
     mustAllowAnyCommand('codex', turn.tools);
     // `resume` takes no --sandbox: every flag goes before it.
-    const argv = [this.bin, 'exec', ...FLAGS];
+    const argv = [this.bin, 'exec', ...FLAGS, '--sandbox', this.containedAt === null ? 'workspace-write' : 'danger-full-access'];
+    if (this.containedAt !== null) argv.push('-c', `openai_base_url=${JSON.stringify(this.containedAt)}`);
     if (turn.model !== undefined) argv.push(`--model=${turn.model}`);
     if (turn.session !== null) argv.push('resume', turn.session);
     return [...argv, '-'];
@@ -73,6 +79,17 @@ export class CodexAdapter implements AgentAdapter {
 
   env(): Record<string, string> {
     return { ...this.extraEnv, HOME: this.home };
+  }
+
+  contained(): Contained | string {
+    const credential = this.extraEnv.CODEX_API_KEY;
+    if (!credential) return 'codex uses a login of its own, which stays on this machine: give it CODEX_API_KEY in --codex-env';
+    return {
+      provider: PROVIDER,
+      credential,
+      left: splitEnv(this.extraEnv, /^$/, ['CODEX_API_KEY']).left,
+      inside: ({ home, address, token }) => new CodexAdapter({ home, env: { CODEX_API_KEY: token }, containedAt: address }),
+    };
   }
 
   reader(): CodexReader {
