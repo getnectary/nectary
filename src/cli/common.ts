@@ -6,7 +6,12 @@ import { donorBoxFromSeed, keyPairFromSeed, projectSecretsFromSeed, toHex, type 
 import type { Random } from '../ports.ts';
 
 export function flags<T extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: T) {
-  return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
+  try {
+    return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
+  } catch (error) {
+    // Some of parseArgs' messages run over several lines.
+    fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
+  }
 }
 
 /**

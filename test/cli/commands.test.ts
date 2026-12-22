@@ -123,6 +123,22 @@ async function startNode(dir: string, project: string, donor: string, listen = '
 }
 
 describe('the start commands', () => {
+  it.each([
+    ['bridge', ['--help'], "Unknown option '--help'"],
+    ['node', ['--help'], "Unknown option '--help'"],
+    ['donor', ['--help'], "Unknown option '--help'"],
+    ['node', ['stray'], "Unexpected argument 'stray'"],
+    // A message of several lines, as parseArgs words it.
+    ['donor', ['--key', '--plain'], "Option '--key' argument is ambiguous"],
+  ])('%s %j: a wrong flag is said in one line, with no stack trace', (command, args, says) => {
+    const ran = spawnSync(process.execPath, [join(ROOT, 'src', 'cli', `${command}.ts`), ...args], { encoding: 'utf8', timeout: 20_000 });
+    expect(ran.status).toBe(2);
+    expect(ran.stdout).toBe('');
+    // Node itself may warn on stderr before it.
+    const lines = ran.stderr.trim().split('\n').filter((line) => !/ExperimentalWarning|--trace-warnings/.test(line));
+    expect(lines).toEqual([expect.stringContaining(says)]);
+  });
+
   it('node: starts on loopback, prints its URL, and exits 0 on SIGTERM', async () => {
     const dir = workDir();
     const { proc, url } = await startNode(dir, keyFile(dir, 'p.key', 1).id, keyFile(dir, 'd.key', 2).id);
