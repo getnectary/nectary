@@ -7,6 +7,7 @@
 //   <root>/jobs/<job_id>/tmp    TMPDIR
 //   <root>/cache/<project>/<sha256>       blob and url inputs fetched once, checked against their hash
 //   <root>/cache/<project>/git-<commit>/  the tree of a git input at that commit, without its history
+//   <root>/cache/<project>/arc-<sha256>/  an archive input unpacked: its files, each with its executable bit
 //
 // Each project has a cache of its own, so knowing the hash of another's input gets nobody its bytes. A
 // job on `host` can write there, so what is taken from it is checked again in the job's own folder.
@@ -26,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, constants, copyFileSync, cpSync, createReadStream, fstatSync, openSync, opendirSync, readSync, writeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { opendir, lstat as lstatAsync } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { isSafeRelativePath, NectaryError, sha256Hex, toHex, utf8, type Input, type Job, type KeyId } from '../protocol/index.ts';
+import { isSafeRelativePath, NectaryError, readArchive, sha256Hex, toHex, utf8, type Input, type Job, type KeyId } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 import type { Workspaces } from './donor.ts';
 import type { OutFile, Workspace } from './runner.ts';
@@ -69,7 +70,7 @@ const MAX_REDIRECTS = 5;
 const MAX_OUT_ENTRIES = 100_000;
 /** A job's folder, or one moved aside because it could not be removed. */
 /** A cached input, by the name it has in its project's folder. */
-const CACHED = /^([0-9a-f]{64}|git-[0-9a-f]{40,64})$/;
+const CACHED = /^([0-9a-f]{64}|git-[0-9a-f]{40,64}|arc-[0-9a-f]{64})$/;
 const JOB_FOLDER = /^[0-9a-f]{32}(\.left-[0-9a-f]{16})?$/;
 
 export const DEFAULT_CACHE_BYTES = 10 * 1024 ** 3;
@@ -357,6 +358,43 @@ export class DiskWorkspaces implements Workspaces {
     });
   }
 
+  /**
+   * An archive input: fetched and checked as a blob is, then unpacked once into a tree that every
+   * job naming it is cloned from. Only files and folders come out of it, all inside the tree.
+   */
+  cachedArchive(project: KeyId, sha256: string, size: number): Promise<string> {
+    return this.once(project, `arc-${sha256}`, async (path) => {
+      const bytes = await this.blobs(project, sha256);
+      if (bytes.length !== size || sha256Hex(bytes) !== sha256) {
+        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project signed`, { details: { sha256 } });
+      }
+      if (bytes.length > this.maxInputBytes) throw new NectaryError('too_large', `input ${sha256} is ${bytes.length} bytes, over ${this.maxInputBytes}`);
+      const entries = readArchive(bytes);
+      const scratch = mkdtempSync(join(this.root, 'cache', `.arc-${sha256.slice(0, 12)}-`));
+      try {
+        const tree = join(scratch, 'tree');
+        mkdirSync(tree, { mode: 0o700 });
+        try {
+          for (const entry of entries) {
+            const target = join(tree, entry.path);
+            mkdirSync(entry.kind === 'folder' ? target : dirname(target), { recursive: true, mode: 0o700 });
+            // Never over a file already there: on a disk that takes `A` and `a` for one name, the second is refused.
+            if (entry.kind === 'file') writeFileSync(target, entry.bytes, { flag: 'wx', mode: entry.executable ? 0o700 : 0o600 });
+          }
+        } catch (thrown) {
+          throw new NectaryError('bad_request', `input ${sha256} cannot be unpacked on this disk: ${messageOf(thrown)}`);
+        }
+        const hash = await hashTree(tree);
+        writeFileSync(hashFile(path), hash, { mode: 0o600 });
+        this.treeHashes.set(path, hash);
+        renameSync(tree, path);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+      this.evict();
+    });
+  }
+
   /** Runs one fetch per key at a time; a hit marks the key used. */
   private once(project: KeyId, name: string, fill: (path: string) => Promise<void>): Promise<string> {
     const path = this.cachePath(project, name);
@@ -435,7 +473,7 @@ export class DiskWorkspace implements Workspace {
   }
 
   /**
-   * Puts the job's inputs in place. Blob inputs come through the cache and are cloned in, so a big
+   * Puts the job's inputs in place. Blob and archive inputs come through the cache and are cloned in, so a big
    * input used by many jobs is fetched once and costs no disk per job where the disk can clone.
    *
    * This runs as the donor, outside any sandbox, and a git tree may hold links to anywhere: nothing
@@ -444,10 +482,10 @@ export class DiskWorkspace implements Workspace {
    */
   async stage(job: Job): Promise<void> {
     const depth = (input: Input) => input.path.split('/').length;
-    const trees = job.inputs.filter((input) => input.kind === 'git').sort((a, b) => depth(a) - depth(b));
-    for (const input of [...trees, ...job.inputs.filter((candidate) => candidate.kind !== 'git')]) {
+    const trees = job.inputs.filter(isTree).sort((a, b) => depth(a) - depth(b));
+    for (const input of [...trees, ...job.inputs.filter((candidate) => !isTree(candidate))]) {
       if (!isSafeRelativePath(input.path)) throw new NectaryError('bad_request', `input path ${input.path} leaves the workspace`);
-      const name = input.kind === 'git' ? `git-${input.commit}` : input.sha256;
+      const name = input.kind === 'git' ? `git-${input.commit}` : input.kind === 'archive' ? `arc-${input.sha256}` : input.sha256;
       this.owner.pin(job.project, name);
       try {
         const target = this.placeFor(input);
@@ -468,8 +506,8 @@ export class DiskWorkspace implements Workspace {
    * may change between a check and a copy. A copy that is not goes.
    */
   private async place(job: Job, input: Input, name: string, target: string): Promise<boolean> {
-    if (input.kind === 'git') {
-      const tree = await this.owner.cachedGit(job, input.url, input.commit);
+    if (input.kind === 'git' || input.kind === 'archive') {
+      const tree = input.kind === 'git' ? await this.owner.cachedGit(job, input.url, input.commit) : await this.owner.cachedArchive(job.project, input.sha256, input.size);
       if (isRealDir(tree)) {
         cpSync(tree, target, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
         if ((await hashTree(target)) === this.owner.treeHash(job.project, name)) return true;
@@ -517,7 +555,7 @@ export class DiskWorkspace implements Workspace {
       const info = lstatSync(path, { throwIfNoEntry: false });
       if (info === undefined) break;
       const last = index === parts.length - 1;
-      if (last && input.kind === 'git') throw new NectaryError('bad_request', `input path ${input.path} is already taken`);
+      if (last && isTree(input)) throw new NectaryError('bad_request', `input path ${input.path} is already taken`);
       if (last ? !info.isFile() : !info.isDirectory()) {
         throw new NectaryError('bad_request', `input path ${input.path} goes through ${parts.slice(0, index + 1).join('/')}, which is a link or not a ${last ? 'file' : 'folder'}`);
       }
@@ -573,6 +611,11 @@ export class DiskWorkspace implements Workspace {
     }
     return readUpTo(path, maxBytes);
   }
+}
+
+/** An input that lands as a folder: a git tree, or an archive unpacked. */
+function isTree(input: Input): boolean {
+  return input.kind === 'git' || input.kind === 'archive';
 }
 
 function isRealDir(path: string): boolean {

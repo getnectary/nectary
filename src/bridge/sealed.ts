@@ -75,12 +75,12 @@ export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPa
   const keys: KeyWrap[] = to.map((donor) => wrapJobKey(jobKey, donor, about, random.bytes(32)));
 
   const inputs = job.inputs.map((input) => {
-    if (input.kind !== 'blob') return input;
+    if (input.kind !== 'blob' && input.kind !== 'archive') return input;
     const ref = refs.get(input.sha256);
     if (ref === undefined) throw new NectaryError('internal', `input ${input.path} was never sealed`);
     return { ...input, ...ref };
   });
-  const stored = new Map(inputs.flatMap((input) => (input.kind === 'blob' ? [[input.stored, { sha256: input.stored, size: sealedBlobSize(input.size) }] as const] : [])));
+  const stored = new Map(inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [[input.stored, { sha256: input.stored, size: sealedBlobSize(input.size) }] as const] : [])));
   const run = job.run.kind === 'agent' ? { kind: 'agent' as const, instructions: job.run.instructions, ...(job.run.model === undefined ? {} : { model: job.run.model }) } : job.run;
   const sealed = sealSecret('job', { run, inputs }, jobKey, PART.job(job.job_id), random.bytes(12));
   const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = job;
@@ -124,7 +124,7 @@ export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
   const sealed = opened.payload;
   const secret = openSecret('job', sealed.sealed, secrets.jobKey(sealed.job_id), PART.job(sealed.job_id));
   const refs = new Map<string, BlobRef>();
-  for (const input of secret.inputs) if (input.kind === 'blob') refs.set(input.sha256, { stored: input.stored, key: input.key });
+  for (const input of secret.inputs) if (input.kind === 'blob' || input.kind === 'archive') refs.set(input.sha256, { stored: input.stored, key: input.key });
   const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = sealed;
   const run =
     secret.run.kind === 'agent' && sealed.run.kind === 'agent'
@@ -139,7 +139,7 @@ export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
     created_at_ms,
     expires_at_ms,
     run,
-    inputs: secret.inputs.map((input) => (input.kind === 'blob' ? { kind: 'blob', sha256: input.sha256, size: input.size, path: input.path } : input)),
+    inputs: secret.inputs.map((input) => (input.kind === 'blob' || input.kind === 'archive' ? { kind: input.kind, sha256: input.sha256, size: input.size, path: input.path } : input)),
     needs,
     donors,
     attempts,

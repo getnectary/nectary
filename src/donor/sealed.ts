@@ -140,13 +140,13 @@ export function takeJob(envelope: unknown, box: DonorBox | null, inputs: SealedI
     created_at_ms,
     expires_at_ms,
     run,
-    inputs: secret.inputs.map((input) => (input.kind === 'blob' ? { kind: 'blob', sha256: input.sha256, size: input.size, path: input.path } : input)),
+    inputs: secret.inputs.map((input) => (input.kind === 'blob' || input.kind === 'archive' ? { kind: input.kind, sha256: input.sha256, size: input.size, path: input.path } : input)),
     needs,
     donors,
     attempts,
   });
   if (!clear.success) return unreadable('the sealed part does not make a valid job');
-  for (const input of secret.inputs) if (input.kind === 'blob') inputs.note(project, input.sha256, { stored: input.stored, key: input.key });
+  for (const input of secret.inputs) if (input.kind === 'blob' || input.kind === 'archive') inputs.note(project, input.sha256, { stored: input.stored, key: input.key });
   sealing.jobKey = jobKey;
   return { job: clear.data, sha256: opened.sha256, sealing, unreadable: null };
 }

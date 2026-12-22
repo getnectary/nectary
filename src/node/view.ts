@@ -75,7 +75,7 @@ export function readJob(raw: unknown): Read<JobView> {
     needs,
     donors,
     attempts,
-    blobs: job.inputs.flatMap((input) => (input.kind === 'blob' ? [input.sha256] : [])),
+    blobs: job.inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [input.sha256] : [])),
     sealed_for: null,
   };
   return { view, sha256, key };

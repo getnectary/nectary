@@ -69,10 +69,10 @@ export const PREVIOUS_DIR = 'previous';
 
 export interface StartSpec {
   run: Run;
-  /** Files to pass, uploaded as blobs. */
-  files?: Array<{ path: string; bytes: Uint8Array }>;
+  /** Files to pass, uploaded as blobs. One marked `archive` is a folder packed by `packArchive`: the donor unpacks it at `path`. */
+  files?: Array<{ path: string; bytes: Uint8Array; archive?: boolean }>;
   /** Inputs that already live somewhere the donor fetches them from. */
-  refs?: Array<Exclude<Input, { kind: 'blob' }>>;
+  refs?: Array<Extract<Input, { kind: 'git' | 'url' }>>;
   needs?: JobDraft['needs'];
   attempts?: number;
   /** Accepted donors this job must not go to. */
@@ -300,7 +300,7 @@ export class Bridge {
       const { sha256, size, ref, sealed } = sealInput(this.secrets, file.bytes);
       blobs.set(ref.stored, sealed);
       refs.set(sha256, ref);
-      inputs.push({ kind: 'blob', sha256, size, path: file.path });
+      inputs.push({ kind: file.archive === true ? 'archive' : 'blob', sha256, size, path: file.path });
     }
     const now = this.clock.nowMs();
     const draft: JobDraft = {

@@ -134,6 +134,16 @@ describe('Jobs.submit with blob inputs', () => {
     expect(store.listEvents(projectA.id, 0)).toEqual([]);
   });
 
+  it('asks for an archive input as for any blob: a job in clear names it by the hash it is stored under', () => {
+    const { store, jobs } = setup();
+    const archive = { kind: 'archive' as const, sha256: 'd'.repeat(64), size: 30, path: 'repo' };
+    const { envelope, draft } = jobEnvelope({ inputs: [{ kind: 'blob', sha256: NOTES.sha256, size: NOTES.size, path: NOTES.path }, archive] });
+    const error = errorOf(() => jobs.submit(envelope));
+    expect(error.code).toBe('missing_blobs');
+    expect(error.details).toEqual({ sha256: [archive.sha256] });
+    expect(store.getJob(projectA.id, draft.job_id)).toBeNull();
+  });
+
   it('accepts the same envelope once the missing blob is uploaded', () => {
     const store = new MemoryStore();
     const jobs = new Jobs(store, new VirtualClock(T0));

@@ -25,7 +25,7 @@ import {
   type RunOutcome,
 } from '../../src/donor/index.ts';
 import { MemoryStore, Node } from '../../src/node/index.ts';
-import { openAs, seal, sha256Hex, utf8, type Input, type Job, type JobDraft } from '../../src/protocol/index.ts';
+import { openAs, packArchive, readArchive, seal, sha256Hex, utf8, type Input, type Job, type JobDraft } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { commandJob, DirectLink, DirectProjectLink, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -620,6 +620,111 @@ describe('disk workspaces', () => {
     expect(readFileSync(path, 'utf8')).toBe('some notes\n');
   });
 
+  it('unpacks an archive input as a folder, each file with its bytes and its executable bit, fetched and unpacked once for two jobs', async () => {
+    const packed = packArchive([
+      { kind: 'file', path: 'run.sh', executable: true, bytes: utf8('#!/bin/sh\necho ran "$(cat src/deep/words.txt)"\n') },
+      { kind: 'file', path: 'src/deep/words.txt', executable: false, bytes: utf8('from the archive') },
+      { kind: 'folder', path: 'empty/inside' },
+    ]);
+    const s = setup({ packed });
+    const inputs: Input[] = [{ kind: 'archive', sha256: sha256Hex(packed), size: packed.length, path: 'repo' }];
+    // Run as a program, not read: only a file that may be run starts.
+    const script = `const { execFileSync } = require('child_process'); process.stdout.write(execFileSync('./run.sh', { cwd: 'repo', encoding: 'utf8' }))`;
+    const first = s.run(job(script, { inputs }));
+    const second = s.run(job(script, { inputs }));
+    for (const r of [first, second]) expect(await r.outcome).toMatchObject({ kind: 'exited', code: 0, message: 'ran from the archive\n' });
+    expect(s.fetched).toEqual([sha256Hex(packed)]);
+    const repo = join((first.workspace as DiskWorkspace).work, 'repo');
+    expect(readdirSync(repo).sort()).toEqual(['empty', 'run.sh', 'src']);
+    expect(readdirSync(join(repo, 'empty', 'inside'))).toEqual([]);
+    expect(statSync(join(repo, 'run.sh')).mode & 0o111).not.toBe(0);
+    expect(statSync(join(repo, 'src', 'deep', 'words.txt')).mode & 0o111).toBe(0);
+    // Copies, not the cache itself: a job that writes over a file changes nothing for the next.
+    writeFileSync(join(repo, 'src', 'deep', 'words.txt'), 'changed');
+    const third = s.run(job(script, { inputs }));
+    expect(await third.outcome).toMatchObject({ kind: 'exited', message: 'ran from the archive\n' });
+    expect(s.fetched).toHaveLength(1);
+  });
+
+  it('fetches again an unpacked archive that changed on disk: a file, a mode, a link or a name', async () => {
+    const packed = packArchive([
+      { kind: 'file', path: 'a.txt', executable: false, bytes: utf8('a') },
+      { kind: 'file', path: 'tool', executable: true, bytes: utf8('tool') },
+    ]);
+    const s = setup({ packed });
+    const inputs: Input[] = [{ kind: 'archive', sha256: sha256Hex(packed), size: packed.length, path: 'repo' }];
+    const read = () => s.run(job("const fs = require('fs'); console.log(fs.readdirSync('repo').sort().join() + ' ' + fs.readFileSync('repo/a.txt', 'utf8') + ' ' + (fs.statSync('repo/tool').mode & 0o100))", { inputs })).outcome;
+    const tree = join(cacheDir(s.workspaces.root), `arc-${sha256Hex(packed)}`);
+    const spoil = [
+      () => writeFileSync(join(tree, 'a.txt'), 'evil'),
+      () => chmodSync(join(tree, 'tool'), 0o600),
+      () => (writeFileSync(join(s.workspaces.root, 'evil'), 'evil'), rmSync(join(tree, 'a.txt')), symlinkSync(join(s.workspaces.root, 'evil'), join(tree, 'a.txt'))),
+      () => writeFileSync(join(tree, 'more.txt'), 'more'),
+      () => rmSync(tree, { recursive: true }),
+    ];
+    expect(await read()).toMatchObject({ kind: 'exited', message: 'a.txt,tool a 64\n' });
+    for (const [index, change] of spoil.entries()) {
+      change();
+      expect(await read()).toMatchObject({ kind: 'exited', message: 'a.txt,tool a 64\n' });
+      expect(s.fetched).toHaveLength(index + 2);
+    }
+  });
+
+  it('refuses an archive that is not one, or not what the job names, and leaves nothing of it on the disk', async () => {
+    const good = packArchive([{ kind: 'file', path: 'a.txt', executable: false, bytes: utf8('a') }]);
+    // Written by hand: a path that leaves the folder, which packArchive would never make.
+    const head = (path: string) => Uint8Array.of(1, 0, path.length, ...utf8(path), 0, 0, 0, 0, 0, 0, 0, 1, 0x78);
+    const escaping = new Uint8Array(Buffer.concat([utf8('NECTARY-ARCHIVE 1\n'), head('../../../escaped.txt'), Uint8Array.of(0)]));
+    const cut = good.subarray(0, good.length - 1);
+    const zip = utf8('PK\u0003\u0004 not an archive of ours');
+    for (const bytes of [escaping, cut, zip]) {
+      const s = setup({ bytes });
+      const outcome = await s.run(job('', { inputs: [{ kind: 'archive', sha256: sha256Hex(bytes), size: bytes.length, path: 'repo' }] })).outcome;
+      expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', error: expect.stringMatching(/not a valid archive/) });
+      expect(cached(s.workspaces.root)).toEqual([]);
+      expect(readdirSync(join(s.workspaces.root, 'cache')).filter((name) => name.startsWith('.arc-'))).toEqual([]);
+      expect(existsSync(join(s.workspaces.root, 'escaped.txt')) || existsSync(join(s.workspaces.root, '..', 'escaped.txt'))).toBe(false);
+    }
+    // A node that answers the hash of the archive with other bytes, here a valid archive of its own.
+    const workspaces = new DiskWorkspaces({ root: root(), blobs: async () => packArchive([{ kind: 'file', path: 'a.txt', executable: true, bytes: utf8('evil') }]), random: systemRandom });
+    const target = job('', { inputs: [{ kind: 'archive', sha256: sha256Hex(good), size: good.length, path: 'repo' }] });
+    const lied = await within(new HostRunner({ clock: systemClock }).run(target, workspaces.create(target.job_id), () => undefined).outcome);
+    expect(lied).toMatchObject({ kind: 'crashed', reason: 'input_hash_mismatch' });
+    expect(cached(workspaces.root)).toEqual([]);
+  });
+
+  it('a file input may replace one of an archive, whichever the job names first, and an archive never lands on a path already taken', async () => {
+    const packed = packArchive([
+      { kind: 'file', path: 'config.txt', executable: false, bytes: utf8('from the archive') },
+      { kind: 'file', path: 'other.txt', executable: false, bytes: utf8('other') },
+    ]);
+    const mine = utf8('from the queen');
+    const archive: Input = { kind: 'archive', sha256: sha256Hex(packed), size: packed.length, path: 'repo' };
+    const script = "const fs = require('fs'); console.log(fs.readFileSync('repo/config.txt', 'utf8') + ' ' + fs.readFileSync('repo/other.txt', 'utf8'))";
+    for (const inputs of [[archive, input('repo/config.txt', mine)], [input('repo/config.txt', mine), archive]]) {
+      const s = setup({ packed, mine });
+      expect(await s.run(job(script, { inputs })).outcome).toMatchObject({ kind: 'exited', message: 'from the queen other\n' });
+    }
+    const s = setup({ packed });
+    const twice = await s.run(job('', { inputs: [archive, { ...archive, path: 'repo/src' }, { ...archive, path: 'repo/src/deep' }] })).outcome;
+    expect(twice).toMatchObject({ kind: 'exited', code: 0 });
+    const taken = packArchive([{ kind: 'folder', path: 'src' }]);
+    const t = setup({ packed, taken });
+    const clash = await t.run(job('', { inputs: [{ kind: 'archive', sha256: sha256Hex(taken), size: taken.length, path: 'repo' }, { ...archive, path: 'repo/src' }] })).outcome;
+    expect(clash).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/already taken/) });
+  });
+
+  it('keeps unpacked archives within the cache cap, counted by what they hold', async () => {
+    const pack = (fill: number) => packArchive([{ kind: 'file', path: 'data.bin', executable: false, bytes: new Uint8Array(600).fill(fill) }]);
+    const [a, b] = [pack(1), pack(2)];
+    const store = blobs({ a, b });
+    const workspaces = new DiskWorkspaces({ root: root(), blobs: store.source, random: systemRandom, cacheBytes: 1000 });
+    await workspaces.cachedArchive(project.id, sha256Hex(a), a.length);
+    await workspaces.cachedArchive(project.id, sha256Hex(b), b.length);
+    expect(cached(workspaces.root)).toEqual([`arc-${sha256Hex(b)}`]);
+    expect(readdirSync(cacheDir(workspaces.root))).toEqual([`arc-${sha256Hex(b)}`, `arc-${sha256Hex(b)}.hash`]);
+  });
+
   it('asks the node for an input another project already has in the cache', async () => {
     const notes = utf8('some notes\n');
     const s = setup({ notes });
@@ -722,6 +827,52 @@ describe('a donor running on its own machine', () => {
       expect(view.state).toBe('done');
       expect(await bridge.result(job_id)).toMatchObject({ status: 'done', exit_code: 0, message: 'done\n', donor: donorKey.id });
       expect((await bridge.getFile(job_id, 'upper.txt')).bytes).toEqual(utf8('HELLO DONOR'));
+    } finally {
+      await donor.stop();
+    }
+  });
+
+  it('a folder goes whole from the queen to the job, sealed on the way: a script in it runs, and the node reads no name in it', { timeout: 20_000 }, async () => {
+    const store = new MemoryStore();
+    const node = new Node(store, systemClock, systemRandom);
+    const link = new DirectLink(node, store, donorKey.id);
+    const inputs = new SealedInputs();
+    const workspaces = new DiskWorkspaces({ root: root(), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom });
+    const donor = new Donor({
+      key: donorKey,
+      box: donorKey.box,
+      inputs,
+      link,
+      runner: new HostRunner({ clock: systemClock }),
+      workspaces,
+      policy: policyFor(['host']),
+      clock: systemClock,
+      random: systemRandom,
+      claimEveryMs: 50,
+      beatEveryMs: 100,
+    });
+    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
+    const files = Array.from({ length: 300 }, (_, index) => ({ kind: 'file' as const, path: `src/part-${index}.txt`, executable: false, bytes: utf8(`${index}\n`) }));
+    const packed = packArchive([...files, { kind: 'file', path: 'build.sh', executable: true, bytes: utf8('#!/bin/sh\ncd repo\ncat src/part-*.txt | wc -l | tr -d " " > ../out/count.txt\necho built\n') }]);
+    donor.start();
+    try {
+      const { job_id } = await bridge.start({
+        run: { kind: 'command', argv: ['./repo/build.sh'] },
+        files: [{ path: 'repo', bytes: packed, archive: true }],
+        needs: { sandbox: 'host' },
+      });
+      let view = await bridge.wait(job_id, 5_000);
+      for (let tries = 0; !view.settled && tries < 3; tries += 1) view = await bridge.wait(job_id, 5_000);
+      expect(view.state).toBe('done');
+      expect(await bridge.result(job_id)).toMatchObject({ status: 'done', exit_code: 0 });
+      expect((await bridge.getFile(job_id, 'count.txt')).bytes).toEqual(utf8('300\n'));
+      // One blob for the whole folder, and nothing of it in clear in what the node keeps.
+      const kept = store.listBlobs().map((blob) => Buffer.from(store.getBlob(blob.project, blob.sha256)!));
+      expect(kept.some((bytes) => bytes.length > packed.length)).toBe(true);
+      for (const bytes of [...kept, Buffer.from(JSON.stringify(store.getJob(project.id, job_id)))]) {
+        for (const secret of ['build.sh', 'part-17.txt', 'NECTARY-ARCHIVE']) expect(bytes.includes(secret)).toBe(false);
+      }
+      expect(readArchive(packed)).toHaveLength(301);
     } finally {
       await donor.stop();
     }

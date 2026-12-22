@@ -1,11 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MCP_VERSIONS, sealInput, serveMcp, type Bridge } from '../../src/bridge/index.ts';
-import { sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { MAX_INPUTS, openBlob, packArchive, readArchive, sha256Hex, utf8, type ArchiveEntry } from '../../src/protocol/index.ts';
 import { donorA, project, SUMMARISE, world } from './world.ts';
 
 const dirs: string[] = [];
@@ -70,6 +70,18 @@ function client(bridge: Bridge, cwd: string) {
     await served;
   };
   return { rpc, notify, call, ok, end, lines, input, output };
+}
+
+const file = (path: string, text: string): ArchiveEntry => ({ kind: 'file', path, executable: false, bytes: utf8(text) });
+
+/** The archive a job carries at `path`, opened from what the node stores of it. */
+function folderOf(w: ReturnType<typeof world>, jobId: string, path: string): Uint8Array {
+  const input = w.jobOf(jobId).inputs.find((candidate) => candidate.path === path);
+  if (input?.kind !== 'archive') throw new Error(`no archive at ${path}`);
+  const key = project.secrets.blobKey(input.sha256);
+  const opened = w.store.listBlobs().map((blob) => openBlob(key, w.store.getBlob(blob.project, blob.sha256)!)).find((bytes) => bytes !== null);
+  if (opened === undefined || opened === null || sha256Hex(opened) !== input.sha256) throw new Error(`the node does not have the archive at ${path}`);
+  return opened;
 }
 
 function errorOf(result: ToolResult): { code: string; message: string } {
@@ -143,15 +155,87 @@ describe('bridge over MCP: the tools', () => {
     };
     const { job_id } = await c.ok<{ job_id: string }>('start', args);
     const job = w.jobOf(job_id);
-    expect(job.inputs.map((input) => input.path).sort()).toEqual(['code/a.txt', 'code/deep/b.txt', 'notes.md']);
+    expect(job.inputs.map((input) => input.path).sort()).toEqual(['code', 'notes.md']);
     const notes = job.inputs.find((input) => input.path === 'notes.md')!;
     expect(notes).toMatchObject({ kind: 'blob', sha256: sha256Hex(utf8('some notes\n')) });
-    const b = sealInput(project.secrets, utf8('b'));
-    expect(w.store.getBlob(project.id, b.ref.stored)).toEqual(b.sealed);
+    // The folder is one input, whatever it holds: the node has it sealed, as it has the file.
+    const packed = packArchive([file('a.txt', 'a'), { kind: 'folder', path: 'deep' }, file('deep/b.txt', 'b')]);
+    expect(job.inputs.find((input) => input.path === 'code')).toEqual({ kind: 'archive', sha256: sha256Hex(packed), size: packed.length, path: 'code' });
+    const code = sealInput(project.secrets, packed);
+    expect(w.store.getBlob(project.id, code.ref.stored)).toEqual(code.sealed);
 
     expect(await c.ok('start', args)).toEqual({ job_id });
     expect(w.store.listJobs(project.id)).toHaveLength(1);
     await c.end();
+  });
+
+  it('start sends a folder whole: more files than a job has inputs, each with its executable bit, but what exclude names', async () => {
+    const w = world();
+    const cwd = tempDir();
+    const repo = join(cwd, 'repo');
+    for (const dir of ['src/gen', '.git/objects', 'node_modules/dep', 'build/tmp', 'build/keep', 'empty']) mkdirSync(join(repo, dir), { recursive: true });
+    for (let index = 0; index < MAX_INPUTS + 44; index += 1) writeFileSync(join(repo, 'src', 'gen', `f${index}.txt`), String(index));
+    writeFileSync(join(repo, 'gradlew'), '#!/bin/sh\n', { mode: 0o755 });
+    writeFileSync(join(repo, 'README.md'), 'read me', { mode: 0o644 });
+    for (const left of ['.git/objects/pack', 'node_modules/dep/index.js', 'build/tmp/x.o', 'src/node_modules']) writeFileSync(join(repo, left), 'left out');
+    writeFileSync(join(repo, 'build', 'keep', 'app.bin'), 'kept');
+    const c = client(w.bridge, cwd);
+    const answer = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'repo', exclude: ['.git', 'node_modules', 'build/tmp'] }] });
+    expect(answer).toEqual({ job_id: answer.job_id });
+    expect(w.jobOf(answer.job_id).inputs).toHaveLength(1);
+    const entries = readArchive(folderOf(w, answer.job_id, 'repo'));
+    const paths = entries.map((entry) => entry.path);
+    expect(paths.filter((path) => path.startsWith('src/gen/'))).toHaveLength(MAX_INPUTS + 44);
+    expect(paths.filter((path) => !path.startsWith('src/gen/'))).toEqual(['README.md', 'build', 'build/keep', 'build/keep/app.bin', 'empty', 'gradlew', 'src', 'src/gen']);
+    expect(entries.find((entry) => entry.path === 'gradlew')).toMatchObject({ kind: 'file', executable: true });
+    expect(entries.find((entry) => entry.path === 'README.md')).toMatchObject({ kind: 'file', executable: false });
+    expect(entries.find((entry) => entry.path === 'empty')).toEqual({ kind: 'folder', path: 'empty' });
+    await c.end();
+  });
+
+  it('start follows no link out of a folder: it is not sent, and the answer says which', async () => {
+    const w = world();
+    const cwd = tempDir();
+    writeFileSync(join(cwd, 'secret.txt'), 'not for the job');
+    mkdirSync(join(cwd, 'outside'));
+    writeFileSync(join(cwd, 'outside', 'also.txt'), 'nor this');
+    mkdirSync(join(cwd, 'repo'));
+    writeFileSync(join(cwd, 'repo', 'a.txt'), 'a');
+    symlinkSync(join(cwd, 'secret.txt'), join(cwd, 'repo', 'to-file'));
+    symlinkSync(join(cwd, 'outside'), join(cwd, 'repo', 'to-folder'));
+    const c = client(w.bridge, cwd);
+    const answer = await c.ok<{ job_id: string; skipped: unknown }>('start', { run: SUMMARISE, files: [{ from: 'repo', to: 'in/repo' }] });
+    expect(answer.skipped).toEqual({ count: 2, first: ['in/repo/to-file', 'in/repo/to-folder'].sort() });
+    const clear = folderOf(w, answer.job_id, 'in/repo');
+    expect(readArchive(clear).map((entry) => entry.path)).toEqual(['a.txt']);
+    expect(Buffer.from(clear).includes('not for the job')).toBe(false);
+    expect(w.store.listBlobs()).toHaveLength(1);
+    await c.end();
+  });
+
+  it('start refuses a folder past the size a node takes, and a wrong exclude, saying what to do', async () => {
+    const cwd = tempDir();
+    mkdirSync(join(cwd, 'big'));
+    writeFileSync(join(cwd, 'big', 'one.bin'), new Uint8Array(600));
+    writeFileSync(join(cwd, 'big', 'two.bin'), new Uint8Array(600));
+    const w = world();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const served = serveMcp(w.bridge, { cwd, maxFolderBytes: 1000 }, input, output);
+    const answers: string[] = [];
+    createInterface({ input: output }).on('line', (line) => answers.push(line));
+    const ask = (id: number, files: unknown) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'start', arguments: { run: SUMMARISE, files } } }) + '\n');
+    ask(1, [{ from: 'big' }]);
+    ask(2, [{ from: 'big', exclude: 'two.bin' }]);
+    ask(3, [{ from: 'big', exclude: ['two.bin'] }]);
+    input.end();
+    await served;
+    // Answers come as each call ends, not in the order asked.
+    const [tooLarge, badExclude, fits] = answers.map((line) => JSON.parse(line) as { id: number; result: ToolResult }).sort((a, b) => a.id - b.id).map((reply) => reply.result);
+    expect(errorOf(tooLarge!)).toMatchObject({ code: 'too_large', message: expect.stringMatching(/over 1000 bytes: leave out what the job does not need with exclude/) });
+    expect(errorOf(badExclude!)).toMatchObject({ code: 'bad_request', message: expect.stringMatching(/exclude is a list/) });
+    expect(fits!.isError).toBe(false);
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
   });
 
   it('runs the loop a queen runs: start, wait, logs, result, get_file as text and to a path, send, close', async () => {

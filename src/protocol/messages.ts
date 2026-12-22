@@ -81,6 +81,13 @@ export const InputSchema = z.discriminatedUnion('kind', [
     size: z.number().int().nonnegative(),
     path: safePath,
   }),
+  /** A folder as one blob, in the form `archive.ts` gives. It is unpacked at `path`, never put there as a file. */
+  z.object({
+    kind: z.literal('archive'),
+    sha256,
+    size: z.number().int().nonnegative(),
+    path: safePath,
+  }),
 ]);
 export type Input = z.infer<typeof InputSchema>;
 
@@ -377,7 +384,7 @@ export const SealedJobSchema = z
 export type SealedJob = z.infer<typeof SealedJobSchema>;
 export type SealedJobDraft = z.input<typeof SealedJobSchema>;
 
-/** A blob input: `sha256` and `size` are of the clear file, `stored` is the sealed blob it is in. */
+/** A blob input, and an archive the same way: `sha256` and `size` are of the clear file, `stored` is the sealed blob it is in. */
 const SealedBlobInputSchema = z.object({
   kind: z.literal('blob'),
   sha256,
@@ -404,6 +411,7 @@ export const JobSecretSchema = z
           }),
           z.object({ kind: z.literal('url'), url: httpsUrl, sha256, path: safePath }),
           SealedBlobInputSchema,
+          SealedBlobInputSchema.extend({ kind: z.literal('archive') }),
         ]),
       )
       .max(MAX_INPUTS)
@@ -441,7 +449,7 @@ function blobsProblem(
  */
 export function jobSecretProblem(job: SealedJob, secret: JobSecret): string | null {
   if (job.run.kind !== secret.run.kind) return 'the sealed part is of another kind of job';
-  return blobsProblem(job.blobs, secret.inputs.flatMap((input) => (input.kind === 'blob' ? [input] : [])));
+  return blobsProblem(job.blobs, secret.inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [input] : [])));
 }
 
 export const SealedFollowupSchema = z.object({

@@ -89,6 +89,15 @@ describe('job', () => {
     for (const wrong of [{ arch: 'x86' }, { os: 'mac' }, { gpus: [{ memory_mb: 0 }] }, { gpus: {} }]) expect(asks(wrong).success).toBe(false);
   });
 
+  it('takes a folder as an archive input, with a hash, a size and a safe path as a blob has', () => {
+    const archive = { kind: 'archive', sha256: 'a'.repeat(64), size: 10, path: 'repo' };
+    const asks = (input: unknown) => JobSchema.safeParse({ ...commandJob(project, random), inputs: [input] });
+    expect(asks(archive).data?.inputs).toEqual([archive]);
+    for (const wrong of [{ ...archive, path: '../repo' }, { ...archive, path: 'out' }, { ...archive, sha256: 'a' }, { ...archive, size: -1 }, { kind: 'archive', path: 'repo' }]) {
+      expect(asks(wrong).success).toBe(false);
+    }
+  });
+
   it('accepts a pinned image, host sandbox, caches and resources', () => {
     const job = JobSchema.parse(
       commandJob(project, random, {

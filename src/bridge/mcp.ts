@@ -5,10 +5,10 @@
 // A failed call is a tool result with `isError: true`, its code and why in plain words, never a
 // JSON-RPC error: the queen reads the reason and decides, as with any tool that failed.
 
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { asNectaryError, isSafeRelativePath, MAX_INPUTS, NectaryError, type Input, type Run } from '../protocol/index.ts';
+import { asNectaryError, isSafeRelativePath, MAX_ARCHIVE_ENTRIES, MAX_INPUTS, NectaryError, packArchive, type ArchiveEntry, type Input, type Run } from '../protocol/index.ts';
 import { DEFAULT_WAIT_MS, type Bridge, type StartSpec } from './bridge.ts';
 import { INVALID_PARAMS, RpcError, serveLines, type Handler, type Params } from './lines.ts';
 
@@ -17,6 +17,10 @@ export const MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const SERVER_INFO = { name: 'nectary-bridge', version: '0.1.0' } as const;
 /** `get_file` returns a file as text up to this size; past it, or for bytes that are not text, it needs `save_to`. */
 export const TEXT_LIMIT = 64 * 1024;
+/** Most bytes the files of one folder passed to a job may add up to: what a node takes as one blob unless told otherwise. */
+export const DEFAULT_MAX_FOLDER_BYTES = 64 * 1024 * 1024 - 1024 * 1024;
+/** How many of the things left out of a folder `start` names in its answer. */
+const SKIPPED_SHOWN = 20;
 
 const INSTRUCTIONS = [
   'Hands jobs to workers through a Nectary node and checks what comes back.',
@@ -28,6 +32,8 @@ const INSTRUCTIONS = [
 export interface McpOptions {
   /** Where relative paths in `start` files and `get_file` save_to are read from and written to. */
   cwd: string;
+  /** Most bytes the files of one folder may add up to. Default `DEFAULT_MAX_FOLDER_BYTES`. */
+  maxFolderBytes?: number;
 }
 
 interface Tool {
@@ -49,6 +55,7 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
         'Start a job on a worker. An agent job gives instructions to an agent CLI on a donor machine; a command job runs a command with no model. ' +
         'Before asking an agent for commands, see in workers which ones (agent_tools) each donor lets it run: any other is refused. ' +
         'Files are read from this machine and copied into the job\'s clean workspace; the worker sees nothing else. ' +
+        'A folder goes whole as one input, each file with its executable bit; links in it are not sent, and the answer names them under skipped. ' +
         'The worker puts its deliverable in ./out/. Returns the job id at once; use wait to know when it ends. ' +
         'Give a request_id to make the call safe to repeat: the same request_id always gets the same job.',
       inputSchema: {
@@ -90,6 +97,12 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
               properties: {
                 from: { type: 'string', description: 'Path on this machine, absolute or relative to the working directory.' },
                 to: { type: 'string', description: 'Relative path in the workspace. Defaults to the file or folder name.' },
+                exclude: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description:
+                    'For a folder: what to leave out. A name with no slash leaves out every file or folder of that name at any depth (".git", "node_modules"); a path with slashes, that one path under the folder ("build/tmp").',
+                },
               },
               required: ['from'],
             },
@@ -110,12 +123,15 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
         required: ['run'],
       },
       call: async (args) => {
-        const spec: StartSpec = { run: args.run as Run, files: await readFiles(args.files, local) };
-        if (args.refs !== undefined) spec.refs = args.refs as Array<Exclude<Input, { kind: 'blob' }>>;
+        const read = await readFiles(args.files, local, options.maxFolderBytes ?? DEFAULT_MAX_FOLDER_BYTES);
+        const spec: StartSpec = { run: args.run as Run, files: read.files };
+        if (args.refs !== undefined) spec.refs = args.refs as Array<Extract<Input, { kind: 'git' | 'url' }>>;
         if (args.needs !== undefined) spec.needs = args.needs as StartSpec['needs'];
         if (args.attempts !== undefined) spec.attempts = Number(args.attempts);
         if (args.request_id !== undefined) spec.requestId = text(args, 'request_id');
-        return bridge.start(spec);
+        const started = await bridge.start(spec);
+        // Said, never dropped in silence: the queen must know the job does not have them.
+        return read.skipped.length === 0 ? started : { ...started, skipped: { count: read.skipped.length, first: read.skipped.slice(0, SKIPPED_SHOWN) } };
       },
     },
     {
@@ -279,16 +295,30 @@ function text(args: Params, name: string): string {
   return value;
 }
 
-/** Reads every file named, walking folders; each lands at `to` (or its own name) in the workspace. */
-async function readFiles(raw: unknown, local: (path: string) => string): Promise<Array<{ path: string; bytes: Uint8Array }>> {
-  if (raw === undefined) return [];
+interface ReadFiles {
+  files: NonNullable<StartSpec['files']>;
+  /** What a folder holds that is neither a file nor a folder (a link, a socket), by its path in the workspace: not sent. */
+  skipped: string[];
+}
+
+/**
+ * Reads every file named. A file lands at `to` (or its own name) in the workspace; a folder goes
+ * whole as one archive, unpacked there, so it may hold any number of files and each keeps its
+ * executable bit.
+ */
+async function readFiles(raw: unknown, local: (path: string) => string, maxFolderBytes: number): Promise<ReadFiles> {
+  const read: ReadFiles = { files: [], skipped: [] };
+  if (raw === undefined) return read;
   if (!Array.isArray(raw)) throw new NectaryError('bad_request', 'files is a list of {from, to}');
-  const out: Array<{ path: string; bytes: Uint8Array }> = [];
-  for (const item of raw as Array<{ from?: unknown; to?: unknown }>) {
+  for (const item of raw as Array<{ from?: unknown; to?: unknown; exclude?: unknown }>) {
     if (typeof item?.from !== 'string' || item.from === '') throw new NectaryError('bad_request', 'each file needs from: a path on this machine');
     const from = local(item.from);
     const to = typeof item.to === 'string' && item.to !== '' ? item.to.replace(/\/+$/, '') : basename(from);
     if (!isSafeRelativePath(to)) throw new NectaryError('bad_request', `${to} is not a relative path inside the workspace`, { details: { to } });
+    const exclude = item.exclude ?? [];
+    if (!Array.isArray(exclude) || exclude.some((entry) => typeof entry !== 'string' || entry === '')) {
+      throw new NectaryError('bad_request', 'exclude is a list of names or of paths under the folder');
+    }
     let info;
     try {
       info = await stat(from);
@@ -296,18 +326,56 @@ async function readFiles(raw: unknown, local: (path: string) => string): Promise
       throw new NectaryError('bad_request', `cannot read ${from}: ${(thrown as NodeJS.ErrnoException).code ?? String(thrown)}`, { details: { from } });
     }
     if (info.isDirectory()) {
-      for (const entry of await readdir(from, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        const full = join(entry.parentPath, entry.name);
-        out.push({ path: `${to}/${relative(from, full).split(sep).join('/')}`, bytes: new Uint8Array(await readFile(full)) });
-        if (out.length > MAX_INPUTS) break;
-      }
+      const entries = await readFolder(from, to, exclude as string[], maxFolderBytes, read.skipped);
+      read.files.push({ path: to, bytes: packArchive(entries), archive: true });
     } else {
-      out.push({ path: to, bytes: new Uint8Array(await readFile(from)) });
+      read.files.push({ path: to, bytes: new Uint8Array(await readFile(from)) });
     }
-    if (out.length > MAX_INPUTS) {
-      throw new NectaryError('too_large', `a job carries at most ${MAX_INPUTS} files`, { details: { limit: MAX_INPUTS } });
+    if (read.files.length > MAX_INPUTS) {
+      throw new NectaryError('too_large', `a job carries at most ${MAX_INPUTS} files and folders`, { details: { limit: MAX_INPUTS } });
     }
   }
-  return out;
+  return read;
+}
+
+/** Everything under `from` but what `exclude` names. Links are not followed: each goes to `skipped`, as `to/<its path>`. */
+async function readFolder(from: string, to: string, exclude: string[], maxBytes: number, skipped: string[]): Promise<ArchiveEntry[]> {
+  const names = new Set(exclude.filter((entry) => !entry.includes('/')));
+  const paths = new Set(exclude.filter((entry) => entry.includes('/')).map((entry) => entry.replace(/^\/+|\/+$/g, '')));
+  const entries: ArchiveEntry[] = [];
+  let bytes = 0;
+  const folders = [''];
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    for (const entry of await readdir(join(from, folder), { withFileTypes: true })) {
+      const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
+      if (names.has(entry.name) || paths.has(path)) continue;
+      if (!entry.isFile() && !entry.isDirectory()) {
+        skipped.push(`${to}/${path}`);
+        continue;
+      }
+      if (!isSafeRelativePath(path)) {
+        throw new NectaryError('bad_request', `${JSON.stringify(path)} in ${from} has a name a job cannot carry`, { details: { from } });
+      }
+      if (entries.length >= MAX_ARCHIVE_ENTRIES) {
+        throw new NectaryError('too_large', `${from} has over ${MAX_ARCHIVE_ENTRIES} files and folders: leave out what the job does not need with exclude`, {
+          details: { from, limit: MAX_ARCHIVE_ENTRIES },
+        });
+      }
+      if (entry.isDirectory()) {
+        entries.push({ kind: 'folder', path });
+        folders.push(path);
+        continue;
+      }
+      const full = join(from, path);
+      const info = await lstat(full);
+      bytes += info.size;
+      if (bytes > maxBytes) {
+        throw new NectaryError('too_large', `the files of ${from} add up to over ${maxBytes} bytes: leave out what the job does not need with exclude`, {
+          details: { from, limit: maxBytes },
+        });
+      }
+      entries.push({ kind: 'file', path, executable: (info.mode & 0o100) !== 0, bytes: new Uint8Array(await readFile(full)) });
+    }
+  }
+  return entries;
 }

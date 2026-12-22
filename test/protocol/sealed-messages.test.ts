@@ -223,6 +223,20 @@ describe('the sealed part of a job', () => {
     expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [] })), secret)).toMatch(/does not name/);
     expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [{ sha256: storedHash, size: 100 }] })), secret)).toMatch(/size/);
   });
+
+  it('takes a folder as an archive: a sealed blob like any other, named in the clear part, its path and hash only in the sealed one', () => {
+    const archive = { kind: 'archive' as const, sha256: clearHash, size: 100, path: 'repo', stored: storedHash, key: blobKey };
+    const secret = JobSecretSchema.parse(jobSecret({ inputs: [archive] }));
+    expect(secret.inputs).toEqual([archive]);
+    expect(jobSecretProblem(job, secret)).toBeNull();
+    expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [] })), secret)).toMatch(/does not name/);
+    expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [{ sha256: storedHash, size: 100 }] })), secret)).toMatch(/size/);
+    for (const wrong of [{ ...archive, path: '../repo' }, { ...archive, path: 'out/repo' }, { ...archive, key: 'short' }, { ...archive, stored: undefined }]) {
+      expect(JobSecretSchema.safeParse(jobSecret({ inputs: [wrong as typeof archive] })).success).toBe(false);
+    }
+    // Next to a file at the same path it is a duplicate, as two files would be.
+    expect(JobSecretSchema.safeParse(jobSecret({ inputs: [archive, { ...archive, kind: 'blob' }] })).success).toBe(false);
+  });
 });
 
 describe('a sealed follow-up', () => {

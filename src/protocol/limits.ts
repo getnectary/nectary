@@ -7,6 +7,8 @@ export const CLOCK_SKEW_MS = 60_000;
 
 export const MAX_TEXT_CHARS = 100_000;
 export const MAX_INPUTS = 256;
+/** Files and folders in one archive input. Each is a file or a folder made on the donor's disk. */
+export const MAX_ARCHIVE_ENTRIES = 100_000;
 export const MAX_RESULT_FILES = 1000;
 export const MAX_ATTEMPTS = 10;
 /** Donors one job can be sealed for. Each wrap is some 190 bytes of a payload that has a limit. */
