@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
 import { HttpNodeLink, HttpSession, MAX_REPLY_JSON_BYTES, NoReply } from '../../src/donor/index.ts';
-import { MemoryStore, Node, NodeServer, sessionInput, type Offer } from '../../src/node/index.ts';
+import { gather, MemoryStore, Node, NodeServer, sessionInput, type Offer } from '../../src/node/index.ts';
 import {
   ALL_ERROR_CODES,
   ERROR_CODES,
@@ -13,9 +13,8 @@ import {
   toBase64Url,
   utf8,
   type ErrorCode,
-  type KeyPair,
 } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, NOTES, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
+import { agentJob, doneResult, newKeyPair, NOTES, SeededRandom, T0, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(1207);
 const projectA = newKeyPair(keys);
@@ -23,6 +22,7 @@ const projectB = newKeyPair(keys);
 const donorA = newKeyPair(keys);
 const donorB = newKeyPair(keys);
 const stranger = newKeyPair(keys);
+const sealed = sealerFor(donorA, donorB);
 
 const outBytes = utf8('summary\n');
 const outFile = { name: 'summary.md', size: outBytes.length, sha256: sha256Hex(outBytes) };
@@ -55,8 +55,8 @@ async function setup(node?: Node, sessionMs?: number) {
   });
   servers.push(server);
   const url = await server.listen();
-  const project = (key: KeyPair = projectA) => new HttpProjectLink({ url, key });
-  const donor = (key: KeyPair = donorA) => new HttpNodeLink({ url, key });
+  const project = (key: TestKey = projectA) => new HttpProjectLink({ url, key });
+  const donor = (key: TestKey = donorA) => new HttpNodeLink({ url, key });
   return { store, clock, node: real, server, url, project, donor };
 }
 
@@ -75,7 +75,7 @@ async function raw(url: string, method: string, path: string, options: { token?:
   return { status: response.status, json: json as { error?: { code: string } } & Record<string, unknown> };
 }
 
-async function tokenFor(url: string, key: KeyPair, role: 'project' | 'donor'): Promise<string> {
+async function tokenFor(url: string, key: TestKey, role: 'project' | 'donor'): Promise<string> {
   const { json } = await raw(url, 'POST', '/v1/auth/challenge', { json: { key: key.id, role } });
   const nonce = json.nonce as string;
   const sig = toBase64Url(key.sign(sessionInput(role, nonce, new URL(url).origin)));
@@ -99,7 +99,7 @@ async function heldJob(w: Awaited<ReturnType<typeof setup>>) {
   const project = w.project();
   await project.putBlob(NOTES.sha256, NOTES.bytes);
   const draft = agentJob(projectA, keys);
-  const { sha256 } = await project.submit(seal('job', draft, projectA));
+  const { sha256 } = await project.submit(sealed('job', draft, projectA));
   const donor = w.donor();
   const reply = await donor.claim('c1', OFFER);
   return { project, donor, job: { job_id: draft.job_id, sha256 }, lease: reply.lease! };
@@ -111,14 +111,14 @@ describe('node over HTTP: the project side', () => {
     const link = w.project();
     await link.putBlob(NOTES.sha256, NOTES.bytes);
     const draft = agentJob(projectA, keys);
-    const envelope = seal('job', draft, projectA);
+    const envelope = sealed('job', draft, projectA);
     const answer = await link.submit(envelope);
     expect(answer).toEqual(w.node.jobs.submit(envelope));
     expect(await link.status(draft.job_id)).toEqual(w.node.jobs.status(projectA.id, draft.job_id));
     expect(await link.events(0, 0)).toEqual([expect.objectContaining({ cursor: 1, kind: 'submitted', job_id: draft.job_id })]);
     expect(await link.results(draft.job_id)).toEqual([]);
     expect(await link.workers()).toEqual([]);
-    expect(await link.getBlob(NOTES.sha256)).toEqual(NOTES.bytes);
+    expect(await gather(await link.getBlob(NOTES.sha256))).toEqual(NOTES.bytes);
     await link.cancel(seal('cancel', { job_id: draft.job_id, project: projectA.id, reason: 'done here' }, projectA));
     expect(await link.close(draft.job_id)).toEqual({ job_id: draft.job_id, state: 'closed' });
   });
@@ -127,7 +127,7 @@ describe('node over HTTP: the project side', () => {
     const w = await setup();
     const link = w.project();
     await link.putBlob(NOTES.sha256, NOTES.bytes);
-    const envelope = seal('job', agentJob(projectA, keys), projectA);
+    const envelope = sealed('job', agentJob(projectA, keys), projectA);
     expect(await link.submit(envelope)).toEqual(await link.submit(envelope));
     expect(w.store.listJobs(projectA.id)).toHaveLength(1);
   });
@@ -139,7 +139,7 @@ describe('node over HTTP: the project side', () => {
     const polling = link.events(0, 20_000);
     while (w.server.parked === 0) await new Promise((resolve) => setImmediate(resolve));
     const draft = agentJob(projectA, keys);
-    w.node.jobs.submit(seal('job', draft, projectA));
+    w.node.jobs.submit(sealed('job', draft, projectA));
     expect(await polling).toEqual([expect.objectContaining({ kind: 'submitted', job_id: draft.job_id })]);
     expect(w.server.parked).toBe(0);
   });
@@ -154,7 +154,7 @@ describe('node over HTTP: the project side', () => {
 
   it('refuses an envelope signed by another project than the session, with forbidden', async () => {
     const w = await setup();
-    const envelope = seal('job', agentJob(projectB, keys, { inputs: [] }), projectB);
+    const envelope = sealed('job', agentJob(projectB, keys, { inputs: [] }), projectB);
     expect(await codeOf(w.project(projectA).submit(envelope))).toBe('forbidden');
     expect(w.store.listJobs(projectB.id)).toEqual([]);
   });
@@ -162,7 +162,7 @@ describe('node over HTTP: the project side', () => {
   it('refuses a follow-up whose job is not the one in the path, with bad_request', async () => {
     const w = await setup();
     const token = await tokenFor(w.url, projectA, 'project');
-    const followup = seal(
+    const followup = sealed(
       'followup',
       { job_id: 'a'.repeat(32), project: projectA.id, seq: 1, prev_result: 'b'.repeat(64), instructions: 'x', expires_at_ms: T0 + 60_000 },
       projectA,
@@ -187,7 +187,7 @@ describe('node over HTTP: the donor side', () => {
     expect(await donor.heartbeat(lease.lease_id, beat)).toEqual(await donor.heartbeat(lease.lease_id, beat));
     await donor.putBlob(projectA.id, outFile.sha256, outBytes);
     await donor.putBlob(projectA.id, outFile.sha256, outBytes);
-    const result = seal('result', doneResult(donorA, job, { files: [outFile] }), donorA);
+    const result = sealed('result', doneResult(donorA, job, { files: [outFile] }), donorA);
     const answer = await donor.result(lease.lease_id, result);
     expect(await donor.result(lease.lease_id, result)).toEqual(answer);
     expect(w.store.getJob(projectA.id, job.job_id)?.state).toBe('done');
@@ -211,10 +211,10 @@ describe('node over HTTP: the donor side', () => {
     const input = utf8('input of the other job');
     await project.putBlob(sha256Hex(input), input);
     const inputs = [{ kind: 'blob' as const, sha256: sha256Hex(input), size: input.length, path: 'i' }];
-    await project.submit(seal('job', agentJob(projectA, keys, { inputs }), projectA));
+    await project.submit(sealed('job', agentJob(projectA, keys, { inputs }), projectA));
     const other = w.donor(donorB);
     expect((await other.claim('c2', OFFER)).lease).not.toBeNull();
-    expect(await other.getBlob(projectA.id, sha256Hex(input))).toEqual(input);
+    expect(await gather(await other.getBlob(projectA.id, sha256Hex(input)))).toEqual(input);
     expect(await codeOf(other.getBlob(projectA.id, outFile.sha256))).toBe('not_found');
     expect(await codeOf(other.getBlob(projectA.id, NOTES.sha256))).toBe('not_found');
   });
@@ -409,9 +409,9 @@ describe('a reply has a size limit', () => {
       res.end(Buffer.alloc(size, 7));
     };
     const over = new HttpNodeLink({ url: await hostile(send(1_001)), key: donorA, maxBlobBytes: 1_000 });
-    expect(await codeOf(over.getBlob(projectA.id, 'a'.repeat(64)))).toBe('no_reply');
+    expect(await codeOf(over.getBlob(projectA.id, 'a'.repeat(64)).then(gather))).toBe('no_reply');
     const exact = new HttpNodeLink({ url: await hostile(send(1_000)), key: donorA, maxBlobBytes: 1_000 });
-    expect(await exact.getBlob(projectA.id, 'a'.repeat(64))).toEqual(new Uint8Array(1_000).fill(7));
+    expect(await gather(await exact.getBlob(projectA.id, 'a'.repeat(64)))).toEqual(new Uint8Array(1_000).fill(7));
   });
 
   it('a JSON reply larger than one request may be still arrives: a job with many results', async () => {

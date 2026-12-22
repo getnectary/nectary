@@ -19,6 +19,7 @@ import {
   type KeyId,
   type ResultStatus,
 } from '../protocol/index.ts';
+import { joined, piecesOf, type Pieces } from './blob.ts';
 import type { CheckedOffer, Progress } from './wire.ts';
 
 export interface TimelineEntry {
@@ -148,6 +149,14 @@ export type NodeEvent =
 type WithoutCursor<T> = T extends unknown ? Omit<T, 'cursor'> : never;
 export type NewEvent = WithoutCursor<NodeEvent>;
 
+export interface BlobWriter {
+  write(bytes: Uint8Array): void;
+  /** Throws `hash_mismatch`, keeping nothing, unless SHA-256 of what was written is `sha256`. */
+  finish(sha256: string): void;
+  /** Forgets what was written. Safe to call at any point; after `finish` it changes nothing. */
+  drop(): void;
+}
+
 export interface Store {
   /**
    * Runs `fn` so that either all its writes happen or none do. A call inside another transaction
@@ -194,6 +203,10 @@ export interface Store {
   /** Throws `hash_mismatch` unless SHA-256 of `bytes` is `sha256`. Storing it again is a no-op. */
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void;
   getBlob(project: KeyId, sha256: string): Uint8Array | null;
+  /** A blob that comes in pieces. Nothing of it can be read, nor counts as the project's, until `finish`. */
+  newBlob(project: KeyId): BlobWriter;
+  /** The same blob as `getBlob`, read a piece at a time. */
+  openBlob(project: KeyId, sha256: string): Pieces | null;
   deleteBlob(project: KeyId, sha256: string): void;
   /** Bytes of all the project's blobs together. */
   blobBytes(project: KeyId): number;
@@ -406,6 +419,20 @@ export class MemoryStore implements Store {
       .filter((followup) => followup.project === project && followup.job_id === jobId)
       .sort((a, b) => a.seq - b.seq)
       .map((followup) => structuredClone(followup));
+  }
+
+  newBlob(project: KeyId): BlobWriter {
+    const pieces: Uint8Array[] = [];
+    return {
+      write: (bytes) => void pieces.push(new Uint8Array(bytes)),
+      finish: (sha256) => this.putBlob(project, sha256, joined({ size: 0, read: () => pieces })),
+      drop: () => void pieces.splice(0),
+    };
+  }
+
+  openBlob(project: KeyId, sha256: string): Pieces | null {
+    const bytes = this.blobs.get(key(project, sha256));
+    return bytes === undefined ? null : { size: bytes.length, read: () => piecesOf(bytes) };
   }
 
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {

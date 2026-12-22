@@ -24,6 +24,10 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
   start [flags] -- <command> [args]                                    start a command job
         --file <from>[=<to>]   pass a file or folder (repeatable)
+        --exclude <name|path>  leave it out of every folder passed (repeatable): .git, build/tmp
+        --ref <json>           an input the worker fetches itself (repeatable):
+                               {"kind":"git","url":...,"commit":...,"path":...} or {"kind":"url","url":...,"sha256":...,"path":...}
+                               its host, and any it redirects to, must be in the egress of --needs
         --needs <json>         sandbox, resources, egress, max_wall_s, stall_s...
         --attempts <n>  --request-id <id>
   wait <job> [--max-s <n>]            follow the job until it ends
@@ -48,6 +52,8 @@ export interface CommandFlags {
   instructions?: string;
   model?: string;
   file?: string[];
+  exclude?: string[];
+  ref?: string[];
   needs?: string;
   attempts?: string;
   'request-id'?: string;
@@ -82,7 +88,10 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
     switch (name) {
       case 'start': {
         expect(args, []);
-        return show(await call<{ job_id: string }>('start', await startArgs(flags, argv, io)), (value) => `${value.job_id}\n`);
+        const started = await call<Started>('start', await startArgs(flags, argv, io));
+        // To stderr: stdout is the job id and nothing else, for a script to take.
+        if (!json && started.skipped !== undefined) io.err(skippedWords(started.skipped));
+        return show(started, (value) => `${value.job_id}\n`);
       }
       case 'wait': {
         expect(args, ['job']);
@@ -268,6 +277,16 @@ function roundSecond(ms: number): number {
 
 // ---- arguments -----------------------------------------------------------------------------------
 
+interface Started {
+  job_id: string;
+  skipped?: { count: number; first: string[] };
+}
+
+function skippedWords({ count, first }: NonNullable<Started['skipped']>): string {
+  const more = count > first.length ? `and ${count - first.length} more: ${count} in all\n` : '';
+  return `not sent, being neither a file nor a folder:\n${first.map((path) => `  ${printable(path)}\n`).join('')}${more}`;
+}
+
 async function startArgs(flags: CommandFlags, argv: string[] | null, io: CommandIo): Promise<Record<string, unknown>> {
   if ((argv === null) === (flags.agent === undefined)) throw usage('start takes either --agent <cli> or -- <command>');
   let run: Record<string, unknown>;
@@ -279,10 +298,21 @@ async function startArgs(flags: CommandFlags, argv: string[] | null, io: Command
     run = { kind: 'agent', adapters, instructions: await instructions(flags, io), ...(flags.model === undefined ? {} : { model: flags.model }) };
   }
   const args: Record<string, unknown> = { run };
+  if (flags.exclude !== undefined && flags.file === undefined) throw usage('--exclude is for the folders passed with --file');
   if (flags.file !== undefined) {
+    const exclude = flags.exclude === undefined ? {} : { exclude: flags.exclude };
     args.files = flags.file.map((value) => {
       const at = value.lastIndexOf('=');
-      return at < 0 ? { from: value } : { from: value.slice(0, at), to: value.slice(at + 1) };
+      return at < 0 ? { from: value, ...exclude } : { from: value.slice(0, at), to: value.slice(at + 1), ...exclude };
+    });
+  }
+  if (flags.ref !== undefined) {
+    args.refs = flags.ref.map((value) => {
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        throw usage('--ref is not JSON');
+      }
     });
   }
   if (flags.needs !== undefined) {

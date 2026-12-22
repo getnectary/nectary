@@ -21,3 +21,4 @@ export { ANY_COMMAND, WORKER_NOTE } from './adapters/json-lines.ts';
 export * from './pauses.ts';
 export * from './watched-file.ts';
 export * from './policy-file.ts';
+export * from './archive-file.ts';

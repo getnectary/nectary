@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_IDLE_CLOSE_MS, DEFAULT_RETENTION_MS, MemoryStore, Node, SqliteStore, type Offer, type Store } from '../../src/node/index.ts';
 import { NectaryError, seal } from '../../src/protocol/index.ts';
-import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(733);
 const project = newKeyPair(keys);
 const donor = newKeyPair(keys);
+const sealed = sealerFor(donor);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const OFFER: Offer = { kinds: ['agent', 'command'], adapters: ['fake'], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1 };
@@ -15,7 +16,7 @@ function world(store: Store) {
   const node = new Node(store, clock, new SeededRandom(3));
   const submit = () => {
     const draft = commandJob(project, keys, { expires_at_ms: T0 + 30 * 24 * HOUR });
-    node.jobs.submit(seal('job', draft, project));
+    node.jobs.submit(sealed('job', draft, project));
     return draft.job_id;
   };
   const closeNow = (jobId: string) => {
@@ -88,9 +89,9 @@ describe.each([
   /** An agent job taken by the donor and answered done, its lease kept idle for a follow-up. */
   function doneJob(w: ReturnType<typeof world>) {
     const draft = agentJob(project, keys, { expires_at_ms: T0 + 90 * DAY });
-    const { sha256 } = w.node.jobs.submit(seal('job', draft, project));
+    const { sha256 } = w.node.jobs.submit(sealed('job', draft, project));
     const { lease_id } = w.node.leases.claim(donor.id, `claim-${draft.job_id}`, OFFER).lease!;
-    const answer = w.node.leases.result(lease_id, seal('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files: [] }), donor));
+    const answer = w.node.leases.result(lease_id, sealed('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files: [] }), donor));
     return { job_id: draft.job_id, sha256, lease_id, last: answer.sha256 };
   }
 
@@ -118,8 +119,8 @@ describe.each([
     w.clock.advance(10_000);
     w.node.leases.heartbeat(donor.id, job.lease_id, { counter: 1, progress: { phase: 'idle' } });
     const followup = { job_id: job.job_id, project: project.id, seq: 1, prev_result: job.last, instructions: 'shorter', expires_at_ms: T0 + 60 * DAY };
-    w.node.jobs.followup(seal('followup', followup, project));
-    w.node.leases.result(job.lease_id, seal('result', doneResult(donor, job, { seq: 1, files: [] }), donor));
+    w.node.jobs.followup(sealed('followup', followup, project));
+    w.node.leases.result(job.lease_id, sealed('result', doneResult(donor, job, { seq: 1, files: [] }), donor));
     w.clock.advance(DEFAULT_IDLE_CLOSE_MS - 30_000);
     expect(w.node.closeIdle()).toEqual([]);
     w.clock.advance(60_000);
@@ -129,7 +130,7 @@ describe.each([
   it('leaves a queued job alone however long it waits', () => {
     const w = world(make());
     const draft = commandJob(project, keys, { expires_at_ms: T0 + 90 * DAY });
-    w.node.jobs.submit(seal('job', draft, project));
+    w.node.jobs.submit(sealed('job', draft, project));
     const queued = draft.job_id;
     w.clock.advance(DEFAULT_IDLE_CLOSE_MS + DAY);
     w.node.prune();

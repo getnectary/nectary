@@ -4,11 +4,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LEASE_MS, DEFAULT_PRUNE_EVERY_MS, DEFAULT_RETENTION_MS, MemoryStore, Node, type JobRecord, type LeaseRecord } from '../../src/node/index.ts';
 import { seal } from '../../src/protocol/index.ts';
-import { commandJob, newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
+import { commandJob, newKeyPair, SeededRandom, T0, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(4949);
 const project = newKeyPair(keys);
 const donor = newKeyPair(keys);
+const sealed = sealerFor(donor);
 
 class FullDisk extends MemoryStore {
   full = false;
@@ -43,7 +44,7 @@ function setup() {
   const node = start();
   const submit = (overrides = {}) => {
     const draft = commandJob(project, keys, overrides);
-    node.jobs.submit(seal('job', draft, project));
+    node.jobs.submit(sealed('job', draft, project));
     return draft.job_id;
   };
   const claim = () =>

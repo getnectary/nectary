@@ -1,6 +1,7 @@
 // The port between the donor and whatever does the work: an agent CLI, a command in an image, or a
 // scripted fake in tests. The donor loop only sees this, so it never knows which one it drives.
 
+import type { Pieces } from '../node/index.ts';
 import type { Followup, Job, REASONS_BY_STATUS, ResultDraft } from '../protocol/index.ts';
 
 /**
@@ -15,8 +16,11 @@ export interface Workspace {
    * Stops once past `maxFiles`: a longer list than that means "too many", not all of them.
    */
   listOut(maxFiles?: number): OutFile[];
-  /** Content of `out/<name>`, or null when there is no such file. Throws `too_large` past `maxBytes`. */
-  readOut(name: string, maxBytes?: number): Uint8Array | null;
+  /**
+   * `out/<name>`, to be read, or null when there is no such file. Throws `too_large` past `maxBytes`. A
+   * process the job left behind may still write to it: what is read may be more or less than its size.
+   */
+  openOut(name: string, maxBytes?: number): Pieces | null;
 }
 
 export interface OutFile {
@@ -27,12 +31,14 @@ export interface OutFile {
 /**
  * How the work ended. `exited`: the process ended by itself, with its exit code and its final
  * message (an agent's last answer, a command's output tail). `crashed`: the runner could not run
- * or follow it. `stopped`: the donor stopped it (wall time, cancel). What each means for the
+ * or follow it. `refused`: the donor's policy does not let the work start, as seen only once it was looked
+ * into. `stopped`: the donor stopped it (wall time, cancel). What each means for the
  * result is the donor's call, not the runner's.
  */
 export type RunOutcome = (
   | { kind: 'exited'; code: number; message: string; claimed?: Claimed }
   | { kind: 'crashed'; error: string; reason?: FailedReason; claimed?: Claimed }
+  | { kind: 'refused'; reason: RefusedReason; message: string }
   | { kind: 'stopped' }
 ) & {
   /** Time spent putting the inputs in place before the work began, when the runner fetched any. */
@@ -40,6 +46,8 @@ export type RunOutcome = (
   /** Where the work ran, when the runner has a choice. */
   sandbox?: 'docker' | 'host';
 };
+
+export type RefusedReason = (typeof REASONS_BY_STATUS)['refused'][number];
 
 /** Why a run that ended `crashed` failed, when the runner knows better than "it crashed". */
 export type FailedReason = (typeof REASONS_BY_STATUS)['failed'][number];

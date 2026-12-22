@@ -4,7 +4,7 @@
 import { Bridge, type Journal } from '../../src/bridge/index.ts';
 import { Donor, type Policy, type Workspaces } from '../../src/donor/index.ts';
 import { MemoryStore, Node } from '../../src/node/index.ts';
-import type { Run } from '../../src/protocol/index.ts';
+import { openBlob, sha256Hex, type Run } from '../../src/protocol/index.ts';
 import {
   DirectLink,
   DirectProjectLink,
@@ -112,4 +112,14 @@ export function world(options: { journal?: Journal; script?: FakeScript } = {}) 
     return outcome.value;
   };
   return { store, clock, node, link, bridge, bridgeOver, donor, jobOf, during };
+}
+
+/** The archive a job carries at `path`, opened from what the node stores of it. */
+export function folderOf(w: ReturnType<typeof world>, jobId: string, path: string): Uint8Array {
+  const input = w.jobOf(jobId).inputs.find((candidate) => candidate.path === path);
+  if (input?.kind !== 'archive') throw new Error(`no archive at ${path}`);
+  const key = project.secrets.blobKey(input.sha256);
+  const opened = w.store.listBlobs().map((blob) => openBlob(key, w.store.getBlob(blob.project, blob.sha256)!)).find((bytes) => bytes !== null);
+  if (opened === undefined || opened === null || sha256Hex(opened) !== input.sha256) throw new Error(`the node does not have the archive at ${path}`);
+  return opened;
 }

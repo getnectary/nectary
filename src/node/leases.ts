@@ -11,7 +11,8 @@ import {
   type ResultStatus,
 } from '../protocol/index.ts';
 import { Admission } from './admission.ts';
-import { DEFAULT_MAX_PROJECT_BYTES, putDonorBlob, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
+import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
 import { misfit, refusedBefore } from './matching.ts';
@@ -252,7 +253,7 @@ export class Leases {
     if (late && !(job.state === 'lost' && this.isLatest(lease))) throw leaseExpired(leaseId);
 
     const missing = [...new Set(payload.blobs)].filter(
-      (hash) => this.store.getBlob(lease.project, hash) === null,
+      (hash) => this.store.openBlob(lease.project, hash) === null,
     );
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the result', { details: { sha256: missing } });
@@ -307,21 +308,30 @@ export class Leases {
    * for. Held, not holds: a late result still needs its files. Content-addressed, so a repeat is a
    * no-op; `hash_mismatch` when the bytes are not `sha256`.
    */
-  putBlob(donor: KeyId, project: KeyId, sha256: string, bytes: Uint8Array): void {
+  putBlob(donor: KeyId, project: KeyId, sha256: string, body: Body): void {
+    takeIn(this.receiveBlob(donor, project, sha256), body);
+  }
+
+  receiveBlob(donor: KeyId, project: KeyId, sha256: string): BlobIntake {
     if (this.workedOn(donor, project).length === 0) throw notItsProject();
     const allowance = this.unfinished(donor, project).reduce((total, job) => total + jobPayload(job).needs.max_out_bytes, 0);
     // The ceiling is twice the project's own limit: one that filled its space still gets its results.
-    putDonorBlob(this.store, allowance, 2 * this.maxProjectBytes, project, donor, sha256, bytes);
+    return donorIntake(this.store, allowance, 2 * this.maxProjectBytes, project, donor, sha256);
   }
 
   /** An input of a job the donor has held a lease for. Any other blob does not exist for it. */
   getBlob(donor: KeyId, project: KeyId, sha256: string): Uint8Array {
+    this.openBlob(donor, project, sha256);
+    return this.store.getBlob(project, sha256)!;
+  }
+
+  openBlob(donor: KeyId, project: KeyId, sha256: string): Pieces {
     const jobs = this.workedOn(donor, project);
     if (jobs.length === 0) throw notItsProject();
     const named = jobs.some((job) => jobPayload(job).blobs.includes(sha256));
-    const bytes = named ? this.store.getBlob(project, sha256) : null;
-    if (bytes === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
-    return bytes;
+    const blob = named ? this.store.openBlob(project, sha256) : null;
+    if (blob === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
+    return blob;
   }
 
   private workedOn(donor: KeyId, project: KeyId, states?: readonly JobState[]): JobRecord[] {

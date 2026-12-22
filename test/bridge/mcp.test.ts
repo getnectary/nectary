@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MCP_VERSIONS, sealInput, serveMcp, type Bridge } from '../../src/bridge/index.ts';
 import { MAX_INPUTS, openBlob, packArchive, readArchive, sha256Hex, utf8, type ArchiveEntry } from '../../src/protocol/index.ts';
-import { donorA, project, SUMMARISE, world } from './world.ts';
+import { folderOf, donorA, project, SUMMARISE, world } from './world.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -73,16 +73,6 @@ function client(bridge: Bridge, cwd: string) {
 }
 
 const file = (path: string, text: string): ArchiveEntry => ({ kind: 'file', path, executable: false, bytes: utf8(text) });
-
-/** The archive a job carries at `path`, opened from what the node stores of it. */
-function folderOf(w: ReturnType<typeof world>, jobId: string, path: string): Uint8Array {
-  const input = w.jobOf(jobId).inputs.find((candidate) => candidate.path === path);
-  if (input?.kind !== 'archive') throw new Error(`no archive at ${path}`);
-  const key = project.secrets.blobKey(input.sha256);
-  const opened = w.store.listBlobs().map((blob) => openBlob(key, w.store.getBlob(blob.project, blob.sha256)!)).find((bytes) => bytes !== null);
-  if (opened === undefined || opened === null || sha256Hex(opened) !== input.sha256) throw new Error(`the node does not have the archive at ${path}`);
-  return opened;
-}
 
 function errorOf(result: ToolResult): { code: string; message: string } {
   expect(result.isError).toBe(true);

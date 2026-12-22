@@ -1,9 +1,10 @@
 // A runner that follows a script on the injected clock: no process, no model, same result every run.
 
+import { joined, piecesOf, type Pieces } from '../node/index.ts';
 import type { Followup, Job } from '../protocol/index.ts';
 import { isSafeRelativePath, NectaryError, utf8 } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { FailedReason, OutFile, RunHandle, RunOutcome, Runner, Workspace } from '../donor/index.ts';
+import type { FailedReason, RefusedReason, OutFile, RunHandle, RunOutcome, Runner, Workspace } from '../donor/index.ts';
 
 /** Times are in ms from the start of the run. */
 export interface FakeScript {
@@ -19,6 +20,7 @@ export type FakeEnding =
   | { kind: 'finish'; at_ms: number; message: string }
   | { kind: 'exit'; at_ms: number; code: number; message?: string }
   | { kind: 'crash'; at_ms: number; error: string; reason?: FailedReason }
+  | { kind: 'refuse'; at_ms: number; reason: RefusedReason; message: string }
   /** Never ends by itself: only `stop()` settles it. */
   | { kind: 'hang' };
 
@@ -91,6 +93,8 @@ function endingOutcome(end: Exclude<FakeEnding, { kind: 'hang' }>): RunOutcome {
       return { kind: 'exited', code: 0, message: end.message };
     case 'exit':
       return { kind: 'exited', code: end.code, message: end.message ?? '' };
+    case 'refuse':
+      return { kind: 'refused', reason: end.reason, message: end.message };
     case 'crash':
       return end.reason === undefined ? { kind: 'crashed', error: end.error } : { kind: 'crashed', error: end.error, reason: end.reason };
   }
@@ -110,9 +114,15 @@ export class MemoryWorkspace implements Workspace {
     return files.slice(0, maxFiles + 1).sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
-  readOut(name: string, maxBytes = Number.POSITIVE_INFINITY): Uint8Array | null {
+  openOut(name: string, maxBytes = Number.POSITIVE_INFINITY): Pieces | null {
     const bytes = this.out.get(name);
     if (bytes !== undefined && bytes.length > maxBytes) throw new NectaryError('too_large', `out/${name} is over ${maxBytes} bytes`);
-    return bytes?.slice() ?? null;
+    return bytes === undefined ? null : { size: bytes.length, read: () => piecesOf(bytes.slice()) };
+  }
+
+  /** All of it at once, for a test to look at. */
+  readOut(name: string, maxBytes?: number): Uint8Array | null {
+    const file = this.openOut(name, maxBytes);
+    return file === null ? null : joined(file);
   }
 }

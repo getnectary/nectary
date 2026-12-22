@@ -187,6 +187,17 @@ describe('donor policy: a job that asks for hardware', () => {
     expect(misfitReason(asks({ os: 'linux' }, 'host'), mac)).toBe('policy_resources');
   });
 
+  it('that asks for a GPU runs on the machine itself where Docker cannot hand one over, and in Docker on Linux', () => {
+    const cards = (os: 'linux' | 'macos' | undefined) => policy({ projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker', 'host'] } }, resources: { cpu: 4, memory_mb: 8192, ...(os === undefined ? {} : { os }), gpus: [card] } });
+    for (const needs of [{ gpu: true }, { gpus: [{}] }]) {
+      expect([cards('macos'), cards('linux'), cards(undefined)].map((where) => sandboxFor(asks(needs), where))).toEqual(['host', 'docker', 'docker']);
+      expect(misfitReason(asks(needs), cards('macos'))).toBeNull();
+      // Only Docker will do for this job, and there it finds no card.
+      expect(misfitReason(asks(needs, 'docker'), cards('macos'))).toBe('policy_resources');
+    }
+    expect(sandboxFor(asks({}), cards('macos'))).toBe('docker');
+  });
+
   it('runs where its system is: linux in Docker, the machine\'s own outside', () => {
     expect([sandboxFor(asks({ os: 'linux' }), mac), sandboxFor(asks({ os: 'macos' }), mac), sandboxFor(asks({}), mac)]).toEqual(['docker', 'host', 'docker']);
   });

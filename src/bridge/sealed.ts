@@ -2,7 +2,10 @@
 // back, so the rest of the bridge works on a job and a result in clear. The node gets the sealed
 // form only; the keys never leave this machine but wrapped for a donor the project accepts.
 
+import { createHash } from 'node:crypto';
 import {
+  BlobOpener,
+  BlobSealer,
   JobSchema,
   MAX_KEY_WRAPS,
   NectaryError,
@@ -34,6 +37,8 @@ import {
   type SealedReason,
 } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
+import { arriving, piecesOf, type Arriving, type Body, type JobStatus } from '../node/index.ts';
+import type { Draft } from './journal.ts';
 
 /** Where a sealed blob is and what opens it. */
 export interface BlobRef {
@@ -55,12 +60,62 @@ export function checkJob(draft: JobDraft): Job {
   throw new NectaryError('bad_request', `invalid job: ${issues}`);
 }
 
+/**
+ * Refuses a job nobody could ever run, before it is sent: it would wait in the queue until it expires.
+ * Not part of `checkJob`, which also reads back jobs already sent.
+ */
+export function checkPlace({ needs, inputs }: Job): void {
+  const { sandbox, image, resources, egress } = needs;
+  // Every hop of a fetch must be in the job's egress. The first is known here; one it redirects to, only on the donor.
+  const hosts = inputs.flatMap((input) => (input.kind === 'url' || input.kind === 'git' ? [new URL(input.url).hostname] : []));
+  const missing = [...new Set(hosts)].filter((host) => !egress.includes(host));
+  if (missing.length > 0) {
+    throw new NectaryError('bad_request', `no donor can fetch its inputs: add ${missing.map((host) => JSON.stringify(host)).join(', ')} to needs.egress`, { details: { hosts: missing } });
+  }
+  if (resources.os === undefined || resources.os === 'linux' || (sandbox !== 'docker' && image === undefined)) return;
+  const why = image === undefined ? 'sandbox "docker"' : 'an image, which runs in Docker,';
+  throw new NectaryError('bad_request', `no donor can run it: ${why} is always linux, and the job asks for os ${resources.os}`, { details: { os: resources.os } });
+}
+
 /** A file to pass to a job, sealed under the project's key for that content. */
 export function sealInput(secrets: ProjectSecrets, bytes: Uint8Array): { sha256: string; size: number; ref: BlobRef; sealed: Uint8Array } {
   const sha256 = sha256Hex(bytes);
   const key = secrets.blobKey(sha256);
   const sealed = sealBlob(key, bytes);
   return { sha256, size: bytes.length, ref: { stored: sha256Hex(sealed), key: toBase64Url(key) }, sealed };
+}
+
+/**
+ * The same for one of any size, through drafts instead of memory; the sealed one is the caller's to
+ * keep or drop. A key seals one content only, and the source may change while it is read: so it is
+ * read once, into a draft nobody else writes to, and what was sealed is checked to be what was hashed.
+ */
+export function sealDraft(secrets: ProjectSecrets, body: Body, draft: () => Draft): { sha256: string; size: number; ref: BlobRef; sealed: Draft } {
+  const clear = draft();
+  const sealed = draft();
+  try {
+    let size = 0;
+    for (const piece of piecesOf(body)) {
+      size += piece.length;
+      clear.write(piece);
+    }
+    const sha256 = clear.finish();
+    const key = secrets.blobKey(sha256);
+    const sealer = new BlobSealer(key);
+    const again = createHash('sha256');
+    for (const piece of piecesOf(clear.body())) {
+      again.update(piece);
+      sealed.write(sealer.update(piece));
+    }
+    sealed.write(sealer.final());
+    if (again.digest('hex') !== sha256) throw new NectaryError('internal', 'an input changed while it was sealed');
+    return { sha256, size, ref: { stored: sealed.finish(), key: toBase64Url(key) }, sealed };
+  } catch (thrown) {
+    sealed.drop();
+    throw thrown;
+  } finally {
+    clear.drop();
+  }
 }
 
 /**
@@ -254,6 +309,24 @@ export function openStored(ref: BlobRef, sealed: Uint8Array): Uint8Array | null 
   return openBlob(key, sealed);
 }
 
+/** The same as it comes, into `write`. False when it is not that blob: then none of what was written is any good. */
+export async function openArriving(ref: BlobRef, from: Arriving, write: (clear: Uint8Array) => void): Promise<boolean> {
+  const key = fromBase64Url(ref.key);
+  if (key === null) return false;
+  const opener = new BlobOpener(key);
+  const hash = createHash('sha256');
+  for await (const chunk of arriving(from)) {
+    hash.update(chunk);
+    const clear = opener.update(chunk);
+    if (clear === null) return false;
+    write(clear);
+  }
+  const last = opener.final();
+  if (last === null || hash.digest('hex') !== ref.stored) return false;
+  write(last);
+  return true;
+}
+
 /** The lines a donor sealed for the project in a heartbeat; '' when they do not open. */
 export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, donor: KeyId): string {
   const bytes = fromBase64Url(sealedTail);
@@ -264,4 +337,12 @@ export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, 
   } catch {
     return '';
   }
+}
+
+/** A status as the project reads it: with what the work last printed in clear, whether it runs or a donor holds it and says why. */
+export function openStatus(status: JobStatus, secrets: ProjectSecrets): JobStatus {
+  const { worker } = status;
+  if (worker?.progress?.sealed_tail === undefined) return status;
+  const { sealed_tail, ...progress } = worker.progress;
+  return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.donor) } } };
 }

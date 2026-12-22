@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LEASE_MS, MemoryStore, Node, type Offer } from '../../src/node/index.ts';
-import { NectaryError, seal, sha256Hex, utf8, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { NectaryError, seal, sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(57);
 const project = newKeyPair(keys);
 const donor = newKeyPair(keys);
 const other = newKeyPair(keys);
+const sealed = sealerFor(donor, other);
 
 const WALL_S = 300;
 /** `max_wall_s` plus one lease period: how long the node lets work hold a lease. */
@@ -36,9 +37,9 @@ function setup(store = new MemoryStore(), clock = new VirtualClock(T0)) {
 }
 
 /** A job claimed by `holder`, with a beat that keeps one counter across node restarts. */
-function claimed(node: Node, attempts = 1, holder: KeyPair = donor) {
+function claimed(node: Node, attempts = 1, holder: TestKey = donor) {
   const draft = agentJob(project, keys, { needs: { max_wall_s: WALL_S }, attempts });
-  const { sha256 } = node.jobs.submit(seal('job', draft, project));
+  const { sha256 } = node.jobs.submit(sealed('job', draft, project));
   const { lease_id } = node.leases.claim(holder.id, 'take', offer()).lease!;
   let counter = 0;
   const beat = (on: Node, phase: 'starting' | 'running' = 'running', tail = 'working') =>
@@ -70,7 +71,7 @@ function errorOf(fn: () => unknown): NectaryError {
 }
 
 function result(job: { job_id: string; sha256: string }, seq = 0) {
-  return seal('result', doneResult(donor, job, { files: [outFile], seq }), donor);
+  return sealed('result', doneResult(donor, job, { files: [outFile], seq }), donor);
 }
 
 describe('lease hold', () => {
@@ -168,7 +169,7 @@ describe('lease hold', () => {
     clock.advance(BEAT_MS);
     const acceptedAt = clock.nowMs();
     node.jobs.followup(
-      seal(
+      sealed(
         'followup',
         { job_id: job.job_id, project: project.id, seq: 1, prev_result: first.sha256, expires_at_ms: T0 + 10 * HOLD_MS, instructions: 'again' },
         project,

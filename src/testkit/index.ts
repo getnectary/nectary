@@ -9,3 +9,5 @@ export * from './scenario.ts';
 export * from './hosting.ts';
 export * from './loopback.ts';
 export * from './unsealed.ts';
+export * from './sealer.ts';
+export * from './sealer.ts';

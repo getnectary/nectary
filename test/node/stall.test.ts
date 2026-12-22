@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryStore, Node, type NodeEvent, type Offer } from '../../src/node/index.ts';
-import { seal, sha256Hex, utf8, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { seal, sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(41);
 const project = newKeyPair(keys);
 const donor = newKeyPair(keys);
+const sealed = sealerFor(donor);
 
 /** Short enough that a donor beating every 20 s keeps its 60 s lease all along. */
 const STALL_S = 120;
@@ -34,7 +35,7 @@ function setup(store = new MemoryStore(), clock = new VirtualClock(T0)) {
 /** A job claimed by the donor, with the donor's beat counter. */
 function claimed(node: Node) {
   const draft = agentJob(project, keys, { needs: { stall_s: STALL_S } });
-  const { sha256 } = node.jobs.submit(seal('job', draft, project));
+  const { sha256 } = node.jobs.submit(sealed('job', draft, project));
   const { lease_id } = node.leases.claim(donor.id, 'take', offer).lease!;
   let counter = 0;
   const beat = (tail: string | undefined, phase: 'starting' | 'running' = 'running') =>
@@ -59,8 +60,8 @@ function workerOf(node: Node, jobId: string) {
   return node.jobs.status(project.id, jobId).worker!;
 }
 
-function result(donorKey: KeyPair, job: { job_id: string; sha256: string }) {
-  return seal('result', doneResult(donorKey, job, { files: [outFile] }), donorKey);
+function result(donorKey: TestKey, job: { job_id: string; sha256: string }) {
+  return sealed('result', doneResult(donorKey, job, { files: [outFile] }), donorKey);
 }
 
 describe('stall flag', () => {
@@ -194,7 +195,7 @@ describe('stall flag', () => {
     quietFor(clock, beat, 'step 1', STALL_MS);
     const first = node.leases.result(lease_id, result(donor, job));
     node.jobs.followup(
-      seal('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: first.sha256, expires_at_ms: T0 + 3_600_000, instructions: 'again' }, project),
+      sealed('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: first.sha256, expires_at_ms: T0 + 3_600_000, instructions: 'again' }, project),
     );
     beat('step 1');
     expect(workerOf(node, job.job_id)).toMatchObject({ stalled: false, quiet_ms: 0 });

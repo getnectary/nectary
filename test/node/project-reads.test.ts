@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryStore, Node, type Offer } from '../../src/node/index.ts';
-import { NectaryError, seal, sha256Hex, utf8 } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { NectaryError, sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(33);
 const projectA = newKeyPair(random);
 const projectB = newKeyPair(random);
 const donor = newKeyPair(random);
 const otherDonor = newKeyPair(random);
+const sealed = sealerFor(donor, otherDonor);
 
 function setup() {
   const store = new MemoryStore();
@@ -35,11 +36,11 @@ describe('Jobs: what the project reads back', () => {
   it('results returns the signed result envelopes of the job, and nothing of another project', () => {
     const { node } = setup();
     const draft = agentJob(projectA, random);
-    const { sha256 } = node.jobs.submit(seal('job', draft, projectA));
+    const { sha256 } = node.jobs.submit(sealed('job', draft, projectA));
     const lease = node.leases.claim(donor.id, 'c1', offer([projectA.id])).lease!;
     const bytes = utf8('the summary\n');
     node.jobs.putBlob(projectA.id, sha256Hex(bytes), bytes);
-    const envelope = seal(
+    const envelope = sealed(
       'result',
       doneResult(donor, { job_id: draft.job_id, sha256 }, { files: [{ name: 'summary.md', size: bytes.length, sha256: sha256Hex(bytes) }] }),
       donor,

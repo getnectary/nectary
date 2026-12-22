@@ -31,6 +31,8 @@ function parse(args: string[]) {
         instructions: { type: 'string' },
         model: { type: 'string' },
         file: { type: 'string', multiple: true },
+        exclude: { type: 'string', multiple: true },
+        ref: { type: 'string', multiple: true },
         needs: { type: 'string' },
         attempts: { type: 'string' },
         'request-id': { type: 'string' },

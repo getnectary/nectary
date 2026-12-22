@@ -19,12 +19,13 @@ import {
   SqliteStore,
   type Store,
 } from '../../src/node/index.ts';
-import { NectaryError, seal, sha256Hex, toBase64Url, utf8, type KeyPair } from '../../src/protocol/index.ts';
-import { commandJob, doneResult, newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
+import { NectaryError, seal, sha256Hex, toBase64Url, utf8 } from '../../src/protocol/index.ts';
+import { commandJob, doneResult, newKeyPair, SeededRandom, T0, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(3107);
 const project = newKeyPair(keys);
 const donor = newKeyPair(keys);
+const sealed = sealerFor(donor);
 const OFFER: Offer = { kinds: ['command'], adapters: [], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1 };
 
 const servers: NodeServer[] = [];
@@ -46,8 +47,8 @@ async function post(url: string, path: string, json: unknown): Promise<{ status:
   return { status: response.status, json: (await response.json()) as Record<string, unknown> };
 }
 
-const challenge = async (url: string, key: KeyPair) => (await post(url, '/v1/auth/challenge', { key: key.id, role: 'project' })).json.nonce as string;
-const answer = (url: string, key: KeyPair, nonce: string) =>
+const challenge = async (url: string, key: TestKey) => (await post(url, '/v1/auth/challenge', { key: key.id, role: 'project' })).json.nonce as string;
+const answer = (url: string, key: TestKey, nonce: string) =>
   post(url, '/v1/auth/session', { key: key.id, role: 'project', nonce, sig: toBase64Url(key.sign(sessionInput('project', nonce, new URL(url).origin))) });
 
 const codeOf = async (promise: Promise<unknown>): Promise<string> =>
@@ -138,7 +139,7 @@ describe('an admitted key', () => {
   it('starts no more jobs at once than the node takes, and may again when one ends', async () => {
     const w = await setup({ maxOpenJobs: 2 });
     const drafts = [0, 1, 2].map(() => commandJob(project, keys));
-    const [first, second, third] = drafts.map((draft) => seal('job', draft, project));
+    const [first, second, third] = drafts.map((draft) => sealed('job', draft, project));
     await w.link.submit(first!);
     await w.link.submit(second!);
     expect(await codeOf(w.link.submit(third!))).toBe('quota_exceeded');
@@ -161,7 +162,7 @@ describe.each([
     await w.link.putBlob(sha256Hex(a), a);
     await w.link.putBlob(sha256Hex(a), a);
     expect(await codeOf(w.link.putBlob(sha256Hex(b), b))).toBe('quota_exceeded');
-    await w.link.submit(seal('job', commandJob(project, keys), project));
+    await w.link.submit(sealed('job', commandJob(project, keys), project));
     expect((await w.worker.claim('c1', OFFER)).lease).not.toBeNull();
     await w.worker.putBlob(project.id, sha256Hex(b), b);
     expect(await codeOf(w.worker.putBlob(project.id, sha256Hex(c), c))).toBe('quota_exceeded');
@@ -171,7 +172,7 @@ describe.each([
   it('a donor stores no more than its jobs may bring back, and what no result names is not the project\'s to pay', async () => {
     const w = await setup({ maxProjectBytes: 100 }, make());
     const draft = commandJob(project, keys, { needs: { max_out_bytes: 80 } });
-    const { sha256 } = await w.link.submit(seal('job', draft, project));
+    const { sha256 } = await w.link.submit(sealed('job', draft, project));
     const { lease } = await w.worker.claim('c1', OFFER);
     const [junk, more, input] = [bytesOf(70, 1), bytesOf(20, 2), bytesOf(90, 3)];
     await w.worker.putBlob(project.id, sha256Hex(junk), junk);
@@ -181,10 +182,10 @@ describe.each([
 
     // Once a result names it, it is the project's, and the donor's part is free for its next job.
     const files = [{ name: 'a', size: junk.length, sha256: sha256Hex(junk) }];
-    await w.worker.result(lease!.lease_id, seal('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files }), donor));
+    await w.worker.result(lease!.lease_id, sealed('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files }), donor));
     expect(w.store.listUploads(project.id)).toEqual([]);
     expect(await codeOf(w.link.putBlob(sha256Hex(more), more))).toBe('quota_exceeded');
-    await w.link.submit(seal('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
+    await w.link.submit(sealed('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
     await w.worker.claim('c2', OFFER);
     await w.worker.putBlob(project.id, sha256Hex(more), more);
     expect(w.store.listUploads(project.id, donor.id)).toEqual([{ sha256: sha256Hex(more), size: 20 }]);
@@ -193,21 +194,21 @@ describe.each([
   it('takes the files of a late result, and drops what a donor left for a result that never came', async () => {
     const w = await setup({}, make());
     const draft = commandJob(project, keys, { attempts: 1, needs: { max_out_bytes: 80 } });
-    const { sha256 } = await w.link.submit(seal('job', draft, project));
+    const { sha256 } = await w.link.submit(sealed('job', draft, project));
     const { lease } = await w.worker.claim('c1', OFFER);
     w.clock.advance(120_000);
     expect(w.node.jobs.status(project.id, draft.job_id).state).toBe('lost');
     const [late, junk] = [bytesOf(70, 1), bytesOf(75, 2)];
     await w.worker.putBlob(project.id, sha256Hex(late), late);
     const files = [{ name: 'a', size: late.length, sha256: sha256Hex(late) }];
-    expect(await w.worker.result(lease!.lease_id, seal('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files }), donor))).toMatchObject({ late: true });
+    expect(await w.worker.result(lease!.lease_id, sealed('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files }), donor))).toMatchObject({ late: true });
 
     const second = commandJob(project, keys, { needs: { max_out_bytes: 80 } });
-    await w.link.submit(seal('job', second, project));
+    await w.link.submit(sealed('job', second, project));
     await w.worker.claim('c2', OFFER);
     await w.worker.putBlob(project.id, sha256Hex(junk), junk);
     await w.link.cancel(seal('cancel', { project: project.id, job_id: second.job_id }, project));
-    await w.link.submit(seal('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
+    await w.link.submit(sealed('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
     expect((await w.worker.claim('c3', OFFER)).lease).not.toBeNull();
     expect(w.store.listUploads(project.id)).toEqual([]);
     expect(w.store.blobBytes(project.id)).toBe(70);
@@ -215,12 +216,12 @@ describe.each([
 
   it('a blob a donor stored first is the project\'s once a job names it', async () => {
     const w = await setup({}, make());
-    await w.link.submit(seal('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
+    await w.link.submit(sealed('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
     await w.worker.claim('c1', OFFER);
     const bytes = bytesOf(70, 1);
     await w.worker.putBlob(project.id, sha256Hex(bytes), bytes);
     const inputs = [{ kind: 'blob' as const, sha256: sha256Hex(bytes), size: 70, path: 'in' }];
-    await w.link.submit(seal('job', commandJob(project, keys, { inputs }), project));
+    await w.link.submit(sealed('job', commandJob(project, keys, { inputs }), project));
     expect(w.store.listUploads(project.id)).toEqual([]);
   });
 
@@ -229,7 +230,7 @@ describe.each([
     const [named, orphan] = [utf8('named'), utf8('orphan')];
     for (const bytes of [named, orphan]) await w.link.putBlob(sha256Hex(bytes), bytes);
     const inputs = [{ kind: 'blob' as const, sha256: sha256Hex(named), size: named.length, path: 'in.txt' }];
-    await w.link.submit(seal('job', commandJob(project, keys, { inputs }), project));
+    await w.link.submit(sealed('job', commandJob(project, keys, { inputs }), project));
     w.node.prune();
     expect(w.store.listBlobs()).toHaveLength(2);
     w.node.prune();

@@ -1,8 +1,9 @@
 // A donor's link to a node in the same process: no network, and a switch to cut it, for tests of a
 // donor that loses the node and finds it again.
 
-import { NectaryError, sha256Hex, type Envelope, type KeyId } from '../protocol/index.ts';
+import { type Envelope, type KeyId } from '../protocol/index.ts';
 import { NoReply, type NodeLink } from '../donor/index.ts';
+import { joined, type Body } from '../node/index.ts';
 import type { Beat, ClaimReply, HeartbeatAnswer, Node, Offer, ResultAnswer, Store } from '../node/index.ts';
 
 export interface LinkCall {
@@ -36,11 +37,8 @@ export class DirectLink implements NodeLink {
     return this.through('heartbeat', () => this.node.leases.heartbeat(this.donor, leaseId, beat));
   }
 
-  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): Promise<void> {
-    return this.through('putBlob', () => {
-      if (sha256Hex(bytes) !== sha256) throw new NectaryError('hash_mismatch', 'the bytes do not match the hash');
-      this.store.putBlob(project, sha256, bytes);
-    });
+  putBlob(project: KeyId, sha256: string, body: Body): Promise<void> {
+    return this.through('putBlob', () => this.store.putBlob(project, sha256, joined(body)));
   }
 
   getBlob(project: KeyId, sha256: string): Promise<Uint8Array> {

@@ -11,6 +11,7 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex, utf8, type Envelope } from '../protocol/index.ts';
+import { fileBody, FileWriter, hashBody, type Body } from '../node/index.ts';
 
 export interface SeenJob {
   job_id: string;
@@ -46,10 +47,13 @@ export interface Ledger {
   works(): StoredWork[];
   see(job: SeenJob): void;
   forget(jobId: string): void;
-  /** A file of a result about to be stored. Kept until the work is `idle` or dropped. */
-  putFile(jobId: string, sha256: string, bytes: Uint8Array): void;
+  /**
+   * A file of a result about to be stored, taken as it is read. Gives its SHA-256, which is its name
+   * here. Kept until the work is `idle` or dropped.
+   */
+  putFile(jobId: string, content: Iterable<Uint8Array>): string;
   /** Null when it is not there or its bytes are no longer those. */
-  getFile(jobId: string, sha256: string): Uint8Array | null;
+  getFile(jobId: string, sha256: string): Body | null;
   /** Replaces what was kept of the job. An `idle` one keeps no files: the node has them. */
   putWork(work: StoredWork): void;
   dropWork(jobId: string): void;
@@ -77,13 +81,16 @@ export class MemoryLedger implements Ledger {
     this.jobs.delete(jobId);
   }
 
-  putFile(jobId: string, sha256: string, bytes: Uint8Array): void {
+  putFile(jobId: string, content: Iterable<Uint8Array>): string {
     const files = this.files.get(jobId) ?? new Map<string, Uint8Array>();
+    const bytes = new Uint8Array(Buffer.concat([...content]));
+    const sha256 = sha256Hex(bytes);
     files.set(sha256, bytes);
     this.files.set(jobId, files);
+    return sha256;
   }
 
-  getFile(jobId: string, sha256: string): Uint8Array | null {
+  getFile(jobId: string, sha256: string): Body | null {
     return this.files.get(jobId)?.get(sha256) ?? null;
   }
 
@@ -143,16 +150,27 @@ export class DiskLedger implements Ledger {
     rmSync(join(this.seenDir, jobId), { force: true });
   }
 
-  putFile(jobId: string, sha256: string, bytes: Uint8Array): void {
+  putFile(jobId: string, content: Iterable<Uint8Array>): string {
     const dir = join(this.workDir, jobId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeWhole(join(dir, sha256), bytes);
+    const temp = join(dir, 'file.tmp');
+    // Left by a donor that stopped in the middle of one.
+    rmSync(temp, { force: true });
+    const file = new FileWriter(temp);
+    try {
+      for (const piece of content) file.write(piece);
+      const sha256 = file.finish();
+      file.keep(join(dir, sha256));
+      return sha256;
+    } finally {
+      file.drop();
+    }
   }
 
-  getFile(jobId: string, sha256: string): Uint8Array | null {
+  getFile(jobId: string, sha256: string): Body | null {
     try {
-      const bytes = new Uint8Array(readFileSync(join(this.workDir, jobId, sha256)));
-      return sha256Hex(bytes) === sha256 ? bytes : null;
+      const body = fileBody(join(this.workDir, jobId, sha256));
+      return hashBody(body) === sha256 ? body : null;
     } catch {
       return null;
     }

@@ -8,6 +8,8 @@
 // lists: `claude`, `kimi`, `codex` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
 // behind it; owner-only file; `--claude-config-dir`: the login to use, when it is not the one in
 // ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
+// Before anything else it builds the general image, if a project may run `command` jobs in Docker and this
+// machine lacks it or has an older one (docs/general-image.md; `"general_image": false` in the policy: never).
 // Prints the donor's key id, which the node's operator admits, then shows its jobs: live on a
 // terminal, a line per event elsewhere or with --plain.
 
@@ -53,6 +55,7 @@ import type { Clock } from '../ports.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { fail, flags, isMain, loadIdentity, onCrash, onSignal } from './common.ts';
 import { donorEventText, donorLines, watchLink } from './donor-view.ts';
+import { prepareImage } from './image.ts';
 import { openLive } from './screen.ts';
 
 /** What a runner module exports by default: the runner and the workspaces it works in. */
@@ -262,6 +265,11 @@ async function main(argv: string[]): Promise<void> {
   });
   if (values.node === undefined) fail('--node <url> is required');
   const { key, box } = loadIdentity(values.key, systemRandom);
+  if (values.runner === undefined) {
+    // Before the screen opens: a build prints for minutes, and its owner wants to see it.
+    const problem = prepareImage({ policy: values.policy, say: (line) => void process.stderr.write(`${line}\n`) });
+    if (problem !== null) fail(`${values.policy}: ${problem}`);
+  }
   const live = openLive(systemClock, values.plain);
   onCrash(() => live.stop());
   const host = values.runner === undefined;

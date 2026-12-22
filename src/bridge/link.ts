@@ -2,7 +2,7 @@
 // over an in-memory link in tests, or over a link that drops and delays on purpose.
 
 import type { Envelope } from '../protocol/index.ts';
-import type { FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
+import type { Arriving, Body, FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 
 /**
  * One project's calls to one node; the link knows which project it speaks for. A call the node
@@ -16,8 +16,9 @@ export interface ProjectLink {
   cancel(cancel: Envelope): Promise<StateAnswer>;
   close(jobId: string): Promise<StateAnswer>;
   results(jobId: string): Promise<Envelope[]>;
-  putBlob(sha256: string, bytes: Uint8Array): Promise<void>;
-  getBlob(sha256: string): Promise<Uint8Array>;
+  putBlob(sha256: string, body: Body): Promise<void>;
+  /** Not checked against its hash. A line cut on the way throws while it is read: no answer came. */
+  getBlob(sha256: string): Promise<Arriving>;
   /** Events after `cursor`, waiting up to `waitMs` (the node cuts it to its own bound) for one. */
   events(cursor: number, waitMs: number): Promise<NodeEvent[]>;
   workers(): Promise<WorkerInfo[]>;

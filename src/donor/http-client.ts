@@ -3,7 +3,7 @@
 // again, so the loops above never see that code and never take it for the end of their work.
 
 import { errorFromWire, NectaryError, toBase64Url, type Envelope, type KeyId, type KeyPair } from '../protocol/index.ts';
-import { DEFAULT_MAX_BLOB_BYTES, isLoopback, sessionInput, type Beat, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
+import { DEFAULT_MAX_BLOB_BYTES, isLoopback, PIECE_BYTES, piecesOf, sessionInput, type Arriving, type Beat, type Body, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
 import { NoReply, type NodeLink } from './link.ts';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -15,7 +15,10 @@ export interface HttpSessionOptions {
   role: Role;
   /** For tests: a fetch that counts or delays. The global one otherwise. */
   fetch?: Fetch;
-  /** How long a call may take, beyond what it asks the node to wait, before it counts as no reply. */
+  /**
+   * How long a call may take, beyond what it asks the node to wait, before it counts as no reply. A
+   * blob may take any time: for it, this is how long its line may say nothing.
+   */
   timeoutMs?: number;
   /** Most bytes a blob may have; a longer reply is not read. Default: the node's own limit. */
   maxBlobBytes?: number;
@@ -25,8 +28,9 @@ export interface Request {
   method: 'GET' | 'POST' | 'PUT';
   path: string;
   json?: unknown;
-  bytes?: Uint8Array;
-  /** The reply is a blob, which may be larger than any JSON. */
+  /** A blob to send. */
+  body?: Body;
+  /** The reply is a blob, read as it comes. */
   blob?: boolean;
   /** How long the node may hold the call on purpose (a long poll). */
   holdMs?: number;
@@ -68,7 +72,7 @@ export class HttpSession {
     return this.key.id;
   }
 
-  /** The reply body: parsed JSON, raw bytes, or nothing for a 204. */
+  /** The reply body: parsed JSON, the blob as it comes, or nothing for a 204. */
   async call(request: Request): Promise<unknown> {
     for (let renewed = false; ; renewed = true) {
       const pending = this.session();
@@ -80,6 +84,13 @@ export class HttpSession {
         if (this.token === pending) this.token = null;
       }
     }
+  }
+
+  /** The blob at `path`, read as it comes. */
+  async download(path: string): Promise<Arriving> {
+    const answer = await this.call({ method: 'GET', path, blob: true });
+    if (answer === null || typeof answer !== 'object' || !(Symbol.asyncIterator in answer)) throw new NoReply('the node answered a blob with no bytes');
+    return answer as AsyncIterable<Uint8Array>;
   }
 
   private session(): Promise<string> {
@@ -109,14 +120,16 @@ export class HttpSession {
   private async send(request: Request, token: string | null): Promise<unknown> {
     const headers: Record<string, string> = {};
     if (token !== null) headers.authorization = `Bearer ${token}`;
-    let body: Uint8Array | string | undefined;
+    let body: string | ReadableStream<Uint8Array> | undefined;
+    const line = new Line(this.timeoutMs);
     if (request.json !== undefined) {
       headers['content-type'] = 'application/json';
       body = JSON.stringify(request.json);
-    } else if (request.bytes !== undefined) {
+    } else if (request.body !== undefined) {
       headers['content-type'] = 'application/octet-stream';
-      body = request.bytes;
+      body = upload(request.body, line);
     }
+    const isBlob = request.body !== undefined || request.blob === true;
     let response: Response;
     let bytes: Uint8Array;
     try {
@@ -126,21 +139,103 @@ export class HttpSession {
         // The node never redirects: whoever does is not the node, and must not get the token.
         redirect: 'error',
         body: body as BodyInit | undefined,
-        signal: AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)),
-      });
-      bytes = await readReply(response, request.blob === true ? this.maxBlobBytes : MAX_REPLY_JSON_BYTES);
+        ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
+        signal: isBlob ? line.signal : AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)),
+      } as RequestInit);
+      if (request.blob === true && response.ok && isOctets(response)) return download(response, this.maxBlobBytes, line);
+      bytes = await readReply(response, MAX_REPLY_JSON_BYTES);
+      line.end();
     } catch (thrown) {
+      line.end();
       throw new NoReply(`no reply from the node: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
     }
     const type = response.headers.get('content-type') ?? '';
     if (response.ok) {
       if (response.status === 204) return undefined;
-      if (type.startsWith('application/octet-stream')) return bytes;
       return parse(bytes);
     }
     // Something between us and the node (a proxy, a load balancer) answered, not the node.
     if (!type.startsWith('application/json')) throw new NoReply(`HTTP ${response.status} without an error body`);
     throw errorFromWire(safeParse(bytes));
+  }
+}
+
+/** The line a blob goes over: given up once it says nothing for `silentMs`, however long the blob takes. */
+class Line {
+  private readonly control = new AbortController();
+  private readonly silentMs: number;
+  private timer: AbortSignal | null = null;
+  private quietBytes = 0;
+
+  constructor(silentMs: number) {
+    this.silentMs = silentMs;
+  }
+
+  get signal(): AbortSignal {
+    this.wait();
+    return this.control.signal;
+  }
+
+  /** Not a new timer for each chunk: a blob has many thousands. */
+  moved(bytes: number): void {
+    this.quietBytes += bytes;
+    if (this.quietBytes >= PIECE_BYTES) this.wait();
+  }
+
+  end(): void {
+    this.timer = null;
+    this.control.abort();
+  }
+
+  private wait(): void {
+    this.quietBytes = 0;
+    const timer = AbortSignal.timeout(this.silentMs);
+    this.timer = timer;
+    timer.addEventListener('abort', () => {
+      if (this.timer === timer) this.control.abort(new Error(`the line said nothing for ${this.silentMs} ms`));
+    });
+  }
+}
+
+/** Read from its source only as fast as the network takes it. */
+function upload(body: Body, line: Line): ReadableStream<Uint8Array> {
+  const pieces = piecesOf(body);
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const next = pieces.next();
+        if (next.done === true) return controller.close();
+        line.moved(next.value.length);
+        // A copy: what is sent may be handed over for good, and a repeat reads the source again.
+        controller.enqueue(new Uint8Array(next.value));
+      },
+      cancel() {
+        pieces.return(undefined);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+function isOctets(response: Response): boolean {
+  return (response.headers.get('content-type') ?? '').startsWith('application/octet-stream');
+}
+
+/** Given up as soon as it is over `limit`; a line cut before the end is no reply, not a shorter blob. */
+async function* download(response: Response, limit: number, line: Line): AsyncGenerator<Uint8Array> {
+  let size = 0;
+  try {
+    if (response.body === null) return;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > limit) throw new Error(`the blob is over ${limit} bytes`);
+      line.moved(chunk.length);
+      yield chunk;
+    }
+  } catch (thrown) {
+    throw new NoReply(`the blob did not come whole: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
+  } finally {
+    line.end();
   }
 }
 
@@ -198,14 +293,12 @@ export class HttpNodeLink implements NodeLink {
     return (await this.http.call({ method: 'POST', path: `/v1/leases/${encodeURIComponent(leaseId)}/heartbeat`, json: beat })) as HeartbeatAnswer;
   }
 
-  async putBlob(project: KeyId, sha256: string, bytes: Uint8Array): Promise<void> {
-    await this.http.call({ method: 'PUT', path: `/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}`, bytes });
+  async putBlob(project: KeyId, sha256: string, body: Body): Promise<void> {
+    await this.http.call({ method: 'PUT', path: `/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}`, body });
   }
 
-  async getBlob(project: KeyId, sha256: string): Promise<Uint8Array> {
-    const answer = await this.http.call({ method: 'GET', path: `/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}`, blob: true });
-    if (!(answer instanceof Uint8Array)) throw new NectaryError('internal', 'the node answered a blob with no bytes');
-    return answer;
+  getBlob(project: KeyId, sha256: string): Promise<Arriving> {
+    return this.http.download(`/v1/blobs/${encodeURIComponent(sha256)}?project=${encodeURIComponent(project)}`);
   }
 
   async result(leaseId: string, envelope: Envelope): Promise<ResultAnswer> {

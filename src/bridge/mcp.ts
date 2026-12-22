@@ -5,10 +5,12 @@
 // A failed call is a tool result with `isError: true`, its code and why in plain words, never a
 // JSON-RPC error: the queen reads the reason and decides, as with any tool that failed.
 
-import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { asNectaryError, isSafeRelativePath, MAX_ARCHIVE_ENTRIES, MAX_INPUTS, NectaryError, packArchive, type ArchiveEntry, type Input, type Run } from '../protocol/index.ts';
+import { asNectaryError, isSafeRelativePath, MAX_ARCHIVE_ENTRIES, MAX_INPUTS, NectaryError, type Input, type Run } from '../protocol/index.ts';
+import { DEFAULT_MAX_BLOB_BYTES, fileBody } from '../node/index.ts';
+import { folderBody, type FolderEntry } from './folder.ts';
 import { DEFAULT_WAIT_MS, type Bridge, type StartSpec } from './bridge.ts';
 import { INVALID_PARAMS, RpcError, serveLines, type Handler, type Params } from './lines.ts';
 
@@ -17,8 +19,11 @@ export const MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const SERVER_INFO = { name: 'nectary-bridge', version: '0.1.0' } as const;
 /** `get_file` returns a file as text up to this size; past it, or for bytes that are not text, it needs `save_to`. */
 export const TEXT_LIMIT = 64 * 1024;
-/** Most bytes the files of one folder passed to a job may add up to: what a node takes as one blob unless told otherwise. */
-export const DEFAULT_MAX_FOLDER_BYTES = 64 * 1024 * 1024 - 1024 * 1024;
+/**
+ * Most bytes the files of one folder passed to a job may add up to: what a node takes as one blob unless
+ * told otherwise, less room for the names of the files and for the sealing.
+ */
+export const DEFAULT_MAX_FOLDER_BYTES = DEFAULT_MAX_BLOB_BYTES - 64 * 1024 * 1024;
 /** How many of the things left out of a folder `start` names in its answer. */
 const SKIPPED_SHOWN = 20;
 
@@ -109,13 +114,13 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
           },
           refs: {
             type: 'array',
-            description: 'Inputs the worker fetches itself: {kind:"git", url, commit, path} or {kind:"url", url, sha256, path}. HTTPS only.',
+            description: 'Inputs the worker fetches itself: {kind:"git", url, commit, path} or {kind:"url", url, sha256, path}. HTTPS only. The host of each must be in needs.egress, and so must any host it redirects to (a GitHub release: github.com and release-assets.githubusercontent.com).',
             items: { type: 'object' },
           },
           needs: {
             type: 'object',
             description:
-              'What the job needs: sandbox ("docker", "host" or "any"; default "any": wherever the donor\'s policy allows), image (pinned by digest), resources {cpu, memory_mb, arch: "amd64"|"arm64", os: "linux"|"macos"|"windows" (Docker is linux), gpus: [{model?, memory_mb?}] one per card}, egress (hosts), max_wall_s, max_out_bytes, stall_s.',
+              'What the job needs: sandbox ("docker", "host" or "any"; default "any": wherever the donor\'s policy allows), image (pinned by digest, name@sha256:...: one the donor lists, or for a command any public one where workers says any_image; without it the job runs in the donor\'s default image), resources {cpu, memory_mb, arch: "amd64"|"arm64", os: "linux"|"macos"|"windows" (Docker is linux), gpus: [{model?, memory_mb?}] one per card; a model is written as workers shows it, only the case of the letters may differ; a donor that says gpu: true and lists no card does not meet gpus, not even [{}]: ask for gpu: true}, egress (hosts), max_wall_s, max_out_bytes, stall_s.',
           },
           attempts: { type: 'integer', minimum: 1, description: 'How many donors may try in turn if one is lost. Default 3.' },
           request_id: { type: 'string', description: 'Makes the call safe to repeat: the same id gets the same job.' },
@@ -184,26 +189,20 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
         required: ['job_id', 'name'],
       },
       call: async (args) => {
-        const file = await bridge.getFile(job(args), text(args, 'name'));
-        const meta = { name: file.name, size: file.size, sha256: file.sha256 };
         if (args.save_to !== undefined) {
           const path = local(text(args, 'save_to'));
           await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, file.bytes);
-          return { ...meta, saved_to: path };
+          const saved = await bridge.saveFile(job(args), text(args, 'name'), await realpath(path).catch(() => path));
+          return { name: saved.name, size: saved.size, sha256: saved.sha256, saved_to: path };
         }
-        if (file.size > TEXT_LIMIT) {
-          throw new NectaryError('too_large', `${file.name} is ${file.size} bytes, more than is returned as text: give save_to`, {
-            details: { limit: TEXT_LIMIT },
-          });
-        }
+        const file = await bridge.getFile(job(args), text(args, 'name'), TEXT_LIMIT);
         let content: string;
         try {
           content = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
         } catch {
           throw new NectaryError('bad_request', `${file.name} is not text: give save_to`);
         }
-        return { ...meta, text: content };
+        return { name: file.name, size: file.size, sha256: file.sha256, text: content };
       },
     },
     {
@@ -327,9 +326,9 @@ async function readFiles(raw: unknown, local: (path: string) => string, maxFolde
     }
     if (info.isDirectory()) {
       const entries = await readFolder(from, to, exclude as string[], maxFolderBytes, read.skipped);
-      read.files.push({ path: to, bytes: packArchive(entries), archive: true });
+      read.files.push({ path: to, bytes: folderBody(from, entries), archive: true });
     } else {
-      read.files.push({ path: to, bytes: new Uint8Array(await readFile(from)) });
+      read.files.push({ path: to, bytes: fileBody(await realpath(from)) });
     }
     if (read.files.length > MAX_INPUTS) {
       throw new NectaryError('too_large', `a job carries at most ${MAX_INPUTS} files and folders`, { details: { limit: MAX_INPUTS } });
@@ -339,10 +338,10 @@ async function readFiles(raw: unknown, local: (path: string) => string, maxFolde
 }
 
 /** Everything under `from` but what `exclude` names. Links are not followed: each goes to `skipped`, as `to/<its path>`. */
-async function readFolder(from: string, to: string, exclude: string[], maxBytes: number, skipped: string[]): Promise<ArchiveEntry[]> {
+async function readFolder(from: string, to: string, exclude: string[], maxBytes: number, skipped: string[]): Promise<FolderEntry[]> {
   const names = new Set(exclude.filter((entry) => !entry.includes('/')));
   const paths = new Set(exclude.filter((entry) => entry.includes('/')).map((entry) => entry.replace(/^\/+|\/+$/g, '')));
-  const entries: ArchiveEntry[] = [];
+  const entries: FolderEntry[] = [];
   let bytes = 0;
   const folders = [''];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
@@ -374,7 +373,7 @@ async function readFolder(from: string, to: string, exclude: string[], maxBytes:
           details: { from, limit: maxBytes },
         });
       }
-      entries.push({ kind: 'file', path, executable: (info.mode & 0o100) !== 0, bytes: new Uint8Array(await readFile(full)) });
+      entries.push({ kind: 'file', path, executable: (info.mode & 0o100) !== 0, size: info.size });
     }
   }
   return entries;

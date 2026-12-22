@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EXIT, MemoryJournal, OutputLines, runCommand, type Bridge, type CommandFlags } from '../../src/bridge/index.ts';
+import { readArchive } from '../../src/protocol/index.ts';
 import type { FakeScript } from '../../src/testkit/index.ts';
-import { donorA, donorB, project, SUMMARISE, world } from './world.ts';
+import { donorA, donorB, folderOf, project, SUMMARISE, world } from './world.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -163,6 +164,57 @@ describe('commands: start to close', () => {
     const second = await shell(w)(['start'], { 'request-id': 'b1' }, ['make', '--json', 'all']);
     expect(second.out).toBe(first.out);
     expect(w.jobOf(first.out.trim()).run).toEqual({ kind: 'command', argv: ['make', '--json', 'all'] });
+  });
+
+  it('passes each --ref as an input the worker fetches itself, and refuses one that is not JSON', async () => {
+    const w = world();
+    const git = { kind: 'git', url: 'https://example.org/repo.git', commit: 'a'.repeat(40), path: 'repo' };
+    const { code, out } = await shell(w)(['start'], { ref: [JSON.stringify(git)], needs: '{"egress":["example.org"]}' }, ['make']);
+    expect(code).toBe(0);
+    expect(w.jobOf(out.trim()).inputs).toEqual([git]);
+    const bad = await shell(w)(['start'], { ref: ['{not json'] }, ['make']);
+    expect(bad.code).toBe(2);
+    expect(bad.err).toContain('--ref is not JSON');
+  });
+
+  it('leaves what --exclude names out of every folder of that start, and a file passed by itself alone', async () => {
+    const dir = folder();
+    for (const path of ['a/.git', 'a/build/tmp', 'b/.git']) mkdirSync(join(dir, path), { recursive: true });
+    for (const path of ['a/.git/config', 'a/build/tmp/x.o', 'a/build/app', 'b/.git/config', 'b/main.c', '.git-notes']) writeFileSync(join(dir, path), 'x');
+    const w = world();
+    const { code, out, err } = await shell(w, { cwd: dir })(['start'], { file: ['a', 'b=in/b', '.git-notes'], exclude: ['.git', 'build/tmp', '.git-notes'] }, ['make']);
+    expect([code, err]).toEqual([0, '']);
+    const paths = (at: string) => readArchive(folderOf(w, out.trim(), at)).map((entry) => entry.path);
+    expect(paths('a')).toEqual(['build', 'build/app']);
+    expect(paths('in/b')).toEqual(['main.c']);
+    expect(w.jobOf(out.trim()).inputs.map((input) => input.path).sort()).toEqual(['.git-notes', 'a', 'in/b']);
+
+    const alone = await shell(w)(['start'], { exclude: ['.git'] }, ['make']);
+    expect(alone).toMatchObject({ code: 2, err: expect.stringContaining('--exclude is for the folders passed with --file') });
+  });
+
+  it('says which links of a folder were not sent, and how many when there are more than it lists; stdout is the job id alone', async () => {
+    const dir = folder();
+    mkdirSync(join(dir, 'repo'));
+    writeFileSync(join(dir, 'repo', 'a.txt'), 'a');
+    symlinkSync('a.txt', join(dir, 'repo', 'link-00'));
+    const w = world();
+    const one = await shell(w, { cwd: dir })(['start'], { file: ['repo'] }, ['make']);
+    expect(one.out).toMatch(/^[0-9a-f]{32}\n$/);
+    expect(one.err).toBe('not sent, being neither a file nor a folder:\n  repo/link-00\n');
+    for (let index = 1; index < 23; index += 1) symlinkSync('a.txt', join(dir, 'repo', `link-${String(index).padStart(2, '0')}`));
+    const many = await shell(w, { cwd: dir })(['start'], { file: ['repo'] }, ['make']);
+    expect(many.err.split('\n')).toHaveLength(1 + 20 + 1 + 1);
+    expect(many.err).toMatch(/\nand 3 more: 23 in all\n$/);
+  });
+
+  it('with --json gives what the MCP tool answers, skipped paths included, and nothing beside it', async () => {
+    const dir = folder();
+    mkdirSync(join(dir, 'repo'));
+    symlinkSync('nowhere', join(dir, 'repo', 'link'));
+    const { out, err } = await shell(world(), { cwd: dir })(['start'], { json: true, file: ['repo'] }, ['make']);
+    expect(JSON.parse(out)).toEqual({ job_id: expect.stringMatching(/^[0-9a-f]{32}$/), skipped: { count: 1, first: ['repo/link'] } });
+    expect(err).toBe('');
   });
 
   it('reads status, logs, result and files, sends more, and closes', async () => {

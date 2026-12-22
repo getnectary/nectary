@@ -2,7 +2,8 @@
 // as a donor that holds the job key would make it. A test may look where the node cannot.
 
 import { open, type Envelope, type Job, type KeyPair } from '../protocol/index.ts';
-import { openJob, openResult, type ClearResult } from '../bridge/index.ts';
+import { openJob, openResult, openStored, type ClearResult } from '../bridge/index.ts';
+import type { Store } from '../node/index.ts';
 import { signResult, type AnyResultDraft } from '../donor/index.ts';
 import type { TestKey } from './fixtures.ts';
 import { SeededRandom } from './seeded-random.ts';
@@ -15,6 +16,13 @@ export function clearJob(envelope: unknown, project: TestKey): Job {
 /** The result an envelope carries, in clear, whether it was sealed or not. Throws as the bridge would. */
 export function clearResult(envelope: unknown, project: TestKey): ClearResult {
   return opened(envelope, project).payload;
+}
+
+/** A file of a result as the project would get it from what the node keeps, or null when it is not there or does not open. */
+export function clearFile(store: Store, envelope: unknown, project: TestKey, name: string): Uint8Array | null {
+  const ref = opened(envelope, project).refs.get(name);
+  const stored = ref === undefined ? null : store.getBlob(project.id, ref.stored);
+  return ref === undefined || stored === null ? null : openStored(ref, stored);
 }
 
 function opened(envelope: unknown, project: TestKey) {

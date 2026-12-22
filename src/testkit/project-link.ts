@@ -3,7 +3,7 @@
 
 import type { Envelope, KeyId } from '../protocol/index.ts';
 import type { ProjectLink } from '../bridge/index.ts';
-import type { FollowupAnswer, JobStatus, Node, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
+import type { Body, FollowupAnswer, JobStatus, Node, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 import { NoReply } from '../donor/index.ts';
 
 export class DirectProjectLink implements ProjectLink {
@@ -45,8 +45,8 @@ export class DirectProjectLink implements ProjectLink {
     return this.through('results', () => this.node.jobs.results(this.project, jobId));
   }
 
-  putBlob(sha256: string, bytes: Uint8Array): Promise<void> {
-    return this.through('putBlob', () => this.node.jobs.putBlob(this.project, sha256, bytes));
+  putBlob(sha256: string, body: Body): Promise<void> {
+    return this.through('putBlob', () => this.node.jobs.putBlob(this.project, sha256, body));
   }
 
   getBlob(sha256: string): Promise<Uint8Array> {

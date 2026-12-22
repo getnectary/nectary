@@ -7,16 +7,16 @@ import {
   utf8,
   type Envelope,
   type JobDraft,
-  type KeyPair,
   type ResultDraft,
 } from '../../src/protocol/index.ts';
-import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(3);
 const projectA = newKeyPair(keys);
 const projectB = newKeyPair(keys);
 const donorA = newKeyPair(keys);
 const donorB = newKeyPair(keys);
+const sealed = sealerFor(donorA, donorB);
 
 const outBytes = utf8('summary\n');
 const outFile = { name: 'summary.md', size: outBytes.length, sha256: sha256Hex(outBytes) };
@@ -41,17 +41,17 @@ function offer(overrides: Partial<Offer> = {}): Offer {
   };
 }
 
-function submit(node: Node, overrides: Partial<JobDraft> = {}, project: KeyPair = projectA) {
+function submit(node: Node, overrides: Partial<JobDraft> = {}, project: TestKey = projectA) {
   const draft = agentJob(project, keys, overrides);
-  const answer = node.jobs.submit(seal('job', draft, project));
+  const answer = node.jobs.submit(sealed('job', draft, project));
   return { job_id: draft.job_id, sha256: answer.sha256, project };
 }
 
-function resultEnvelope(donor: KeyPair, job: { job_id: string; sha256: string }, overrides: Partial<ResultDraft> = {}): Envelope {
-  return seal('result', doneResult(donor, job, { files: [outFile], ...overrides }), donor);
+function resultEnvelope(donor: TestKey, job: { job_id: string; sha256: string }, overrides: Partial<ResultDraft> = {}): Envelope {
+  return sealed('result', doneResult(donor, job, { files: [outFile], ...overrides }), donor);
 }
 
-function upload(store: MemoryStore, project: KeyPair = projectA): void {
+function upload(store: MemoryStore, project: TestKey = projectA): void {
   store.putBlob(project.id, outFile.sha256, outBytes);
 }
 
@@ -65,7 +65,7 @@ function errorOf(fn: () => unknown): NectaryError {
   throw new Error('expected a NectaryError');
 }
 
-function stateOf(node: Node, job: { job_id: string; project: KeyPair }) {
+function stateOf(node: Node, job: { job_id: string; project: TestKey }) {
   return node.jobs.status(job.project.id, job.job_id).state;
 }
 
@@ -219,7 +219,7 @@ describe('claim', () => {
   it('gives a command job to a donor offering commands only', () => {
     const { node } = setup();
     const draft = commandJob(projectA, keys);
-    node.jobs.submit(seal('job', draft, projectA));
+    node.jobs.submit(sealed('job', draft, projectA));
     expect(node.leases.claim(donorA.id, 'c1', offer({ kinds: ['command'], adapters: [] })).lease).not.toBeNull();
   });
 });

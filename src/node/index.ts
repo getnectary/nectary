@@ -1,5 +1,6 @@
 // Public surface of the node. Other folders import from here, never from the files inside.
 
+export * from './blob.ts';
 export * from './wire.ts';
 export * from './admission.ts';
 export * from './store.ts';

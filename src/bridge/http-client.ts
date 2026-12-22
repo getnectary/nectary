@@ -2,7 +2,7 @@
 
 import type { Envelope } from '../protocol/index.ts';
 import { HttpSession, type HttpSessionOptions } from '../donor/index.ts';
-import type { FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
+import type { Arriving, Body, FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 import type { ProjectLink } from './link.ts';
 
 export class HttpProjectLink implements ProjectLink {
@@ -40,12 +40,12 @@ export class HttpProjectLink implements ProjectLink {
     return (await this.http.call({ method: 'GET', path: `/v1/jobs/${seg(jobId)}/results` })) as Envelope[];
   }
 
-  async putBlob(sha256: string, bytes: Uint8Array): Promise<void> {
-    await this.http.call({ method: 'PUT', path: `/v1/blobs/${seg(sha256)}`, bytes });
+  async putBlob(sha256: string, body: Body): Promise<void> {
+    await this.http.call({ method: 'PUT', path: `/v1/blobs/${seg(sha256)}`, body });
   }
 
-  async getBlob(sha256: string): Promise<Uint8Array> {
-    return (await this.http.call({ method: 'GET', path: `/v1/blobs/${seg(sha256)}`, blob: true })) as Uint8Array;
+  getBlob(sha256: string): Promise<Arriving> {
+    return this.http.download(`/v1/blobs/${seg(sha256)}`);
   }
 
   async events(cursor: number, waitMs: number): Promise<NodeEvent[]> {

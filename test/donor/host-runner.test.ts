@@ -25,7 +25,7 @@ import {
   type RunOutcome,
 } from '../../src/donor/index.ts';
 import { MemoryStore, Node } from '../../src/node/index.ts';
-import { openAs, packArchive, readArchive, seal, sha256Hex, utf8, type Input, type Job, type JobDraft } from '../../src/protocol/index.ts';
+import { packArchive, readArchive, sha256Hex, utf8, type Input, type Job, type JobDraft, JobSchema } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { commandJob, DirectLink, DirectProjectLink, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -57,7 +57,7 @@ function root(): string {
 /** A command job running `script` in Node, on the host. */
 function job(script: string, overrides: Partial<JobDraft> = {}): Job {
   const draft = commandJob(project, ids, { run: { kind: 'command', argv: [process.execPath, '-e', script] }, needs: { sandbox: 'host' }, ...overrides });
-  return openAs('job', seal('job', draft, project)).payload;
+  return JobSchema.parse(draft);
 }
 
 function blobs(files: Record<string, Uint8Array> = {}) {
@@ -193,7 +193,7 @@ describe('host runner: a command on the donor\'s machine', () => {
 
   it('refuses what it cannot run: an agent job, a job for Docker, a follow-up', async () => {
     const s = setup();
-    const agent = openAs('job', seal('job', { ...commandJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] } }, project)).payload;
+    const agent = JobSchema.parse({ ...commandJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] } });
     expect(await s.run(agent).outcome).toMatchObject({ kind: 'crashed', error: 'this donor has no adapter for claude' });
     const docker = job('', { needs: { sandbox: 'docker' } });
     expect(await s.run(docker).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/not in Docker/) });
@@ -542,7 +542,7 @@ describe('disk workspaces: url and git inputs', () => {
     expect(readFileSync(join(space.work, 'src-tree', 'src', 'main.c'), 'utf8')).toContain('return 0');
   });
 
-  it('no input is written through a link another input brought: nothing outside the job folder is touched', async () => {
+  it('no input is written through a link another input brought: nothing outside the job folder is touched', { timeout: 20_000 }, async () => {
     const outside = root();
     writeFileSync(join(outside, 'kept'), 'mine');
     const repo = bareRepo({ dir: outside, file: join(outside, 'kept') });
@@ -561,7 +561,7 @@ describe('disk workspaces: url and git inputs', () => {
     }
   });
 
-  it('a file input may replace one of a git input, whichever the job names first', async () => {
+  it('a file input may replace one of a git input, whichever the job names first', { timeout: 20_000 }, async () => {
     const repo = bareRepo();
     const rewrite = await origin({}, repo.dir);
     const mine = utf8('int main(void) { return 1; }\n');

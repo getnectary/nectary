@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_EVENTS_PER_CALL, MAX_WAIT_MS, MemoryStore, Node, type NodeEvent } from '../../src/node/index.ts';
-import { NectaryError, seal, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { NectaryError } from '../../src/protocol/index.ts';
+import { agentJob, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(5);
 const projectA = newKeyPair(keys);
 const projectB = newKeyPair(keys);
+const sealed = sealerFor(newKeyPair(new SeededRandom(99)));
 
 function setup() {
   const store = new MemoryStore();
@@ -14,9 +15,9 @@ function setup() {
   return { store, clock, node: new Node(store, clock, new SeededRandom(11)) };
 }
 
-function submit(node: Node, project: KeyPair = projectA): string {
+function submit(node: Node, project: TestKey = projectA): string {
   const draft = agentJob(project, keys);
-  node.jobs.submit(seal('job', draft, project));
+  node.jobs.submit(sealed('job', draft, project));
   return draft.job_id;
 }
 
@@ -80,7 +81,7 @@ describe('events', () => {
   it('wakes on a state change made by a timer', async () => {
     const { node, clock } = setup();
     const draft = agentJob(projectA, keys, { expires_at_ms: T0 + 10_000 });
-    node.jobs.submit(seal('job', draft, projectA));
+    node.jobs.submit(sealed('job', draft, projectA));
     const call = watch(node.feed.events(projectA.id, 1, MAX_WAIT_MS));
     clock.advance(10_000);
     await settle();

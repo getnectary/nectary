@@ -15,7 +15,6 @@ import {
   open,
   retryDelayMs,
   seal,
-  sha256Hex,
   toHex,
   type Envelope,
   type Input,
@@ -32,10 +31,10 @@ import {
   type Run,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import type { JobStatus, NodeEvent, TimelineEntry, WorkerInfo } from '../node/index.ts';
-import { MAX_FORGOTTEN, type Journal, type SavedJob, type SavedState } from './journal.ts';
+import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
+import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
-import { checkFollowup, checkJob, jobHeadOf, jobIdOf, openJob, openResult, openStored, openTail, payloadSha, sealInput, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
+import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
 import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
@@ -69,8 +68,8 @@ export const PREVIOUS_DIR = 'previous';
 
 export interface StartSpec {
   run: Run;
-  /** Files to pass, uploaded as blobs. One marked `archive` is a folder packed by `packArchive`: the donor unpacks it at `path`. */
-  files?: Array<{ path: string; bytes: Uint8Array; archive?: boolean }>;
+  /** Files to pass, uploaded as blobs. One marked `archive` is a folder as `packArchive` makes it: the donor unpacks it at `path`. */
+  files?: Array<{ path: string; bytes: Body; archive?: boolean }>;
   /** Inputs that already live somewhere the donor fetches them from. */
   refs?: Array<Extract<Input, { kind: 'git' | 'url' }>>;
   needs?: JobDraft['needs'];
@@ -164,6 +163,10 @@ export interface WorkerView {
   agent_tools?: string[];
   /** The model behind each agent CLI, as the donor declares it: not checked. */
   models?: Record<string, string>;
+  /** A command job may name any public image there, pinned by digest. */
+  any_image?: true;
+  /** What a job that names no image finds there, as the donor declares it. */
+  image_notes?: string;
   summary: string;
 }
 
@@ -188,8 +191,8 @@ interface Started {
   job: Job;
   envelope: Envelope;
   sha256: string;
-  /** Bytes of the blob inputs as the node stores them, sealed, by the hash they are stored under: for a node that lost them. */
-  blobs: Map<string, Uint8Array>;
+  /** The blob inputs as the node stores them, sealed, by the hash they are stored under: for a node that lost them. */
+  blobs: Map<string, Body>;
   /** The sealed blob of each blob input, by its clear hash. */
   refs: Map<string, BlobRef>;
   /** Sent in clear, before jobs were sealed: its follow-ups and results are clear too. */
@@ -278,27 +281,39 @@ export class Bridge {
     // A request id unknown here may be one another bridge on the same journal already started.
     if (spec.requestId !== undefined && !this.requests.has(spec.requestId)) this.reload();
     const known = spec.requestId === undefined ? undefined : this.requests.get(spec.requestId);
-    const entry = known ?? this.prepare(spec);
-    if (spec.requestId !== undefined) this.requests.set(spec.requestId, entry);
-    this.started.set(entry.job.job_id, entry);
-    if (known === undefined) {
-      // Under the lock, so a bridge closing another job never drops these bytes in between.
-      this.journal?.locked(() => {
-        for (const [sha256, bytes] of entry.blobs) this.journal?.putBlob(sha256, bytes);
-        this.persist();
-      });
-    }
+    const entry = known ?? this.begin(spec);
     await this.submit(entry);
     return { job_id: entry.job.job_id };
   }
 
-  private prepare(spec: StartSpec): Started {
-    const blobs = new Map<string, Uint8Array>();
+  /** Makes the job and notes it, before the node hears of it. */
+  private begin(spec: StartSpec): Started {
+    const drafts = new Map<string, Draft>();
+    try {
+      const entry = this.prepare(spec, drafts);
+      const note = (): void => {
+        for (const [sha256, draft] of drafts) entry.blobs.set(sha256, draft.keep());
+        if (spec.requestId !== undefined) this.requests.set(spec.requestId, entry);
+        this.started.set(entry.job.job_id, entry);
+        this.persist();
+      };
+      // Under the lock, so a bridge closing another job never drops these bytes in between.
+      if (this.journal === null) note();
+      else this.journal.locked(note);
+      return entry;
+    } finally {
+      for (const draft of drafts.values()) draft.drop();
+    }
+  }
+
+  private prepare(spec: StartSpec, drafts: Map<string, Draft>): Started {
     const refs = new Map<string, BlobRef>();
     const inputs: Input[] = [...(spec.refs ?? [])];
     for (const file of spec.files ?? []) {
-      const { sha256, size, ref, sealed } = sealInput(this.secrets, file.bytes);
-      blobs.set(ref.stored, sealed);
+      const { sha256, size, ref, sealed } = sealDraft(this.secrets, file.bytes, () => this.journal?.newBlob() ?? memoryDraft());
+      // The same content passed twice is one blob.
+      drafts.get(ref.stored)?.drop();
+      drafts.set(ref.stored, sealed);
       refs.set(sha256, ref);
       inputs.push({ kind: file.archive === true ? 'archive' : 'blob', sha256, size, path: file.path });
     }
@@ -316,19 +331,20 @@ export class Bridge {
       donors: { allow: this.allowed(spec.deny ?? []), deny: spec.deny ?? [] },
       attempts: spec.attempts ?? DEFAULT_ATTEMPTS,
     };
-    return this.sealed(draft, blobs, refs);
+    return this.sealed(draft, new Map(), refs);
   }
 
   /** The job as it leaves: sealed for the donors it names, and signed. */
-  private sealed(draft: JobDraft, blobs: Map<string, Uint8Array>, refs: Map<string, BlobRef>): Started {
+  private sealed(draft: JobDraft, blobs: Map<string, Body>, refs: Map<string, BlobRef>): Started {
     const job = checkJob(draft);
+    checkPlace(job);
     const envelope = sealJob(job, refs, this.key, this.secrets, this.random);
     return { job, envelope, sha256: payloadSha(envelope), blobs, refs, clear: false, ...fresh() };
   }
 
   /** Uploads first, so the node never sees a job naming blobs it lacks; then the job itself. */
   private async submit(entry: Started): Promise<void> {
-    for (const [sha256, bytes] of entry.blobs) await this.call('upload an input', () => this.link.putBlob(sha256, bytes));
+    for (const [sha256, body] of entry.blobs) await this.call('upload an input', () => this.link.putBlob(sha256, body));
     try {
       await this.call('submit the job', () => this.link.submit(entry.envelope));
     } catch (thrown) {
@@ -462,7 +478,7 @@ export class Bridge {
     );
     const jobs = statuses.flatMap((status) => {
       if (status === null || isSettled(status.state)) return [];
-      const { summary, reason } = explain(status, null, null);
+      const { summary, reason } = explain(openStatus(status, this.secrets), null, null);
       const lines = this.tailOf(status).split('\n').map(printable);
       return [{ job_id: status.job_id, state: status.state, summary, reason, last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
     });
@@ -474,9 +490,7 @@ export class Bridge {
    * a job another bridge of the project started.
    */
   private tailOf(status: JobStatus): string {
-    const progress = status.worker?.progress;
-    if (progress?.sealed_tail === undefined || status.worker === undefined) return progress?.tail ?? '';
-    return openTail(progress.sealed_tail, this.secrets.jobKey(status.job_id), status.job_id, status.worker.donor);
+    return openStatus(status, this.secrets).worker?.progress?.tail ?? '';
   }
 
   private async view(status: JobStatus): Promise<JobView> {
@@ -492,7 +506,7 @@ export class Bridge {
         bad = thrown.code;
       }
     }
-    const { summary, reason } = explain(status, last, bad);
+    const { summary, reason } = explain(openStatus(status, this.secrets), last, bad);
     const view: JobView = {
       job_id: status.job_id,
       state: status.state,
@@ -541,22 +555,66 @@ export class Bridge {
     return view;
   }
 
-  /** A file of the job's latest result. Its bytes are checked against the hash the donor signed. */
-  async getFile(jobId: string, name: string): Promise<FileAnswer> {
+  /**
+   * A file of the job's latest result, in memory. Its bytes are checked against the hash the donor
+   * signed. `too_large`, before anything is fetched, past `maxBytes`: `saveFile` takes any size.
+   */
+  async getFile(jobId: string, name: string, maxBytes = Number.POSITIVE_INFINITY): Promise<FileAnswer> {
+    const { file, ref } = await this.fileOf(jobId, name);
+    if (file.size > maxBytes) {
+      throw new NectaryError('too_large', `${name} is ${file.size} bytes, more than is returned as text: give save_to`, { details: { limit: maxBytes } });
+    }
+    const draft = await this.download(file, ref, () => memoryDraft());
+    return { ...file, bytes: draft.body() as Uint8Array };
+  }
+
+  /** The same file, written to `path` as it comes; it takes that name only once it is whole and checked. */
+  async saveFile(jobId: string, name: string, path: string): Promise<Omit<FileAnswer, 'bytes'>> {
+    const { file, ref } = await this.fileOf(jobId, name);
+    const temp = `${path}.${toHex(this.random.bytes(4))}.part`;
+    const writer = await this.download(file, ref, () => new FileWriter(temp, 0o666));
+    try {
+      writer.keep(path);
+      return file;
+    } finally {
+      writer.drop();
+    }
+  }
+
+  private async fileOf(jobId: string, name: string): Promise<{ file: Omit<FileAnswer, 'bytes'>; ref: BlobRef | undefined }> {
     const entry = this.mustKnow(jobId);
     const latest = await this.latest(entry);
     const file = latest?.payload.files.find((candidate) => candidate.name === name);
     if (latest === null || file === undefined) throw new NectaryError('not_found', `the latest result has no file ${name}`, { details: { name } });
-    const ref = latest.refs.get(name);
-    const stored = await this.call('download a file', () => this.link.getBlob(ref?.stored ?? file.sha256));
-    // A sealed file that does not open is as wrong as one with other bytes: neither is handed on.
-    const bytes = ref === undefined ? stored : (openStored(ref, stored) ?? new Uint8Array(0));
-    if (sha256Hex(bytes) !== file.sha256 || bytes.length !== file.size) {
-      throw new NectaryError('hash_mismatch', `the node's copy of ${name} is not what the donor signed`, {
-        details: { name, sha256: file.sha256 },
-      });
-    }
-    return { ...file, bytes };
+    return { file, ref: latest.refs.get(name) };
+  }
+
+  /** Into a new `place` at each try, so a line cut on the way leaves nothing in the next one. */
+  private async download<T extends Pick<Draft, 'write' | 'finish' | 'drop'>>(file: Omit<FileAnswer, 'bytes'>, ref: BlobRef | undefined, place: () => T): Promise<T> {
+    const got = await this.call('download a file', async () => {
+      const stored = await this.link.getBlob(ref?.stored ?? file.sha256);
+      const to = place();
+      let size = 0;
+      const write = (bytes: Uint8Array): void => {
+        size += bytes.length;
+        if (size <= file.size) to.write(bytes);
+      };
+      try {
+        // A sealed file that does not open is as wrong as one with other bytes: neither is handed on.
+        let opens = true;
+        if (ref === undefined) for await (const chunk of arriving(stored)) write(chunk);
+        else opens = await openArriving(ref, stored, write);
+        if (opens && size === file.size && to.finish() === file.sha256) return to;
+        to.drop();
+        return null;
+      } catch (thrown) {
+        to.drop();
+        throw thrown;
+      }
+    });
+    // Out of the call, which would ask again: a node that alters a file is told of at once.
+    if (got !== null) return got;
+    throw new NectaryError('hash_mismatch', `the node's copy of ${file.name} is not what the donor signed`, { details: { name: file.name, sha256: file.sha256 } });
   }
 
   /**
@@ -798,7 +856,7 @@ export class Bridge {
       const paused = known.paused ?? [];
       const pauses = paused.map((pause) => ` ${this.pauseWords(pause)}.`).join('');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${toolWords(known.agent_tools)}${pauses}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.image_notes === undefined ? '' : ` Default image: ${printable(known.image_notes)}.`}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${toolWords(known.agent_tools)}${pauses}`
         : `${name} is offline, last seen ${ago} ago.`;
       return { ...known, paused, name, summary };
     });
@@ -874,10 +932,10 @@ export class Bridge {
       }
       let entry = this.started.get(payload.job_id);
       if (entry === undefined) {
-        const blobs = new Map<string, Uint8Array>();
+        const blobs = new Map<string, Body>();
         for (const hash of job.blobs) {
-          const bytes = this.journal!.getBlob(hash);
-          if (bytes !== null && sha256Hex(bytes) === hash) blobs.set(hash, bytes);
+          const body = this.journal!.getBlob(hash);
+          if (body !== null && hashBody(body) === hash) blobs.set(hash, body);
         }
         entry = { job: payload, envelope: job.envelope, sha256, blobs, refs, clear, ...fresh() };
         this.started.set(payload.job_id, entry);

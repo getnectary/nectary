@@ -7,6 +7,8 @@ import { isKeyId, NectaryError, SANDBOX_MECHANISMS, type KeyId, ARCHS, SYSTEMS }
 
 const MAX_TAIL_CHARS = 8_000;
 const MAX_LIST = 1024;
+/** Most characters a donor may say of its default image. */
+export const MAX_IMAGE_NOTES = 256;
 
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const hostname = z
@@ -62,6 +64,10 @@ export const OfferSchema = z.object({
   agent_tools: z.record(z.string().refine(isKeyId, 'not a key id'), z.array(z.string().max(256)).max(64)).optional(),
   /** The model behind each agent CLI, as the donor declares it: nobody can check it. */
   models: z.record(adapterName, z.string().min(1).max(128)).optional(),
+  /** Projects whose `command` jobs may name any public image, not only those in `images`; the donor pulls it. */
+  any_image: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
+  /** What a job that names no image finds in the donor's, as the donor declares it: nobody can check it. */
+  image_notes: z.string().min(1).max(MAX_IMAGE_NOTES).optional(),
   /** Hosts the donor lets a job reach, or `any`. A job needing a host outside it does not fit. */
   egress: z.union([z.literal('any'), z.array(hostname).max(MAX_LIST)]).default([]),
 });

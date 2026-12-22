@@ -2,21 +2,21 @@
 // it goes out, so the rest of the donor works on a job and a result in clear, as it always did.
 // Nothing here is shown to the node: what leaves is sealed for the project.
 
+import { createHash } from 'node:crypto';
 import {
+  BlobOpener,
+  BlobSealer,
   JobSchema,
   NectaryError,
   PART,
   fromBase64Url,
   jobSecretProblem,
   open,
-  openBlob,
   openSecret,
   seal,
-  sealBlob,
   sealPart,
   sealSecret,
   sealedBlobSize,
-  sha256Hex,
   toBase64Url,
   utf8,
   type DonorBox,
@@ -33,6 +33,7 @@ import {
   type SealedResultDraft,
 } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
+import { arriving, type Arriving } from '../node/index.ts';
 
 /** Where a sealed blob is and what opens it. */
 interface BlobRef {
@@ -75,20 +76,34 @@ export class SealedInputs {
     this.refs.set(`${project}\n${clearSha256}`, ref);
   }
 
-  /** `fetch` gets a blob from the node by the hash it is stored under. */
-  source(fetch: (project: KeyId, sha256: string) => Promise<Uint8Array>): (project: KeyId, sha256: string) => Promise<Uint8Array> {
+  /**
+   * `fetch` gets a blob from the node by the hash it is stored under. What comes out is clear and
+   * comes as it is opened: `hash_mismatch` may be thrown at its end, and then none of it is any good.
+   */
+  source(fetch: (project: KeyId, sha256: string) => Promise<Arriving>): (project: KeyId, sha256: string) => Promise<Arriving> {
     return async (project, sha256) => {
       const ref = this.refs.get(`${project}\n${sha256}`);
       if (ref === undefined) return fetch(project, sha256);
-      const sealed = await fetch(project, ref.stored);
-      const key = fromBase64Url(ref.key);
-      const clear = key === null || sha256Hex(sealed) !== ref.stored ? null : openBlob(key, sealed);
-      if (clear === null) {
-        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project sealed`, { details: { sha256 } });
-      }
-      return clear;
+      return opened(await fetch(project, ref.stored), ref, sha256);
     };
   }
+}
+
+async function* opened(from: Arriving, ref: BlobRef, sha256: string): AsyncGenerator<Uint8Array> {
+  const wrong = () => new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project sealed`, { details: { sha256 } });
+  const key = fromBase64Url(ref.key);
+  if (key === null) throw wrong();
+  const opener = new BlobOpener(key);
+  const hash = createHash('sha256');
+  for await (const chunk of arriving(from)) {
+    hash.update(chunk);
+    const clear = opener.update(chunk);
+    if (clear === null) throw wrong();
+    if (clear.length > 0) yield clear;
+  }
+  const last = opener.final();
+  if (last === null || hash.digest('hex') !== ref.stored) throw wrong();
+  if (last.length > 0) yield last;
 }
 
 const UNREADABLE = '(sealed: this donor could not open it)';
@@ -174,11 +189,11 @@ export function takeFollowup(envelope: Envelope, sealing: Sealing | null): Follo
   }
 }
 
-/** A file of `out/` sealed under a key of its own, made from 32 new bytes. */
-export function sealOutFile(clear: Uint8Array, random: Random): BlobRef & { bytes: Uint8Array } {
-  const key = random.bytes(32);
-  const bytes = sealBlob(key, clear);
-  return { stored: sha256Hex(bytes), key: toBase64Url(key), bytes };
+/** A file of `out/` sealed as it is read, under a key of its own: 32 new bytes. */
+export function* sealOutFile(clear: Iterable<Uint8Array>, key: Uint8Array): Generator<Uint8Array> {
+  const sealer = new BlobSealer(key);
+  for (const piece of clear) yield sealer.update(piece);
+  yield sealer.final();
 }
 
 /** A result's reason, with the one only a sealed job can have. */

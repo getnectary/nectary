@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_RELAY_IMAGE, HttpSession, NoReply } from '../../src/donor/index.ts';
 import { keyPairFromSeed, toHex } from '../../src/protocol/index.ts';
+import { standInDocker } from './stand-in-docker.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const CLI = (name: string) => join(ROOT, 'src', 'cli', `${name}.ts`);
@@ -181,7 +182,9 @@ describe('the start commands', () => {
 
   it('donor: on its own machine, refuses a policy that offers Docker with no image to run, and says why', async () => {
     const dir = workDir();
-    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policyFile(dir, keyFile(dir, 'p.key', 1).id)]);
+    const first = policyFile(dir, keyFile(dir, 'p.key', 1).id);
+    writeFileSync(first, JSON.stringify({ ...JSON.parse(readFileSync(first, 'utf8')), general_image: false }));
+    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', first]);
     expect(await donor.exit()).toBe(2);
     expect(donor.errors.join('\n')).toMatch(/offers docker.*images is empty/);
 
@@ -191,6 +194,16 @@ describe('the start commands', () => {
     const agents = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy]);
     expect(await agents.exit()).toBe(2);
     expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex only, not gemini/);
+  });
+
+  it('donor: with no image in its policy, builds the general one and then starts work, with nothing else to run', { timeout: 30_000 }, async () => {
+    const dir = workDir();
+    standInDocker(dir);
+    const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id);
+    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--work', join(dir, 'work')], { PATH: `${dir}:${process.env.PATH ?? ""}` });
+    await donor.line(/working for/, 25_000);
+    expect(donor.errors.join('\n')).toMatch(/building the general image/);
+    expect((JSON.parse(readFileSync(policy, 'utf8')) as { images: string[] }).images).toEqual([expect.stringMatching(/^nectary-general@sha256:/)]);
   });
 
   it('node: off loopback only with a certificate, which clients check', { timeout: 30_000 }, async () => {

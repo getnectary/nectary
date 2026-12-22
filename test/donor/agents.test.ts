@@ -20,7 +20,7 @@ import {
   type DiskWorkspace,
   type RunOutcome,
 } from '../../src/donor/index.ts';
-import { openAs, seal, utf8, type Job } from '../../src/protocol/index.ts';
+import { utf8, type Job, JobSchema } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -122,7 +122,7 @@ describe.each(CLIS)('$name adapter', ({ name, make, session }) => {
     const others = CLIS.filter((cli) => cli.name !== name).map((cli) => cli.make(home, '/nonexistent'));
     const runner = new HostRunner({ clock: systemClock, adapters: [make(home, FAKE_CLI), ...others], toolsFor: () => [ANY_COMMAND] });
     const jobFor = (adapters: string[]): Job => ({ ...base, run: { kind: 'agent', instructions: 'Summarise', adapters } });
-    const base = openAs('job', seal('job', { ...agentJob(project, keys), inputs: [], needs: { sandbox: 'host' } }, project)).payload;
+    const base = JobSchema.parse({ ...agentJob(project, keys), inputs: [], needs: { sandbox: 'host' } });
     const space = workspaces.create(base.job_id) as DiskWorkspace;
     const within = (outcome: Promise<RunOutcome>) =>
       Promise.race([outcome, new Promise<RunOutcome>((_, reject) => systemClock.after(10_000, () => reject(new Error('no outcome'))))]);

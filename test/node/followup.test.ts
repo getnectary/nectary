@@ -8,15 +8,15 @@ import {
   type Envelope,
   type Followup,
   type JobDraft,
-  type KeyPair,
   type ResultDraft,
 } from '../../src/protocol/index.ts';
-import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(4);
 const project = newKeyPair(keys);
 const other = newKeyPair(keys);
 const donor = newKeyPair(keys);
+const sealed = sealerFor(donor);
 
 const outBytes = utf8('summary\n');
 const outFile = { name: 'summary.md', size: outBytes.length, sha256: sha256Hex(outBytes) };
@@ -48,20 +48,20 @@ interface DoneJob {
 }
 
 function resultEnvelope(job: { job_id: string; sha256: string }, overrides: Partial<ResultDraft> = {}): Envelope {
-  return seal('result', doneResult(donor, job, { files: [outFile], ...overrides }), donor);
+  return sealed('result', doneResult(donor, job, { files: [outFile], ...overrides }), donor);
 }
 
 /** A job taken by the donor and answered with a done result at seq 0. */
 function doneJob({ node, store }: World, draft: JobDraft = agentJob(project, keys)): DoneJob {
-  const { sha256 } = node.jobs.submit(seal('job', draft, project));
+  const { sha256 } = node.jobs.submit(sealed('job', draft, project));
   const { lease_id } = node.leases.claim(donor.id, `claim-${draft.job_id}`, offer).lease!;
   store.putBlob(project.id, outFile.sha256, outBytes);
   const answer = node.leases.result(lease_id, resultEnvelope({ job_id: draft.job_id, sha256 }));
   return { job_id: draft.job_id, sha256, lease_id, last: answer.sha256 };
 }
 
-function followupEnvelope(job: DoneJob, seq = 1, overrides: Partial<Followup> = {}, signer: KeyPair = project): Envelope {
-  return seal(
+function followupEnvelope(job: DoneJob, seq = 1, overrides: Partial<Followup> = {}, signer: TestKey = project): Envelope {
+  return sealed(
     'followup',
     {
       job_id: job.job_id,
@@ -184,7 +184,7 @@ describe('follow-up refusals, each leaving no trace', () => {
     const world = setup();
     const { node, store } = world;
     const draft = agentJob(project, keys);
-    const { sha256 } = node.jobs.submit(seal('job', draft, project));
+    const { sha256 } = node.jobs.submit(sealed('job', draft, project));
     const { lease_id } = node.leases.claim(donor.id, 'c1', offer).lease!;
     const job = { job_id: draft.job_id, sha256, lease_id, last: 'b'.repeat(64) };
     const whileHeld = expectRefused(world, job.job_id, () => node.jobs.followup(followupEnvelope(job)), 'state_conflict');
@@ -319,7 +319,7 @@ describe('review of task 4', () => {
   it('answers a result sent again after close with lease_expired, not with a request for its blobs', () => {
     const world = setup();
     const draft = agentJob(project, keys);
-    const { sha256 } = world.node.jobs.submit(seal('job', draft, project));
+    const { sha256 } = world.node.jobs.submit(sealed('job', draft, project));
     const { lease_id } = world.node.leases.claim(donor.id, 'c', offer).lease!;
     world.store.putBlob(project.id, outFile.sha256, outBytes);
     const envelope = resultEnvelope({ job_id: draft.job_id, sha256 });
@@ -344,7 +344,7 @@ describe('close', () => {
     const input = (sha256: string, bytes: Uint8Array, path: string) => ({ kind: 'blob' as const, sha256, size: bytes.length, path });
 
     const job = doneJob(world, agentJob(project, keys, { inputs: [input(own, ownBytes, 'own.txt'), input(shared, sharedBytes, 'shared.txt')] }));
-    node.jobs.submit(seal('job', agentJob(project, keys, { inputs: [input(shared, sharedBytes, 'shared.txt')] }), project));
+    node.jobs.submit(sealed('job', agentJob(project, keys, { inputs: [input(shared, sharedBytes, 'shared.txt')] }), project));
     const pendingBefore = clock.pending;
 
     expect(node.jobs.close(project.id, job.job_id).state).toBe('closed');

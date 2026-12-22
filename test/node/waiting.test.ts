@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LEASE_MS, MemoryStore, Node, type Offer, type WaitReason } from '../../src/node/index.ts';
-import { DEFAULT_WALL_S, seal, type JobDraft, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { DEFAULT_WALL_S, type JobDraft } from '../../src/protocol/index.ts';
+import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(23);
 const project = newKeyPair(keys);
 const donorA = newKeyPair(keys);
 const donorB = newKeyPair(keys);
+const sealed = sealerFor(donorA, donorB);
 
 function setup() {
   const store = new MemoryStore();
@@ -30,12 +31,12 @@ function offer(overrides: Partial<Offer> = {}): Offer {
 
 function submit(node: Node, overrides: Partial<JobDraft> = {}) {
   const draft = agentJob(project, keys, overrides);
-  const { sha256 } = node.jobs.submit(seal('job', draft, project));
+  const { sha256 } = node.jobs.submit(sealed('job', draft, project));
   return { job_id: draft.job_id, sha256 };
 }
 
 /** A donor that calls with its offer while no job is queued, so it is known and holds nothing. */
-function introduce(node: Node, donor: KeyPair, overrides: Partial<Offer> = {}): void {
+function introduce(node: Node, donor: TestKey, overrides: Partial<Offer> = {}): void {
   expect(node.leases.claim(donor.id, `hello-${donor.id}-${JSON.stringify(overrides)}`, offer(overrides)).lease).toBeNull();
 }
 
@@ -118,7 +119,7 @@ describe('why a queued job waits, per known donor', () => {
     introduce(node, donorB);
     const job = submit(node, { attempts: 2 });
     const { lease_id } = node.leases.claim(donorA.id, 'take', offer()).lease!;
-    node.leases.result(lease_id, seal('result', doneResult(donorA, job, { status: 'refused', reason: 'policy_kind', files: [] }), donorA));
+    node.leases.result(lease_id, sealed('result', doneResult(donorA, job, { status: 'refused', reason: 'policy_kind', files: [] }), donorA));
     expect(node.jobs.status(project.id, job.job_id).waiting).toEqual({
       runnable_by: 1,
       donors: [
@@ -142,7 +143,7 @@ describe('why a queued job waits, per known donor', () => {
     const { node } = setup();
     introduce(node, donorA, { projects: [] });
     introduce(node, donorB);
-    const job = submit(node);
+    const job = submit(node, { donors: { allow: [donorB.id] } });
     expect(reasonsOf(node, job.job_id)).toEqual({ [donorB.id]: 'ready' });
   });
 
@@ -159,6 +160,30 @@ describe('why a queued job waits, per known donor', () => {
     const job = submit(node);
     node.leases.claim(donorA.id, 'take', offer()).lease;
     expect(node.jobs.status(project.id, job.job_id).waiting).toBeUndefined();
+  });
+});
+
+describe('a donor that takes any public image for a project', () => {
+  const image = `rust@sha256:${'a'.repeat(64)}`;
+  const stranger = newKeyPair(keys);
+  const run = { kind: 'command' as const, argv: ['true'] };
+
+  it('is handed its command jobs with an image it does not list; one that does not say so is not', () => {
+    const { node } = setup();
+    introduce(node, donorA);
+    introduce(node, donorB, { any_image: [stranger.id] });
+    const { job_id } = submit(node, { run, needs: { image } });
+    expect(reasonsOf(node, job_id)).toEqual({ [donorA.id]: 'no_such_image', [donorB.id]: 'no_such_image' });
+    expect(node.leases.claim(donorB.id, 'take', offer({ any_image: [project.id] })).lease!.job).toBeDefined();
+  });
+
+  it('is not handed one with a GPU, nor an agent job', () => {
+    const { node } = setup();
+    const any = { any_image: [project.id], resources: { gpu: true } };
+    node.leases.claim(donorA.id, 'hello', offer(any));
+    for (const overrides of [{ run, needs: { image, resources: { gpu: true } } }, { needs: { image } }]) {
+      expect(reasonsOf(node, submit(node, overrides).job_id)).toEqual({ [donorA.id]: 'no_such_image' });
+    }
   });
 });
 

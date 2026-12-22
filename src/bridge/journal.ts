@@ -7,7 +7,8 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { NectaryError, type Envelope } from '../protocol/index.ts';
+import { NectaryError, sha256Hex, type Envelope } from '../protocol/index.ts';
+import { fileBody, FileWriter, type Body } from '../node/index.ts';
 
 export interface SavedSend {
   job_id: string;
@@ -47,11 +48,44 @@ export interface Journal {
   locked<T>(fn: () => T): T;
   read(): SavedState | null;
   write(state: SavedState): void;
-  /** Keeps the bytes of an input under its hash. Writing the same hash again changes nothing. */
-  putBlob(sha256: string, bytes: Uint8Array): void;
-  getBlob(sha256: string): Uint8Array | null;
+  /** A place to write bytes to as they come: an input being read, or sealed. */
+  newBlob(): Draft;
+  getBlob(sha256: string): Body | null;
   /** Forgets the bytes of every hash not in `keep`. */
   dropBlobs(keep: ReadonlySet<string>): void;
+}
+
+/** Bytes being written, not part of the journal until `keep`. */
+export interface Draft {
+  write(bytes: Uint8Array): void;
+  /** Ends the writing: the SHA-256 of all of it. */
+  finish(): string;
+  /** What was written, once finished. */
+  body(): Body;
+  /** Under its hash. Keeping the same hash again changes nothing. */
+  keep(): Body;
+  /** Safe to call at any point; after `keep` it changes nothing. */
+  drop(): void;
+}
+
+/** A draft held in memory. `kept` is told of it when it is kept. */
+export function memoryDraft(kept: (sha256: string, bytes: Uint8Array) => void = () => undefined): Draft {
+  let bytes: Uint8Array = new Uint8Array(0);
+  const parts: Uint8Array[] = [];
+  let sha256 = '';
+  return {
+    write: (part) => void parts.push(part.slice()),
+    finish: () => {
+      bytes = new Uint8Array(Buffer.concat(parts));
+      return (sha256 = sha256Hex(bytes));
+    },
+    body: () => bytes,
+    keep: () => {
+      kept(sha256, bytes);
+      return bytes;
+    },
+    drop: () => void parts.splice(0),
+  };
 }
 
 export class MemoryJournal implements Journal {
@@ -72,11 +106,13 @@ export class MemoryJournal implements Journal {
     this.writes += 1;
   }
 
-  putBlob(sha256: string, bytes: Uint8Array): void {
-    if (!this.blobs.has(sha256)) this.blobs.set(sha256, new Uint8Array(bytes));
+  newBlob(): Draft {
+    return memoryDraft((sha256, bytes) => {
+      if (!this.blobs.has(sha256)) this.blobs.set(sha256, bytes);
+    });
   }
 
-  getBlob(sha256: string): Uint8Array | null {
+  getBlob(sha256: string): Body | null {
     return this.blobs.get(sha256) ?? null;
   }
 
@@ -88,6 +124,8 @@ export class MemoryJournal implements Journal {
 const STATE_FILE = 'state.json';
 const LOCK_FILE = 'state.lock';
 const BLOB_DIR = 'blobs';
+/** What a bridge is still writing, next to the blobs: named by its pid, so none takes another's for left over. */
+const DRAFT = /^\.draft-(\d+)-\d+$/;
 /** A hold lasts one read and one write: past this the other bridge is stuck, not busy. */
 export const LOCK_WAIT_MS = 10_000;
 const LOCK_POLL_MS = 5;
@@ -100,11 +138,16 @@ export class DirJournal implements Journal {
   readonly dir: string;
   private readonly lockWaitMs: number;
   private depth = 0;
+  private drafts = 0;
 
   constructor(dir: string, options: { lockWaitMs?: number } = {}) {
     this.dir = dir;
     this.lockWaitMs = options.lockWaitMs ?? LOCK_WAIT_MS;
     mkdirSync(join(dir, BLOB_DIR), { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(join(dir, BLOB_DIR))) {
+      const pid = DRAFT.exec(name)?.[1];
+      if (pid !== undefined && !isAlive(Number(pid))) rmSync(join(dir, BLOB_DIR, name), { force: true });
+    }
   }
 
   /**
@@ -183,17 +226,33 @@ export class DirJournal implements Journal {
     renameSync(temp, path);
   }
 
-  putBlob(sha256: string, bytes: Uint8Array): void {
-    const path = this.blobPath(sha256);
-    if (existsSync(path)) return;
-    const temp = `${path}.tmp`;
-    writeFileSync(temp, bytes, { mode: 0o600 });
-    renameSync(temp, path);
+  newBlob(): Draft {
+    // Another journal object of this process may be on the same directory: the first free name.
+    let temp: string;
+    do {
+      this.drafts += 1;
+      temp = join(this.dir, BLOB_DIR, `.draft-${process.pid}-${this.drafts}`);
+    } while (existsSync(temp));
+    const file = new FileWriter(temp);
+    let sha256 = '';
+    return {
+      write: (bytes) => file.write(bytes),
+      finish: () => (sha256 = file.finish()),
+      body: () => file.body(),
+      keep: () => {
+        const path = this.blobPath(sha256);
+        if (existsSync(path)) file.drop();
+        else file.keep(path);
+        return fileBody(path);
+      },
+      drop: () => file.drop(),
+    };
   }
 
-  getBlob(sha256: string): Uint8Array | null {
+  getBlob(sha256: string): Body | null {
+    const path = this.blobPath(sha256);
     try {
-      return new Uint8Array(readFileSync(this.blobPath(sha256)));
+      return fileBody(path);
     } catch (thrown) {
       if ((thrown as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw thrown;
@@ -202,7 +261,7 @@ export class DirJournal implements Journal {
 
   dropBlobs(keep: ReadonlySet<string>): void {
     for (const name of readdirSync(join(this.dir, BLOB_DIR))) {
-      if (!keep.has(name)) rmSync(join(this.dir, BLOB_DIR, name), { force: true });
+      if (!keep.has(name) && !DRAFT.test(name)) rmSync(join(this.dir, BLOB_DIR, name), { force: true });
     }
   }
 
@@ -221,10 +280,15 @@ function holderOf(path: string): 'alive' | 'gone' | 'empty' {
     return 'empty';
   }
   if (!Number.isInteger(pid) || pid <= 0) return 'empty';
+  return isAlive(pid) ? 'alive' : 'gone';
+}
+
+function isAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return 'alive';
+    return true;
   } catch (thrown) {
-    return (thrown as NodeJS.ErrnoException).code === 'ESRCH' ? 'gone' : 'alive';
+    return (thrown as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }

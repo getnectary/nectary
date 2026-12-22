@@ -2,7 +2,7 @@
 // over an in-memory link in tests, or over a link that drops and delays on purpose.
 
 import type { Envelope, KeyId } from '../protocol/index.ts';
-import type { Beat, ClaimReply, HeartbeatAnswer, Offer, ResultAnswer } from '../node/index.ts';
+import type { Arriving, Beat, Body, ClaimReply, HeartbeatAnswer, Offer, ResultAnswer } from '../node/index.ts';
 
 /**
  * One donor's calls to one node; the link knows which donor it speaks for. A call the node answered
@@ -12,9 +12,12 @@ import type { Beat, ClaimReply, HeartbeatAnswer, Offer, ResultAnswer } from '../
 export interface NodeLink {
   claim(claimId: string, offer: Offer): Promise<ClaimReply>;
   heartbeat(leaseId: string, beat: Beat): Promise<HeartbeatAnswer>;
-  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): Promise<void>;
-  /** An input of a job this donor holds or held a lease on, as the project uploaded it. */
-  getBlob(project: KeyId, sha256: string): Promise<Uint8Array>;
+  putBlob(project: KeyId, sha256: string, body: Body): Promise<void>;
+  /**
+   * An input of a job this donor holds or held a lease on, as the project uploaded it. What comes is
+   * not checked against its hash; a line cut on the way throws `NoReply` while it is read.
+   */
+  getBlob(project: KeyId, sha256: string): Promise<Arriving>;
   result(leaseId: string, envelope: Envelope): Promise<ResultAnswer>;
 }
 

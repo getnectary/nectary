@@ -3,12 +3,16 @@
 //
 // Each record is a JSON column next to the columns it is looked up by; the store decides nothing,
 // as with `MemoryStore`. Rows are updated in place (`ON CONFLICT DO UPDATE`), so their rowid, and
-// with it the order things first arrived, never changes. Blobs are rows too: one file to copy, to
-// back up, to move. `transaction` is a real SQL transaction.
+// with it the order things first arrived, never changes. Blobs are rows too, a piece in each: one
+// file to copy, to back up, to move, and no blob is ever whole in memory. `transaction` is a real
+// SQL transaction.
 
+import { createHash } from 'node:crypto';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { NectaryError, sha256Hex, type JobState, type KeyId } from '../protocol/index.ts';
+import { NectaryError, type JobState, type KeyId } from '../protocol/index.ts';
+import { joined, PIECE_BYTES, piecesOf, type Pieces } from './blob.ts';
 import type {
+  BlobWriter,
   ClaimRecord,
   DonorRecord,
   FollowupRecord,
@@ -42,9 +46,12 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS followups (
     project TEXT NOT NULL, job_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (project, job_id, seq));
-  CREATE TABLE IF NOT EXISTS blobs (
-    project TEXT NOT NULL, sha256 TEXT NOT NULL, bytes BLOB NOT NULL,
+  CREATE TABLE IF NOT EXISTS stored_blobs (
+    project TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, body INTEGER NOT NULL UNIQUE,
     PRIMARY KEY (project, sha256));
+  CREATE TABLE IF NOT EXISTS blob_pieces (
+    body INTEGER NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL,
+    PRIMARY KEY (body, n));
   CREATE TABLE IF NOT EXISTS uploads (
     project TEXT NOT NULL, sha256 TEXT NOT NULL, donor TEXT NOT NULL,
     PRIMARY KEY (project, sha256));
@@ -55,7 +62,7 @@ const SCHEMA = `
 `;
 
 /** Bumped when the tables change; a file of another version is refused, never guessed at. */
-export const SQLITE_SCHEMA_VERSION = '1';
+export const SQLITE_SCHEMA_VERSION = '2';
 
 type Row = Record<string, unknown>;
 
@@ -65,6 +72,8 @@ export class SqliteStore implements Store {
   private inTransaction = false;
   private readonly listeners: ((project: KeyId) => void)[] = [];
   private unannounced = new Set<KeyId>();
+  /** Names the pieces of the next blob. */
+  private nextBody: number;
 
   /** `path` is a file, made if missing, or `:memory:`. */
   constructor(path: string) {
@@ -73,9 +82,28 @@ export class SqliteStore implements Store {
     this.db.exec(SCHEMA);
     const version = this.row('SELECT value FROM meta WHERE name = ?', 'schema');
     if (version === undefined) this.run('INSERT INTO meta (name, value) VALUES (?, ?)', 'schema', SQLITE_SCHEMA_VERSION);
+    else if (version.value === '1') this.splitBlobs();
     else if (version.value !== SQLITE_SCHEMA_VERSION) {
       throw new NectaryError('internal', `${path} has store schema ${String(version.value)}, this node knows ${SQLITE_SCHEMA_VERSION}`);
     }
+    // Pieces of uploads the last run of the node did not see the end of.
+    this.run('DELETE FROM blob_pieces WHERE body NOT IN (SELECT body FROM stored_blobs)');
+    this.nextBody = 1 + Number(this.row('SELECT COALESCE(MAX(body), 0) AS last FROM stored_blobs')?.last ?? 0);
+  }
+
+  /** From version 1, where a blob was one row. */
+  private splitBlobs(): void {
+    this.transaction(() => {
+      this.db.exec(`
+        INSERT INTO stored_blobs (project, sha256, size, body) SELECT project, sha256, LENGTH(bytes), rowid FROM blobs;
+        WITH RECURSIVE part (body, n, size) AS (
+          SELECT rowid, 0, LENGTH(bytes) FROM blobs WHERE LENGTH(bytes) > 0
+          UNION ALL SELECT body, n + 1, size FROM part WHERE (n + 1) * ${PIECE_BYTES} < size)
+        INSERT INTO blob_pieces (body, n, bytes)
+          SELECT part.body, part.n, substr(blobs.bytes, 1 + part.n * ${PIECE_BYTES}, ${PIECE_BYTES}) FROM part JOIN blobs ON blobs.rowid = part.body;
+        DROP TABLE blobs;`);
+      this.run('UPDATE meta SET value = ? WHERE name = ?', SQLITE_SCHEMA_VERSION, 'schema');
+    });
   }
 
   close(): void {
@@ -246,20 +274,72 @@ export class SqliteStore implements Store {
   // ---- blobs -----------------------------------------------------------------------------------
 
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
-    if (sha256Hex(bytes) !== sha256) {
-      throw new NectaryError('hash_mismatch', 'blob bytes do not match their SHA-256', { details: { sha256 } });
-    }
-    this.run('INSERT INTO blobs (project, sha256, bytes) VALUES (?, ?, ?) ON CONFLICT (project, sha256) DO NOTHING', project, sha256, bytes);
+    this.transaction(() => {
+      const writer = this.newBlob(project);
+      writer.write(bytes);
+      writer.finish(sha256);
+    });
   }
 
   getBlob(project: KeyId, sha256: string): Uint8Array | null {
-    const row = this.row('SELECT bytes FROM blobs WHERE project = ? AND sha256 = ?', project, sha256);
-    return row === undefined ? null : new Uint8Array(row.bytes as Uint8Array);
+    const blob = this.openBlob(project, sha256);
+    return blob === null ? null : joined(blob);
+  }
+
+  newBlob(project: KeyId): BlobWriter {
+    const body = this.nextBody;
+    this.nextBody += 1;
+    const hash = createHash('sha256');
+    let n = 0;
+    let size = 0;
+    // Asks what is stored, not what `finish` did: the transaction it ran in may have been undone.
+    const drop = (): void => this.run('DELETE FROM blob_pieces WHERE body = ? AND body NOT IN (SELECT body FROM stored_blobs)', body);
+    return {
+      write: (bytes) => {
+        hash.update(bytes);
+        for (const piece of piecesOf(bytes)) this.run('INSERT INTO blob_pieces (body, n, bytes) VALUES (?, ?, ?)', body, n++, piece);
+        size += bytes.length;
+      },
+      finish: (sha256) => {
+        if (hash.digest('hex') !== sha256) {
+          drop();
+          throw new NectaryError('hash_mismatch', 'blob bytes do not match their SHA-256', { details: { sha256 } });
+        }
+        if (this.stored(project, sha256) !== null) return drop();
+        this.run('INSERT INTO stored_blobs (project, sha256, size, body) VALUES (?, ?, ?, ?)', project, sha256, size, body);
+      },
+      drop,
+    };
+  }
+
+  openBlob(project: KeyId, sha256: string): Pieces | null {
+    const stored = this.stored(project, sha256);
+    if (stored === null) return null;
+    const store = this;
+    return {
+      size: stored.size,
+      *read() {
+        for (let n = 0, left = stored.size; left > 0; n += 1) {
+          const row = store.row('SELECT bytes FROM blob_pieces WHERE body = ? AND n = ?', stored.body, n);
+          // Deleted while it was read: its job was closed.
+          if (row === undefined) throw new NectaryError('not_found', 'the blob is gone', { details: { sha256 } });
+          const piece = new Uint8Array(row.bytes as Uint8Array);
+          left -= piece.length;
+          yield piece;
+        }
+      },
+    };
+  }
+
+  private stored(project: KeyId, sha256: string): { size: number; body: number } | null {
+    const row = this.row('SELECT size, body FROM stored_blobs WHERE project = ? AND sha256 = ?', project, sha256);
+    return row === undefined ? null : { size: Number(row.size), body: Number(row.body) };
   }
 
   deleteBlob(project: KeyId, sha256: string): void {
     this.transaction(() => {
-      this.run('DELETE FROM blobs WHERE project = ? AND sha256 = ?', project, sha256);
+      this.run('DELETE FROM blob_pieces WHERE body IN (SELECT body FROM stored_blobs WHERE project = ? AND sha256 = ?)', project, sha256);
+      this.run('DELETE FROM stored_blobs WHERE project = ? AND sha256 = ?', project, sha256);
       this.settleBlobs(project, [sha256]);
     });
   }
@@ -273,17 +353,17 @@ export class SqliteStore implements Store {
   }
 
   listUploads(project: KeyId, donor?: KeyId): Array<{ sha256: string; size: number }> {
-    const sql = 'SELECT u.sha256, LENGTH(b.bytes) AS size FROM uploads u JOIN blobs b ON b.project = u.project AND b.sha256 = u.sha256 WHERE u.project = ?';
+    const sql = 'SELECT u.sha256, b.size FROM uploads u JOIN stored_blobs b ON b.project = u.project AND b.sha256 = u.sha256 WHERE u.project = ?';
     const rows = donor === undefined ? this.rows(sql, project) : this.rows(`${sql} AND u.donor = ?`, project, donor);
     return rows.map((row) => ({ sha256: String(row.sha256), size: Number(row.size) }));
   }
 
   blobBytes(project: KeyId): number {
-    return Number(this.row('SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM blobs WHERE project = ?', project)?.total ?? 0);
+    return Number(this.row('SELECT COALESCE(SUM(size), 0) AS total FROM stored_blobs WHERE project = ?', project)?.total ?? 0);
   }
 
   listBlobs(): Array<{ project: KeyId; sha256: string }> {
-    return this.rows('SELECT project, sha256 FROM blobs').map((row) => ({ project: String(row.project), sha256: String(row.sha256) }));
+    return this.rows('SELECT project, sha256 FROM stored_blobs').map((row) => ({ project: String(row.project), sha256: String(row.sha256) }));
   }
 
   // ---- donors ----------------------------------------------------------------------------------

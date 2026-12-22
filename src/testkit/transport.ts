@@ -6,7 +6,7 @@ import type { Envelope, KeyId } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { NoReply, type NodeLink } from '../donor/index.ts';
 import type { ProjectLink } from '../bridge/index.ts';
-import type { Beat, ClaimReply, FollowupAnswer, HeartbeatAnswer, JobStatus, NodeEvent, Offer, ResultAnswer, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
+import type { Arriving, Beat, Body, ClaimReply, FollowupAnswer, HeartbeatAnswer, JobStatus, NodeEvent, Offer, ResultAnswer, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 import { SeededRandom } from './seeded-random.ts';
 
 /** Chance of each fault per call, each drawn on its own. Zero everywhere is a perfect network. */
@@ -71,9 +71,9 @@ export class Transport {
     return {
       claim: (claimId: string, offer: Offer): Promise<ClaimReply> => cross('claim', () => inner.claim(claimId, offer)),
       heartbeat: (leaseId: string, beat: Beat): Promise<HeartbeatAnswer> => cross('heartbeat', () => inner.heartbeat(leaseId, beat)),
-      putBlob: (project: KeyId, sha256: string, bytes: Uint8Array): Promise<void> =>
-        cross('putBlob', () => inner.putBlob(project, sha256, bytes)),
-      getBlob: (project: KeyId, sha256: string): Promise<Uint8Array> => cross('getBlob', () => inner.getBlob(project, sha256)),
+      putBlob: (project: KeyId, sha256: string, body: Body): Promise<void> =>
+        cross('putBlob', () => inner.putBlob(project, sha256, body)),
+      getBlob: (project: KeyId, sha256: string): Promise<Arriving> => cross('getBlob', () => inner.getBlob(project, sha256)),
       result: (leaseId: string, envelope: Envelope): Promise<ResultAnswer> => cross('result', () => inner.result(leaseId, envelope)),
     };
   }
@@ -88,8 +88,8 @@ export class Transport {
       cancel: (cancel: Envelope): Promise<StateAnswer> => cross('cancel', () => inner.cancel(cancel)),
       close: (jobId: string): Promise<StateAnswer> => cross('close', () => inner.close(jobId)),
       results: (jobId: string): Promise<Envelope[]> => cross('results', () => inner.results(jobId)),
-      putBlob: (sha256: string, bytes: Uint8Array): Promise<void> => cross('putBlob', () => inner.putBlob(sha256, bytes)),
-      getBlob: (sha256: string): Promise<Uint8Array> => cross('getBlob', () => inner.getBlob(sha256)),
+      putBlob: (sha256: string, body: Body): Promise<void> => cross('putBlob', () => inner.putBlob(sha256, body)),
+      getBlob: (sha256: string): Promise<Arriving> => cross('getBlob', () => inner.getBlob(sha256)),
       events: (cursor: number, waitMs: number): Promise<NodeEvent[]> => cross('events', () => inner.events(cursor, waitMs)),
       workers: (): Promise<WorkerInfo[]> => cross('workers', () => inner.workers()),
     };

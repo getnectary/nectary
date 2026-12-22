@@ -6,6 +6,7 @@
 // loses the node loses nothing: the work goes on, the result is kept, and both reach the node once
 // it is back.
 
+import { createHash } from 'node:crypto';
 import {
   asNectaryError,
   NectaryError,
@@ -17,6 +18,7 @@ import {
   open,
   retryDelayMs,
   sha256Hex,
+  toBase64Url,
   fromUtf8,
   isSafeRelativePath,
   MAX_RESULT_FILES,
@@ -33,7 +35,7 @@ import {
   type RetryPolicy,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import type { ClaimAnswer, Progress } from '../node/index.ts';
+import { joined, piecesOf, type Body, type ClaimAnswer, type Progress } from '../node/index.ts';
 import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
 import { AdapterPauses, type Pause } from './pauses.ts';
@@ -893,10 +895,12 @@ export class Donor {
   private resultOf(work: Work, outcome: RunOutcome, startedAt: number): ResultDraft {
     const base = { ...this.draft(work.job, work.seq, startedAt), ...(outcome.sandbox === undefined ? {} : { sandbox: outcome.sandbox }) };
     const agent = work.job.run.kind === 'agent';
-    const claimed = outcome.kind !== 'stopped' && outcome.claimed !== undefined ? { claimed: outcome.claimed } : {};
+    const claimed = 'claimed' in outcome && outcome.claimed !== undefined ? { claimed: outcome.claimed } : {};
     switch (outcome.kind) {
       case 'stopped':
         return { ...base, status: 'timeout', reason: 'wall_time', message: text(work.tail) };
+      case 'refused':
+        return { ...base, status: 'refused', reason: outcome.reason, message: text(outcome.message) };
       case 'crashed':
         return {
           ...base,
@@ -936,29 +940,61 @@ export class Donor {
     const sealing = this.sealings.get(work.job.job_id) ?? null;
     sealing?.files.clear();
     for (const { name } of listed) {
-      let bytes: Uint8Array | null;
       try {
-        bytes = workspace.readOut(name, left);
+        const file = workspace.openOut(name, left);
+        if (file === null) continue;
+        const { clear, stored, key } = this.readOutFile(work.job.job_id, file, left, sealing !== null && sealing.jobKey !== null, out.unsaved);
+        left -= clear.size;
+        if (key !== null) sealing?.files.set(name, { stored, key: toBase64Url(key) });
+        out.files.push({ name, ...clear });
+        if (name === 'result.json' && clear.size <= MAX_REFS_BYTES) out.refs = refsIn(joined(file));
       } catch (thrown) {
         // Grown since it was measured, by a process the job left behind.
         if (thrown instanceof NectaryError && thrown.code === 'too_large') return null;
         throw thrown;
       }
-      if (bytes === null) continue;
-      left -= bytes.length;
-      const sha256 = sha256Hex(bytes);
-      // What is kept, and later uploaded, is the file as the node may hold it: sealed, for a sealed job.
-      let kept = { hash: sha256, content: bytes };
-      if (sealing !== null && sealing.jobKey !== null) {
-        const sealed = sealOutFile(bytes, this.random);
-        sealing.files.set(name, { stored: sealed.stored, key: sealed.key });
-        kept = { hash: sealed.stored, content: sealed.bytes };
-      }
-      if (!this.inLedger(() => this.ledger.putFile(work.job.job_id, kept.hash, kept.content))) out.unsaved.set(kept.hash, kept.content);
-      out.files.push({ name, size: bytes.length, sha256 });
-      if (name === 'result.json') out.refs = refsIn(bytes);
     }
     return out;
+  }
+
+  /**
+   * Reads one file of `out/` once, into the ledger. What is kept, and later uploaded, is the file as
+   * the node may hold it: sealed, for a sealed job. A ledger that cannot be written leaves it in memory.
+   */
+  private readOutFile(jobId: string, file: Body, maxBytes: number, seal: boolean, unsaved: Collected['unsaved']): Taken {
+    const read = (): { content: Iterable<Uint8Array>; done: () => Omit<Taken, 'stored'> } => {
+      // New for each reading: a key seals one content only, and the file may have changed since.
+      const key = seal ? this.random.bytes(32) : null;
+      const hash = createHash('sha256');
+      let size = 0;
+      const clear = function* (): Generator<Uint8Array> {
+        for (const piece of piecesOf(file)) {
+          size += piece.length;
+          if (size > maxBytes) throw new NectaryError('too_large', `the file is over ${maxBytes} bytes`);
+          hash.update(piece);
+          yield piece;
+        }
+      };
+      return { content: key === null ? clear() : sealOutFile(clear(), key), done: () => ({ clear: { size, sha256: hash.digest('hex') }, key }) };
+    };
+    const first = read();
+    let stored = '';
+    let grown: unknown = null;
+    const kept = this.inLedger(() => {
+      try {
+        stored = this.ledger.putFile(jobId, first.content);
+      } catch (thrown) {
+        if (!(thrown instanceof NectaryError) || thrown.code !== 'too_large') throw thrown;
+        grown = thrown;
+      }
+    });
+    if (grown !== null) throw grown;
+    if (kept) return { ...first.done(), stored };
+    const again = read();
+    const bytes = new Uint8Array(Buffer.concat([...again.content]));
+    stored = sha256Hex(bytes);
+    unsaved.set(stored, bytes);
+    return { ...again.done(), stored };
   }
 
   // ---- deliver ---------------------------------------------------------------------------------
@@ -1312,6 +1348,16 @@ interface Collected {
 function text(value: string): string {
   return value.slice(-MAX_TEXT_CHARS);
 }
+
+/** One file of `out/`, read: what it is, and as what it is kept. */
+interface Taken {
+  clear: { size: number; sha256: string };
+  stored: string;
+  key: Uint8Array | null;
+}
+
+/** Refs go in the signed payload, which is smaller than this: a longer `result.json` is only a file. */
+const MAX_REFS_BYTES = 1024 * 1024;
 
 /** The refs a job declared in `out/result.json`, if that file holds `{"refs": [...]}`. */
 function refsIn(bytes: Uint8Array): Array<{ kind: string }> {

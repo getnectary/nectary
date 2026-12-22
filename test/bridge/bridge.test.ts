@@ -7,6 +7,8 @@ import {
   fromBase64Url,
   fromUtf8,
   NectaryError,
+  PART,
+  sealPart,
   sha256Hex,
   toBase64Url,
   utf8,
@@ -267,6 +269,25 @@ describe('bridge: status, wait, logs, workers', () => {
     expect(view.summary).toMatch(new RegExp(`^Running on donor ${fingerprint(donorA.id)} for \\d+s, last output \\d+m?s ago\\.$`));
   });
 
+  it('says that the donor still fetches or pulls, so a first job with a large image is not taken for a stuck one', async () => {
+    const w = world();
+    const image = `rust@sha256:${'a'.repeat(64)}`;
+    const output = [
+      { at_ms: 0, chunk: 'nectary: fetching inputs\n' },
+      { at_ms: 60_000, chunk: `nectary: pulling image ${image}: 1 of 8 layers\n` },
+      { at_ms: 120_000, chunk: 'cc -c a.c\n' },
+    ];
+    w.donor({ key: donorA, script: { output, end: { kind: 'exit', at_ms: 240_000, code: 0, message: '' } } });
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    const said = async () => (await w.bridge.status(job_id)).summary;
+    await w.clock.advanceAsync(20_000);
+    expect(await said()).toMatch(/^Getting ready on donor .*: fetching inputs; the work has not started yet, last output/);
+    await w.clock.advanceAsync(70_000);
+    expect(await said()).toContain(`pulling image ${image}: 1 of 8 layers; the work has not started yet`);
+    await w.clock.advanceAsync(70_000);
+    expect(await said()).toMatch(/^Running on donor /);
+  });
+
   it('gives the reason a job failed in words, from its verified result', async () => {
     const w = world();
     w.donor({ key: donorA, script: { output: [{ at_ms: 1_000, chunk: 'cc: error\n' }], end: { kind: 'exit', at_ms: 5_000, code: 2, message: 'make: *** [shaders] Error 2' } } });
@@ -333,6 +354,66 @@ describe('bridge: status, wait, logs, workers', () => {
     expect(workers[0]!.summary).toMatch(/adapter fake \(says it is deepseek-chat\)\. Machine: linux amd64, GPU RTX 5090 with 32768 MB\. Its agents may run: Bash\(make:\*\)\.$/);
     expect(JSON.stringify(workers)).not.toContain('their-tool');
   });
+
+  it('says where a command job may name any public image, for this project only', async () => {
+    const w = world();
+    const rules = (images?: 'any') => ({ kinds: ['command' as const], sandboxes: ['docker' as const], ...(images === undefined ? {} : { images }) });
+    w.donor({ key: donorA, policy: { projects: { [project.id]: rules('any') } } });
+    w.donor({ key: donorB, policy: { projects: { [project.id]: rules(), [stranger.id]: rules('any') } } });
+    await w.clock.advanceAsync(1_000);
+    const [first, second] = await w.bridge.workers();
+    expect(first).toMatchObject({ any_image: true, summary: expect.stringContaining('may name any public image') });
+    expect(second).not.toHaveProperty('any_image');
+  });
+
+  it('says what the default image of a donor carries, and nothing of one that lists no image', async () => {
+    const w = world();
+    const image_notes = 'general 3: gcc 14, node 24';
+    w.donor({ key: donorA, policy: { images: [`nectary-general@sha256:${'a'.repeat(64)}`], image_notes } });
+    w.donor({ key: donorB, policy: { images: [], image_notes } });
+    await w.clock.advanceAsync(1_000);
+    const [first, second] = await w.bridge.workers();
+    expect(first).toMatchObject({ image_notes, summary: expect.stringContaining(' Default image: general 3: gcc 14, node 24.') });
+    expect(second).not.toHaveProperty('image_notes');
+    expect(second!.summary).not.toContain('Default image');
+  });
+});
+
+describe('bridge: what a job needs of the machine', () => {
+  it('an input whose host is not in the egress is refused at start, naming each host once, and never reaches the node', async () => {
+    const w = world();
+    const refs = [
+      { kind: 'url' as const, url: 'https://go.example/go.tar.gz', sha256: 'a'.repeat(64), path: 'go.tar.gz' },
+      { kind: 'url' as const, url: 'https://go.example/other', sha256: 'b'.repeat(64), path: 'other' },
+      { kind: 'git' as const, url: 'https://git.example/r.git', commit: 'c'.repeat(40), path: 'r' },
+    ];
+    await expect(w.bridge.start({ run: BUILD, refs })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/add "go\.example", "git\.example" to needs\.egress$/) });
+    await expect(w.bridge.start({ run: BUILD, refs, needs: { egress: ['go.example'] } })).rejects.toMatchObject({ details: { hosts: ['git.example'] } });
+    expect(w.store.listJobs(project.id)).toEqual([]);
+    await w.bridge.start({ run: BUILD, refs, needs: { egress: ['go.example', 'git.example'] } });
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('a job no donor could ever run is refused at start, saying why, and never reaches the node', async () => {
+    const w = world();
+    const image = `docker.io/library/gcc@sha256:${'e'.repeat(64)}`;
+    for (const needs of [{ sandbox: 'docker' as const, resources: { os: 'macos' as const } }, { image, resources: { os: 'windows' as const } }]) {
+      await expect(w.bridge.start({ run: BUILD, needs })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor can run it: .* always linux, and the job asks for os (macos|windows)/) });
+    }
+    expect(w.store.listJobs(project.id)).toEqual([]);
+    for (const needs of [{ sandbox: 'docker' as const, resources: { os: 'linux' as const } }, { image }, { resources: { os: 'macos' as const } }]) await w.bridge.start({ run: BUILD, needs });
+    expect(w.store.listJobs(project.id)).toHaveLength(3);
+  });
+
+  it('status names the hardware each donor lacks for a job that waits', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { resources: { cpu: 8, memory_mb: 16_384, arch: 'arm64' } } });
+    const { job_id } = await w.bridge.start({ run: BUILD, needs: { resources: { arch: 'amd64', gpus: [{ memory_mb: 16_000 }] } } });
+    await w.clock.advanceAsync(1_000);
+    const view = await w.bridge.status(job_id);
+    expect(view.reason).toBe('no_donor_can_run');
+    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} has not the hardware the job needs (it does not offer an amd64 machine, a GPU with 16000 MB)`);
+  });
 });
 
 describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
@@ -358,6 +439,19 @@ describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
     const done = await w.during(w.bridge.wait(second.job_id, 600_000), 600_000);
     expect(done).toMatchObject({ state: 'done' });
     expect((await w.bridge.workers())[0]?.paused).toEqual([]);
+  });
+
+  it('status and the list of open jobs say why a donor holds a job it has not started, though the node cannot read it', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    const { lease } = w.node.leases.claim(donorA.id, 'by-hand', { kinds: ['agent'], adapters: ['fake'], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1 });
+    const said = utf8('nectary: waiting for fake: rate limited by its provider\n');
+    const sealed_tail = toBase64Url(sealPart(project.secrets.jobKey(job_id), PART.log(job_id, donorA.id), said, new SeededRandom(1).bytes(12)));
+    w.node.leases.heartbeat(donorA.id, lease!.lease_id, { counter: 1, progress: { phase: 'starting', sealed_tail } });
+    const shown = /the work has not started yet: waiting for fake: rate limited by its provider/;
+    expect((await w.bridge.status(job_id)).summary).toMatch(shown);
+    expect((await w.bridge.open()).jobs[0]?.summary).toMatch(shown);
+    expect(JSON.stringify(w.node.jobs.status(project.id, job_id))).not.toContain('rate limited');
   });
 
   it('workers says a CLI that is not logged in waits for a person', async () => {

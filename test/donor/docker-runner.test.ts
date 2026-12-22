@@ -149,6 +149,14 @@ describe('docker runner: how it calls docker', { timeout: 30_000 }, () => {
     expect(docker.calls().at(-1)!.slice(0, 2)).toEqual(['rm', '--force']);
   });
 
+  it('runs a job that names no image in the first of the policy, and one that names another in that', async () => {
+    const docker = standIn();
+    const s = setup(policy({ images: [FAKE_IMAGE, OTHER_IMAGE] }), docker.bin);
+    await s.run(command(['true'])).outcome;
+    await s.run(command(['true'], { needs: { image: OTHER_IMAGE } })).outcome;
+    expect(docker.calls().filter((call) => call[0] === 'create').map((call) => call.at(-1))).toEqual([FAKE_IMAGE, OTHER_IMAGE]);
+  });
+
   it('stops a run whose folder grows past the donor\'s limit, and says why; one within it ends as it does', async () => {
     // Writes 64 KB every 20 ms into the job's folder, as the job would, until docker is told to stop it.
     const docker = standIn(`
@@ -279,7 +287,7 @@ describe('where a job runs', () => {
   it('the outcome says where the job ran', async () => {
     const ends: Runner = { run: () => ({ outcome: Promise.resolve({ kind: 'exited', code: 0, message: '' }), stop: () => undefined }) };
     const runner = new SandboxRunner({ docker: ends, host: ends }, (job) => sandboxFor(job, both));
-    const none = { writeOut: () => undefined, listOut: () => [], readOut: () => null };
+    const none = { writeOut: () => undefined, listOut: () => [], openOut: () => null };
     expect(await runner.run(agent, none, () => undefined).outcome).toMatchObject({ sandbox: 'host' });
     expect(await runner.run(command(['true']), none, () => undefined).outcome).toMatchObject({ sandbox: 'docker' });
   });

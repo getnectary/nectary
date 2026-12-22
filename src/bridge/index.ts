@@ -9,3 +9,4 @@ export * from './journal.ts';
 export * from './lines.ts';
 export * from './mcp.ts';
 export * from './commands.ts';
+export * from './folder.ts';

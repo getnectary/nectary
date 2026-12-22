@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryStore, SqliteStore, type JobRecord, type Store, type LeaseRecord, type NewEvent, type ResultRecord } from '../../src/node/index.ts';
-import { NectaryError, seal, sha256Hex, utf8 } from '../../src/protocol/index.ts';
-import { agentJob, doneResult, newKeyPair, SeededRandom, T0 } from '../../src/testkit/index.ts';
+import { NectaryError, sha256Hex, utf8 } from '../../src/protocol/index.ts';
+import { agentJob, doneResult, newKeyPair, SeededRandom, T0, sealerFor } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(1);
 const projectA = newKeyPair(random);
 const projectB = newKeyPair(random);
 const donor = newKeyPair(random);
+const sealed = sealerFor(donor);
 
 function jobRecord(project = projectA): JobRecord {
   const draft = agentJob(project, random);
-  const envelope = seal('job', draft, project);
+  const envelope = sealed('job', draft, project);
   return {
     project: project.id,
     job_id: draft.job_id,
@@ -45,7 +46,7 @@ function leaseRecord(job: JobRecord, overrides: Partial<LeaseRecord> = {}): Leas
 }
 
 function resultRecord(job: JobRecord, overrides: Partial<ResultRecord> = {}): ResultRecord {
-  const envelope = seal('result', doneResult(donor, { job_id: job.job_id, sha256: job.sha256 }), donor);
+  const envelope = sealed('result', doneResult(donor, { job_id: job.job_id, sha256: job.sha256 }), donor);
   return {
     project: job.project,
     job_id: job.job_id,

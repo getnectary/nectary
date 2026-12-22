@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DiskLedger, DiskWorkspaces, Donor, MemoryLedger, NoReply, type DonorEvent, type Ledger, type NodeLink, type Policy, type StoredWork, type Workspaces } from '../../src/donor/index.ts';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, type ClaimAnswer } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, joined, MemoryStore, Node, type ClaimAnswer } from '../../src/node/index.ts';
 import { CLOCK_SKEW_MS, openAs, seal, sha256Hex, utf8, type JobDraft } from '../../src/protocol/index.ts';
 import { systemRandom } from '../../src/runtime/index.ts';
 import {
@@ -24,11 +24,15 @@ import {
   VirtualClock,
   wrapLink,
   type FakeScript,
+  sealerFor,
+  clearResult,
+  clearFile,
 } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(5050);
 const project = newKeyPair(keys);
 const donorKey = newKeyPair(keys);
+const sealed = sealerFor(donorKey);
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -100,6 +104,7 @@ function world(ledger: () => Ledger, script: FakeScript = SCRIPT, earlierRunOver
     const runner = new FakeRunner(scope, script);
     const donor = new Donor({
       key: donorKey,
+      box: donorKey.box,
       link,
       runner: {
         run: (job, space, print, followup) => {
@@ -125,12 +130,12 @@ function world(ledger: () => Ledger, script: FakeScript = SCRIPT, earlierRunOver
     current?.scope.kill();
   };
   const submit = (draft: JobDraft) => {
-    const envelope = seal('job', draft, project);
+    const envelope = sealed('job', draft, project);
     const { sha256 } = node.jobs.submit(envelope);
     return { job_id: draft.job_id, sha256, envelope };
   };
   const stateOf = (jobId: string) => node.jobs.status(project.id, jobId).state;
-  const results = (jobId: string) => store.listResults(project.id, jobId).map((record) => ({ ...record, payload: openAs('result', record.envelope).payload }));
+  const results = (jobId: string) => store.listResults(project.id, jobId).map((record) => ({ ...record, payload: clearResult(record.envelope, project) }));
   return { store, clock, node, direct, folders, runs, events, problems, offered, start, stop, submit, stateOf, results };
 }
 
@@ -157,7 +162,7 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     await w.clock.advanceAsync(1_000);
     expect(w.stateOf(job.job_id)).toBe('done');
     expect(w.results(job.job_id)).toMatchObject([{ late: true, payload: { message: 'built', files: [{ name: 'a.pak' }] } }]);
-    expect(w.store.getBlob(project.id, sha256Hex(OUT))).toEqual(OUT);
+    expect(clearFile(w.store, w.results(job.job_id)[0]!.envelope, project, 'a.pak')).toEqual(OUT);
     expect(w.runs).toHaveLength(1);
     expect(w.events).toContainEqual(expect.objectContaining({ kind: 'restored', phase: 'sending' }));
     expect(donor.holdings()).toEqual([]);
@@ -212,7 +217,7 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     const sent: string[] = [];
     const result = w.direct.result.bind(w.direct);
     w.direct.result = (leaseId, envelope) => {
-      const { payload } = openAs('result', envelope);
+      const payload = clearResult(envelope, project);
       sent.push(`${leaseId[0]} ${payload.status} ${payload.reason}: ${payload.message}`);
       return result(leaseId, envelope);
     };
@@ -298,7 +303,7 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     expect(donor.holdings()).toMatchObject([{ job_id: job.job_id, phase: 'idle' }]);
 
     const prev = w.results(job.job_id)[0]!.sha256;
-    w.node.jobs.followup(seal('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: prev, instructions: 'more', expires_at_ms: w.clock.nowMs() + 600_000 }, project));
+    w.node.jobs.followup(sealed('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: prev, instructions: 'more', expires_at_ms: w.clock.nowMs() + 600_000 }, project));
     await w.clock.advanceAsync(60_000);
     expect(w.results(job.job_id).map((result) => result.seq)).toEqual([0, 1]);
     expect(w.runs.map((run) => run.seq)).toEqual([0, 1]);
@@ -338,7 +343,7 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     w.start();
     await w.clock.advanceAsync(12_000);
     const prev = w.results(job.job_id)[0]!.sha256;
-    w.node.jobs.followup(seal('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: prev, instructions: 'more', expires_at_ms: w.clock.nowMs() + 600_000 }, project));
+    w.node.jobs.followup(sealed('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: prev, instructions: 'more', expires_at_ms: w.clock.nowMs() + 600_000 }, project));
     await w.clock.advanceAsync(12_000);
     expect(w.runs).toHaveLength(2);
     w.stop();
@@ -375,7 +380,7 @@ describe('what the donor remembers does not grow for ever', () => {
     await w.clock.advanceAsync(20_000);
     for (const name of ['seen', 'work']) chmodSync(join(dir, name), 0o700);
     expect(w.stateOf(job.job_id)).toBe('done');
-    expect(w.store.getBlob(project.id, sha256Hex(OUT))).toEqual(OUT);
+    expect(clearFile(w.store, w.results(job.job_id)[0]!.envelope, project, 'a.pak')).toEqual(OUT);
     expect(w.problems[0]).toContain('the ledger could not be written');
   });
 });
@@ -383,8 +388,8 @@ describe('what the donor remembers does not grow for ever', () => {
 describe('the ledger on disk', () => {
   const work = (jobId: string, phase: StoredWork['phase']): StoredWork => {
     const draft = { ...commandJob(project, keys), job_id: jobId };
-    const job = seal('job', draft, project);
-    const result = seal('result', doneResult(donorKey, { job_id: jobId, sha256: openAs('job', job).sha256 }), donorKey);
+    const job = sealed('job', draft, project);
+    const result = sealed('result', doneResult(donorKey, { job_id: jobId, sha256: openAs('sealed_job', job).sha256 }), donorKey);
     return { job_id: jobId, job, lease_id: 'l', seq: 0, phase, at_ms: T0, result, handled: [] };
   };
 
@@ -393,12 +398,12 @@ describe('the ledger on disk', () => {
     const id = 'a'.repeat(32);
     const ledger = new DiskLedger(dir);
     ledger.see({ job_id: id, sha256: 'x', until_ms: 5 });
-    ledger.putFile(id, sha256Hex(OUT), OUT);
+    expect(ledger.putFile(id, [OUT])).toBe(sha256Hex(OUT));
     ledger.putWork(work(id, 'sending'));
     const again = new DiskLedger(dir);
     expect(again.seen()).toEqual([{ job_id: id, sha256: 'x', until_ms: 5 }]);
     expect(again.works()).toMatchObject([{ job_id: id, phase: 'sending' }]);
-    expect(again.getFile(id, sha256Hex(OUT))).toEqual(OUT);
+    expect(joined(again.getFile(id, sha256Hex(OUT))!)).toEqual(OUT);
     writeFileSync(join(dir, 'work', id, sha256Hex(OUT)), 'other bytes');
     expect(again.getFile(id, sha256Hex(OUT))).toBeNull();
     again.putWork(work(id, 'idle'));
@@ -412,7 +417,7 @@ describe('the ledger on disk', () => {
     const dir = tempDir();
     const problems: string[] = [];
     const ledger = new DiskLedger(dir, (text) => problems.push(text));
-    ledger.putFile('b'.repeat(32), sha256Hex(OUT), OUT);
+    ledger.putFile('b'.repeat(32), [OUT]);
     ledger.putWork(work('c'.repeat(32), 'sending'));
     ledger.putWork(work('d'.repeat(32), 'sending'));
     writeFileSync(join(dir, 'work', 'c'.repeat(32), 'work.json'), '{');

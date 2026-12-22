@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
-import { GpuSchema, missingHardware, type Offer } from '../node/index.ts';
+import { GpuSchema, MAX_IMAGE_NOTES, missingHardware, type Offer } from '../node/index.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -19,6 +19,14 @@ export interface ProjectPolicy {
    * (Claude Code: `Bash(npm test:*)`). The donor decides, never the job. Empty: no command.
    */
   agent_tools?: string[];
+  /**
+   * `any`: its `command` jobs may name any public image pinned by digest, and this donor pulls it. It lets
+   * a project run nothing it could not run already: whatever the image, the container has no capabilities, no
+   * root, no network but the job's egress, and the same CPU, memory and disk. What it costs is the time of
+   * the pull and the disk of the image, which `max_image_bytes` and `image_cache_bytes` limit. A job that
+   * asks for a GPU gets the cards whole, and an agent needs its CLI inside: those keep to the owner's lists.
+   */
+  images?: 'any';
 }
 
 export interface Policy {
@@ -28,6 +36,16 @@ export interface Policy {
   adapters: string[];
   /** Images pinned by digest that a job may name. One that names none runs in the first. */
   images: string[];
+  /** What the first of them carries, told to the projects. `src/cli/image.ts` writes it. */
+  image_notes?: string;
+  /** For the projects with `images: "any"`: where their images may come from. Default docker.io and ghcr.io. */
+  image_registries?: string[];
+  /** Most bytes one of those images may have: as it travels, before it is pulled, and on this disk, after. Default 10 GB. */
+  max_image_bytes?: number;
+  /** Most bytes they may take together on this disk; past it the least used go. Default 30 GB. */
+  image_cache_bytes?: number;
+  /** `false`: a donor that starts does not build the general image, and `images` is as its owner wrote it. */
+  general_image?: boolean;
   /**
    * What the machine gives one job. CPU and memory must be stated: the node reads a missing one as
    * none, so a policy that left it out would refuse nothing and be offered nothing.
@@ -70,6 +88,10 @@ export interface Policy {
   max_disk_bytes?: number;
 }
 
+export const DEFAULT_IMAGE_REGISTRIES = ['docker.io', 'ghcr.io'];
+export const DEFAULT_MAX_IMAGE_BYTES = 10_000_000_000;
+export const DEFAULT_IMAGE_CACHE_BYTES = 30_000_000_000;
+
 /** It becomes an argument of an agent CLI: a name, never something that reads as an option or a path out. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
@@ -85,8 +107,10 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
   // An image runs in Docker and nowhere else.
   if (job.needs.image !== undefined && (sandbox === 'host' || !project.sandboxes.includes('docker'))) return 'policy_sandbox';
   if (placesFor(job, policy).length === 0) {
-    const { os, ...resources } = job.needs.resources;
-    if (os !== undefined && placesFor({ ...job, needs: { ...job.needs, resources } }, policy).length > 0) return 'policy_resources';
+    // The image of a job with a GPU is the owner's to choose, whatever else the project may name.
+    if (wantsGpu(job) && isGuestImage({ ...job, needs: { ...job.needs, resources: {} } }, policy)) return 'policy_image';
+    const { os, gpu, gpus, ...resources } = job.needs.resources;
+    if ((os !== undefined || wantsGpu(job)) && placesFor({ ...job, needs: { ...job.needs, resources } }, policy).length > 0) return 'policy_resources';
     // Docker could take the job, but for the image it names.
     const { image, ...needs } = job.needs;
     return image !== undefined && placesFor({ ...job, needs }, policy).includes('docker') ? 'policy_image' : 'policy_sandbox';
@@ -106,12 +130,38 @@ function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism
   const images =
     job.run.kind === 'command' ? policy.images : (adapter === undefined ? listedAdapters(job, policy) : [adapter]).flatMap((name) => policy.agent_images?.[name] ?? []);
   // A command with no image here is for the runner to say: it is the donor's oversight, not the job's.
-  const dockerCan = image === undefined ? job.run.kind === 'command' || images.length > 0 : images.includes(image);
+  const dockerCan = image === undefined ? job.run.kind === 'command' || images.length > 0 : images.includes(image) || isGuestImage(job, policy);
+  // Docker hands over the cards of a Linux machine only: elsewhere it refuses to start the container.
+  const cards = !wantsGpu(job) || policy.resources.os === undefined || policy.resources.os === 'linux';
   const places: SandboxMechanism[] = [];
-  if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && runs('linux')) places.push('docker');
+  if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && cards && runs('linux')) places.push('docker');
   // An image runs in Docker and nowhere else.
   if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && runs(policy.resources.os)) places.push('host');
   return places;
+}
+
+/** Whether the job runs in an image of its project's choice, which this donor's owner never listed. */
+export function isGuestImage(job: Job, policy: Policy): boolean {
+  const { image } = job.needs;
+  if (image === undefined || job.run.kind !== 'command' || policy.images.includes(image)) return false;
+  return policy.projects[job.project]?.images === 'any' && !wantsGpu(job) && (policy.image_registries ?? DEFAULT_IMAGE_REGISTRIES).includes(registryOf(image));
+}
+
+/** As docker reads a name: its first part is a registry only if it looks like a host. */
+function registryOf(image: string): string {
+  const slash = image.indexOf('/');
+  const first = image.slice(0, Math.max(0, slash));
+  return /[.:]/.test(first) || first === 'localhost' ? first : 'docker.io';
+}
+
+/** Every image the owner names in the policy. */
+export function ownImages(policy: Policy): string[] {
+  return [...policy.images, ...Object.values(policy.agent_images ?? {}).flat(), ...(policy.relay_image === undefined ? [] : [policy.relay_image])];
+}
+
+function wantsGpu(job: Job): boolean {
+  const { gpu, gpus } = job.needs.resources;
+  return gpu === true || (gpus ?? []).length > 0;
 }
 
 function listedAdapters(job: Job, policy: Policy): string[] {
@@ -147,6 +197,7 @@ function lendsGpu(has: Policy['resources']): boolean {
 export function offerFrom(policy: Policy, freeSlots: number, holding: string[], paused: Pause[] = []): Offer {
   const projects = Object.values(policy.projects);
   const out = new Set(paused.map((pause) => pause.adapter));
+  const any = Object.entries(policy.projects).flatMap(([id, project]) => (project.images === 'any' && project.kinds.includes('command') && project.sandboxes.includes('docker') ? [id] : []));
   const { share_gpus: _own, ...resources } = policy.resources;
   return {
     kinds: unique(projects.flatMap((project) => project.kinds)),
@@ -159,6 +210,8 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
       Object.entries(policy.projects).flatMap(([id, project]) => (project.kinds.includes('agent') ? [[id, [...(project.agent_tools ?? [])]]] : [])),
     ),
     ...(policy.models === undefined ? {} : { models: { ...policy.models } }),
+    ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
+    ...(any.length === 0 ? {} : { any_image: any }),
     projects: Object.keys(policy.projects),
     free_slots: Math.max(0, freeSlots),
     holding,
@@ -191,10 +244,16 @@ const PolicySchema = z.object({
       kinds: z.array(z.enum(['agent', 'command'])),
       sandboxes: z.array(z.enum(['docker', 'host'])),
       agent_tools: z.array(agentTool).max(64).optional(),
+      images: z.literal('any').optional(),
     }),
   ),
   adapters: z.array(z.string()).default([]),
   images: z.array(z.string()).default([]),
+  image_notes: z.string().min(1).max(MAX_IMAGE_NOTES).optional(),
+  general_image: z.boolean().optional(),
+  image_registries: z.array(z.string().regex(/^[a-z0-9.-]+(:\d+)?$/, 'a registry, by its host: docker.io')).optional(),
+  max_image_bytes: z.number().int().positive().optional(),
+  image_cache_bytes: z.number().int().positive().optional(),
   resources: z.object({
     cpu: z.number().int().positive(),
     memory_mb: z.number().int().positive(),

@@ -14,7 +14,8 @@ import { Admission } from './admission.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
 import { waiting, type Waiting } from './matching.ts';
-import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, putProjectBlob, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
+import type { Body, Pieces } from './blob.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
 import { readFollowup, readJob, readResult } from './view.ts';
 import type { CheckedOffer } from './wire.ts';
@@ -80,6 +81,10 @@ export interface WorkerInfo {
   agent_tools?: string[];
   /** The model behind each agent CLI, as the donor declares it. */
   models?: Record<string, string>;
+  /** This project's `command` jobs may name any public image there. */
+  any_image?: true;
+  /** What its default image carries, as it declares it. */
+  image_notes?: string;
 }
 
 const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
@@ -130,7 +135,7 @@ export class Jobs {
 
     assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
     // Refused here rather than on a donor, where it would fail anyway and use up an attempt.
-    const missing = payload.blobs.filter((hash) => this.store.getBlob(payload.project, hash) === null);
+    const missing = payload.blobs.filter((hash) => this.store.openBlob(payload.project, hash) === null);
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the job', { details: { sha256: missing } });
     }
@@ -324,8 +329,19 @@ export class Jobs {
   }
 
   /** Content-addressed, so a repeat is a no-op. Throws `hash_mismatch` when the bytes are not `sha256`. */
-  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
-    putProjectBlob(this.store, this.maxProjectBytes, project, sha256, bytes);
+  putBlob(project: KeyId, sha256: string, body: Body): void {
+    takeIn(this.receiveBlob(project, sha256), body);
+  }
+
+  /** The same, for a blob that comes in pieces: over the project's limit it is refused on the way. */
+  receiveBlob(project: KeyId, sha256: string): BlobIntake {
+    return projectIntake(this.store, this.maxProjectBytes, project, sha256);
+  }
+
+  openBlob(project: KeyId, sha256: string): Pieces {
+    const blob = this.store.openBlob(project, sha256);
+    if (blob === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
+    return blob;
   }
 
   getBlob(project: KeyId, sha256: string): Uint8Array {
@@ -351,6 +367,8 @@ export class Jobs {
         resources: { ...known.offer.resources },
         ...(known.offer.agent_tools?.[project] === undefined ? {} : { agent_tools: [...known.offer.agent_tools[project]] }),
         ...(known.offer.models === undefined ? {} : { models: { ...known.offer.models } }),
+        ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
+        ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
       }));
   }
 

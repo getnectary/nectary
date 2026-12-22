@@ -4,14 +4,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
 import { HttpNodeLink } from '../../src/donor/index.ts';
 import { DEFAULT_LEASE_MS, MemoryStore, Node, NodeServer, type Admitted, type Offer } from '../../src/node/index.ts';
-import { seal, type JobDraft, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
+import { type JobDraft } from '../../src/protocol/index.ts';
+import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(5801);
 const projectA = newKeyPair(keys);
 const projectB = newKeyPair(keys);
 const donorA = newKeyPair(keys);
 const donorB = newKeyPair(keys);
+const sealed = sealerFor(donorA, donorB);
 const ALL: Admitted = { projects: [projectA.id, projectB.id], donors: [donorA.id, donorB.id] };
 
 const OFFER: Offer = {
@@ -40,8 +41,8 @@ async function world() {
     server.admit(admitted);
     node.admit(admitted);
   };
-  const submit = (draft: JobDraft, key: KeyPair) => {
-    const { job_id, sha256 } = node.jobs.submit(seal('job', { ...draft, inputs: [] }, key));
+  const submit = (draft: JobDraft, key: TestKey) => {
+    const { job_id, sha256 } = node.jobs.submit(sealed('job', { ...draft, inputs: [] }, key));
     return { job_id, sha256 };
   };
   return {
@@ -51,8 +52,8 @@ async function world() {
     server,
     admit,
     submit,
-    donor: (key: KeyPair) => new HttpNodeLink({ url, key }),
-    project: (key: KeyPair) => new HttpProjectLink({ url, key }),
+    donor: (key: TestKey) => new HttpNodeLink({ url, key }),
+    project: (key: TestKey) => new HttpProjectLink({ url, key }),
   };
 }
 
@@ -72,14 +73,14 @@ describe('a donor taken out of the node', () => {
     w.admit(without);
     expect(w.node.jobs.status(projectA.id, job.job_id)).toEqual(after);
 
-    const mine = seal('result', { ...doneResult(donorA, job), files: [] }, donorA);
+    const mine = sealed('result', { ...doneResult(donorA, job), files: [] }, donorA);
     await expect(a.heartbeat(lease!.lease_id, { counter: 2, progress: { phase: 'running' } })).rejects.toMatchObject({ code: 'forbidden' });
     await expect(a.result(lease!.lease_id, mine)).rejects.toMatchObject({ code: 'forbidden' });
     await expect(a.claim('a2', OFFER)).rejects.toMatchObject({ code: 'forbidden' });
 
     const next = await b.claim('b1', OFFER);
     expect(next.lease).not.toBeNull();
-    await b.result(next.lease!.lease_id, seal('result', { ...doneResult(donorB, job), files: [] }, donorB));
+    await b.result(next.lease!.lease_id, sealed('result', { ...doneResult(donorB, job), files: [] }, donorB));
     expect(w.node.jobs.status(projectA.id, job.job_id).state).toBe('done');
     expect(w.store.listResults(projectA.id, job.job_id).map((result) => result.donor)).toEqual([donorB.id]);
   });
@@ -99,11 +100,11 @@ describe('a donor taken out of the node', () => {
     const job = w.submit(agentJob(projectA, keys), projectA);
     const a = w.donor(donorA);
     const { lease } = await a.claim('a1', OFFER);
-    const { sha256 } = await a.result(lease!.lease_id, seal('result', { ...doneResult(donorA, job), files: [] }, donorA));
+    const { sha256 } = await a.result(lease!.lease_id, sealed('result', { ...doneResult(donorA, job), files: [] }, donorA));
     w.admit({ ...ALL, donors: [donorB.id] });
     expect(w.node.jobs.status(projectA.id, job.job_id).state).toBe('done');
     const followup = { job_id: job.job_id, project: projectA.id, seq: 1, prev_result: sha256, instructions: 'more', expires_at_ms: T0 + 600_000 };
-    expect(() => w.node.jobs.followup(seal('followup', followup, projectA))).toThrow(expect.objectContaining({ code: 'donor_lost' }));
+    expect(() => w.node.jobs.followup(sealed('followup', followup, projectA))).toThrow(expect.objectContaining({ code: 'donor_lost' }));
   });
 
   it('works again once let back in, with a new session', async () => {

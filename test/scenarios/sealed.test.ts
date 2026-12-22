@@ -27,7 +27,7 @@ import {
   type Policy,
   type Workspaces,
 } from '../../src/donor/index.ts';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, type ClaimAnswer, type ClaimReply } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, gather, MemoryStore, Node, type ClaimAnswer, type ClaimReply } from '../../src/node/index.ts';
 import {
   fromBase64Url,
   fromUtf8,
@@ -382,26 +382,18 @@ describe('a sealed job, from start to follow-up', () => {
     expect(found(bytesIn(wire))).toEqual([]);
   });
 
-  it('the same search finds every one of them in a job sent in clear, as jobs were before', async () => {
-    const w = office();
-    const draft = agentJob(project, keys, { run: HIVES, inputs: [{ kind: 'blob', sha256: sha256Hex(LEDGER_FILE.bytes), size: LEDGER_FILE.bytes.length, path: SECRET.path }] });
-    w.store.putBlob(project.id, sha256Hex(LEDGER_FILE.bytes), LEDGER_FILE.bytes);
-    w.node.jobs.submit(seal('job', draft, project));
-    const kept: Buffer[] = [];
-    w.donor(donorA, { script: TURNS });
-    await w.clock.advanceAsync(60_000);
-    bytesIn(w.store, kept);
-    await w.clock.advanceAsync(300_000);
-    expect(w.node.jobs.status(project.id, draft.job_id).state).toBe('done');
-    const [result] = w.store.listResults(project.id, draft.job_id);
-    const followup = { job_id: draft.job_id, project: project.id, seq: 1, prev_result: result!.sha256, instructions: SECRET.followup, expires_at_ms: T0 + 3_600_000 };
-    w.node.jobs.followup(seal('followup', followup, project));
-    // The log lines are in the store only while the turn runs: look often.
-    for (let step = 0; step < 18; step += 1) {
-      await w.clock.advanceAsync(10_000);
-      bytesIn(w.store, kept);
-    }
-    expect(found(kept).sort()).toEqual(Object.keys(SECRET).sort());
+  it('the same search finds every one of them where a node that was sent them in clear would have them', () => {
+    const signed = (payload: unknown) => ({ envelope: { payload: toBase64Url(utf8(JSON.stringify(payload))) } });
+    const { instructions, model, path, content, line, message, name, file, followup, followupLine, followupMessage, followupFile } = SECRET;
+    const store = {
+      jobs: new Map([['job', signed({ run: { instructions, model }, inputs: [{ path }] })]]),
+      followups: [signed({ instructions: followup })],
+      results: [signed({ message, files: [{ name }] }), signed({ message: followupMessage })],
+      leases: new Map([['a', { progress: { tail: line } }], ['b', { progress: { tail: followupLine } }]]),
+      blobs: new Map([content, file, followupFile].map((text) => [sha256Hex(utf8(text)), utf8(text)])),
+    };
+    expect(found(bytesIn(store)).sort()).toEqual(Object.keys(SECRET).sort());
+    expect(found(bytesIn({ ...store, blobs: new Map() }))).not.toContain('content');
   });
 });
 
@@ -532,7 +524,7 @@ describe('the blobs of a sealed job, as a donor fetches them', () => {
     inputs.note(project.id, input.sha256, input.ref);
     const asked: string[] = [];
     const source = inputs.source((_project, sha256) => (asked.push(sha256), Promise.resolve(input.sealed)));
-    expect(await source(project.id, input.sha256)).toEqual(bytes);
+    expect(await gather(await source(project.id, input.sha256))).toEqual(bytes);
     expect(asked).toEqual([input.ref.stored]);
     expect(input.ref.stored).not.toBe(input.sha256);
     expect(input.sealed.length).toBe(sealedBlobSize(bytes.length));
@@ -546,7 +538,7 @@ describe('the blobs of a sealed job, as a donor fetches them', () => {
     const other = sealInput(project.secrets, utf8('another file of the same project\n'));
     for (const handed of [changed, input.sealed.slice(0, -1), other.sealed, new Uint8Array(0)]) {
       const source = inputs.source(() => Promise.resolve(handed));
-      expect(await codeOf(source(project.id, input.sha256))).toBe('hash_mismatch');
+      expect(await codeOf(source(project.id, input.sha256).then(gather))).toBe('hash_mismatch');
     }
   });
 
@@ -555,7 +547,7 @@ describe('the blobs of a sealed job, as a donor fetches them', () => {
     inputs.note(project.id, input.sha256, input.ref);
     const asked: string[] = [];
     const source = inputs.source((_project, sha256) => (asked.push(sha256), Promise.resolve(bytes)));
-    expect(await source(otherProject.id, input.sha256)).toEqual(bytes);
+    expect(await gather(await source(otherProject.id, input.sha256))).toEqual(bytes);
     expect(asked).toEqual([input.sha256]);
   });
 });

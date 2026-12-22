@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { applyEvent, Jobs, MemoryStore, type JobRecord } from '../../src/node/index.ts';
-import { CLOCK_SKEW_MS, NectaryError, seal, type Envelope, type JobDraft, type KeyPair } from '../../src/protocol/index.ts';
-import { agentJob, newKeyPair, NOTES, SeededRandom, T0, uploadNotes, VirtualClock } from '../../src/testkit/index.ts';
+import { CLOCK_SKEW_MS, NectaryError, seal, type Envelope, type JobDraft } from '../../src/protocol/index.ts';
+import { agentJob, newKeyPair, NOTES, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(2);
 const projectA = newKeyPair(random);
 const projectB = newKeyPair(random);
+const sealed = sealerFor(newKeyPair(new SeededRandom(99)));
 
 function setup() {
   const store = new MemoryStore();
@@ -14,12 +15,12 @@ function setup() {
   return { store, clock, jobs: new Jobs(store, clock) };
 }
 
-function jobEnvelope(overrides: Partial<JobDraft> = {}, project: KeyPair = projectA): { envelope: Envelope; draft: JobDraft } {
+function jobEnvelope(overrides: Partial<JobDraft> = {}, project: TestKey = projectA): { envelope: Envelope; draft: JobDraft } {
   const draft = agentJob(project, random, overrides);
-  return { envelope: seal('job', draft, project), draft };
+  return { envelope: sealed('job', draft, project), draft };
 }
 
-function cancelEnvelope(jobId: string, project: KeyPair = projectA): Envelope {
+function cancelEnvelope(jobId: string, project: TestKey = projectA): Envelope {
   return seal('cancel', { job_id: jobId, project: project.id }, project);
 }
 
@@ -84,7 +85,7 @@ describe('Jobs.submit', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    const other = seal('job', { ...draft, run: { kind: 'command', argv: ['true'] } }, projectA);
+    const other = sealed('job', { ...draft, run: { kind: 'command', argv: ['true'] } }, projectA);
     const error = errorOf(() => jobs.submit(other));
     expect(error.code).toBe('state_conflict');
     expect(error.details).toEqual({ state: 'queued' });

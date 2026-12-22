@@ -157,7 +157,9 @@ function queued(status: JobStatus, since: string): Explained {
 function running(status: JobStatus, since: string): Explained {
   const worker = status.worker;
   if (worker === undefined) return { summary: `Running for ${since}.`, reason: 'running' };
-  const parts = [`Running on ${donorName(worker.donor)} for ${since}`];
+  // What the donor does before the work starts, as long as it is the last it said.
+  const before = /(?:^|\n)nectary: (fetching inputs|pulling image [^\n]*)\n?$/.exec(worker.progress?.tail ?? '')?.[1];
+  const parts = [before === undefined ? `Running on ${donorName(worker.donor)} for ${since}` : `Getting ready on ${donorName(worker.donor)} for ${since}: ${before}; the work has not started yet`];
   if (worker.quiet_ms !== undefined) parts.push(`last output ${duration(worker.quiet_ms)} ago`);
   if (worker.stalled) {
     return {

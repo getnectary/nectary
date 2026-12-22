@@ -30,8 +30,10 @@ import {
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { Admitted } from './admission.ts';
+import { PIECE_BYTES, type Pieces } from './blob.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
+import type { BlobIntake } from './quota.ts';
 import { parseWire } from './wire.ts';
 
 export type Role = 'project' | 'donor';
@@ -51,7 +53,14 @@ export const DEFAULT_MAX_CALLS_PER_MINUTE = 6_000;
 const MINUTE_MS = 60_000;
 /** A connection that has not sent its headers by then is cut. */
 const HEADERS_MS = 10_000;
-export const DEFAULT_MAX_BLOB_BYTES = 64 * 1024 * 1024;
+/** A blob goes through in pieces, so this bounds the disk one upload may take, not the memory. */
+export const DEFAULT_MAX_BLOB_BYTES = 2 * 1024 ** 3;
+/** Of a body refused before it was read: what is read and dropped, so its sender gets to see why. */
+const MAX_DROPPED_BYTES = 64 * 1024 * 1024;
+/** A line that says nothing for this long, either way, is cut. */
+const SILENT_MS = 60_000;
+/** A body that is not a blob is small: one that takes longer to come is held back on purpose. */
+const BODY_MS = 60_000;
 
 /**
  * What a client signs to open a session. Its own prefix, so a signature made here can never pass
@@ -101,10 +110,11 @@ interface Call {
   params: string[];
   query: URLSearchParams;
   body: () => Promise<unknown>;
-  bytes: () => Promise<Uint8Array>;
+  /** Hands the body on as it comes; stored only when all of it came and is what it is named. */
+  into: (intake: BlobIntake) => Promise<void>;
 }
 
-type Reply = { json: unknown } | { bytes: Uint8Array } | { none: true };
+type Reply = { json: unknown } | { blob: Pieces } | { none: true };
 
 interface Route {
   method: string;
@@ -175,9 +185,11 @@ export class NodeServer {
       throw new Error(`plain HTTP on ${host} would show every token and file to the network: give a TLS certificate, or listen on 127.0.0.1`);
     }
     const onRequest = (req: IncomingMessage, res: ServerResponse) => void this.handle(req, res);
-    const limits = { headersTimeout: HEADERS_MS };
+    // A large blob on a slow line takes long: a line is cut for its silence, not for its slowness.
+    const limits = { headersTimeout: HEADERS_MS, requestTimeout: 0 };
     const server = this.tls === null ? createServer(limits, onRequest) : createTlsServer({ ...limits, ...this.tls, minVersion: 'TLSv1.2' }, onRequest);
     server.maxConnections = this.maxConnections;
+    server.timeout = SILENT_MS;
     this.server = server;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -215,7 +227,7 @@ export class NodeServer {
     try {
       const reply = await this.dispatch(req);
       if ('json' in reply) send(res, 200, 'application/json', utf8(JSON.stringify(reply.json ?? null)));
-      else if ('bytes' in reply) send(res, 200, 'application/octet-stream', reply.bytes);
+      else if ('blob' in reply) await sendBlob(res, reply.blob);
       else send(res, 204, null, null);
     } catch (thrown) {
       const error = asNectaryError(thrown);
@@ -224,7 +236,7 @@ export class NodeServer {
     // Refused before its body was read, e.g. with no session: what still comes is dropped, up to
     // what an honest upload could have on its way.
     if (!req.complete) {
-      let left = this.maxBlobBytes;
+      let left = MAX_DROPPED_BYTES;
       req.on('data', (chunk: Buffer) => {
         left -= chunk.length;
         if (left < 0) req.destroy();
@@ -252,7 +264,7 @@ export class NodeServer {
         params: match.slice(1).map((part) => decodeURIComponent(part)),
         query: url.searchParams,
         body,
-        bytes: () => readBody(req, this.maxBlobBytes),
+        into: (intake) => readInto(req, this.maxBlobBytes, intake),
       });
     }
     throw new NectaryError('not_found', `no route ${method} ${url.pathname}`);
@@ -414,11 +426,9 @@ export class NodeServer {
         method: 'PUT',
         path: new RegExp(`^/v1/blobs/${id}$`),
         role: 'any',
-        handle: async ({ session, params, query, bytes }) => {
+        handle: async ({ session, params, query, into }) => {
           const sha256 = blobHash(params[0]!);
-          const data = await bytes();
-          if (session.role === 'project') jobs().putBlob(session.key, sha256, data);
-          else leases().putBlob(session.key, projectOf(query), sha256, data);
+          await into(session.role === 'project' ? jobs().receiveBlob(session.key, sha256) : leases().receiveBlob(session.key, projectOf(query), sha256));
           return { none: true };
         },
       },
@@ -428,9 +438,7 @@ export class NodeServer {
         role: 'any',
         handle: ({ session, params, query }) => {
           const sha256 = blobHash(params[0]!);
-          const data =
-            session.role === 'project' ? jobs().getBlob(session.key, sha256) : leases().getBlob(session.key, projectOf(query), sha256);
-          return { bytes: data };
+          return { blob: session.role === 'project' ? jobs().openBlob(session.key, sha256) : leases().openBlob(session.key, projectOf(query), sha256) };
         },
       },
       {
@@ -521,6 +529,10 @@ function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
     const chunks: Buffer[] = [];
     let size = 0;
     let over = false;
+    const late = AbortSignal.timeout(BODY_MS);
+    const cut = (): void => void req.destroy(new Error('the body took too long'));
+    late.addEventListener('abort', cut);
+    req.on('close', () => late.removeEventListener('abort', cut));
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       // A little over is answered, so an honest client reads why; past that the line is cut.
@@ -535,6 +547,61 @@ function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
       else resolve(new Uint8Array(Buffer.concat(chunks)));
     });
     req.on('error', reject);
+  });
+}
+
+async function readInto(req: IncomingMessage, limit: number, intake: BlobIntake): Promise<void> {
+  const tooLarge = () => new NectaryError('too_large', 'the body is over the limit', { details: { limit } });
+  let size = 0;
+  // The network brings small chunks: stored one by one they would be a write to disk each.
+  let held: Buffer[] = [];
+  let waiting = 0;
+  const flush = (): void => {
+    intake.write(Buffer.concat(held));
+    held = [];
+    waiting = 0;
+  };
+  try {
+    if (Number(req.headers['content-length'] ?? 0) > limit) throw tooLarge();
+    // Left open on a refusal: the answer still has to go out on this line.
+    for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > limit) throw tooLarge();
+      held.push(chunk);
+      waiting += chunk.length;
+      if (waiting >= PIECE_BYTES) flush();
+    }
+    if (waiting > 0) flush();
+    if (!req.complete) throw new NectaryError('bad_request', 'the body was cut short');
+    intake.finish();
+  } finally {
+    intake.drop();
+  }
+}
+
+/** As fast as the other side takes it. A blob that cannot be read to its end cuts the line, never ends it short. */
+async function sendBlob(res: ServerResponse, blob: Pieces): Promise<void> {
+  res.writeHead(200, { 'content-length': blob.size, 'content-type': 'application/octet-stream' });
+  try {
+    for (const piece of blob.read()) {
+      if (res.destroyed) return;
+      if (!res.write(piece)) await once(res);
+    }
+    res.end();
+  } catch {
+    res.destroy();
+  }
+}
+
+function once(res: ServerResponse): Promise<void> {
+  return new Promise((resolve) => {
+    const go = (): void => {
+      res.off('drain', go);
+      res.off('close', go);
+      resolve();
+    };
+    res.on('drain', go);
+    res.on('close', go);
   });
 }
 

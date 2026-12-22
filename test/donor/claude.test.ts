@@ -20,7 +20,7 @@ import {
   type RunOutcome,
 } from '../../src/donor/index.ts';
 import { MemoryStore, Node } from '../../src/node/index.ts';
-import { openAs, seal, utf8, type Job } from '../../src/protocol/index.ts';
+import { utf8, type Job, JobSchema } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, DirectLink, DirectProjectLink, newKeyPair, NOTES, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -253,7 +253,7 @@ describe('host runner with the claude adapter', () => {
     const fake = fakeClaude(TURNS);
     const workspaces = new DiskWorkspaces({ root: tempDir(), blobs: async () => NOTES.bytes, random: systemRandom });
     const runner = new HostRunner({ clock: systemClock, adapters: [fake.adapter], toolsFor: (of) => (of.project === project.id ? ['Bash(make:*)'] : []) });
-    const job: Job = openAs('job', seal('job', { ...agentJob(project, ids), run: { kind: 'agent', instructions: 'Summarise notes.md', adapters: ['codex', 'claude'] }, needs: { sandbox: 'host' } }, project)).payload;
+    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'Summarise notes.md', adapters: ['codex', 'claude'] }, needs: { sandbox: 'host' } });
     const space = workspaces.create(job.job_id) as DiskWorkspace;
     const shown: string[] = [];
 
@@ -285,7 +285,7 @@ describe('host runner with the claude adapter', () => {
     const fake = fakeClaude({ first: TURNS.first }, { ANTHROPIC_BASE_URL: 'https://api.example/anthropic', ANTHROPIC_AUTH_TOKEN: 't' });
     const workspaces = new DiskWorkspaces({ root: tempDir(), blobs: async () => NOTES.bytes, random: systemRandom });
     const runner = new HostRunner({ clock: systemClock, adapters: [fake.adapter] });
-    const job: Job = openAs('job', seal('job', { ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, needs: { sandbox: 'host' } }, project)).payload;
+    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, needs: { sandbox: 'host' } });
     const space = workspaces.create(job.job_id) as DiskWorkspace;
     expect(await within(runner.run(job, space, () => undefined).outcome)).toMatchObject({ kind: 'exited', code: 0 });
     expect(fake.calls()[0]!.env.filter((name) => !name.startsWith('__CF_'))).toEqual(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'HOME', 'PATH', 'TMPDIR']);
@@ -295,7 +295,7 @@ describe('host runner with the claude adapter', () => {
     const fake = fakeClaude({ first: { recording: join(RECORDINGS, 'not-logged-in.jsonl'), code: 1 } });
     const workspaces = new DiskWorkspaces({ root: tempDir(), blobs: async () => utf8('some notes\n'), random: systemRandom });
     const runner = new HostRunner({ clock: systemClock, adapters: [fake.adapter] });
-    const job: Job = openAs('job', seal('job', { ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, inputs: [], needs: { sandbox: 'host' } }, project)).payload;
+    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, inputs: [], needs: { sandbox: 'host' } });
     const space = workspaces.create(job.job_id) as DiskWorkspace;
     const followup = { job_id: job.job_id, project: project.id, seq: 1, prev_result: 'a'.repeat(64), instructions: 'y', expires_at_ms: job.expires_at_ms };
     expect(await within(runner.run(job, space, () => undefined, followup).outcome)).toMatchObject({

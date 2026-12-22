@@ -24,16 +24,19 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, constants, copyFileSync, cpSync, createReadStream, fstatSync, openSync, opendirSync, readSync, writeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, closeSync, constants, copyFileSync, cpSync, createReadStream, openSync, opendirSync, writeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { opendir, lstat as lstatAsync } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { isSafeRelativePath, NectaryError, readArchive, sha256Hex, toHex, utf8, type Input, type Job, type KeyId } from '../protocol/index.ts';
+import { isSafeRelativePath, NectaryError, sha256Hex, toHex, utf8, type Input, type Job, type KeyId } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
+import { arriving, fileBody, FileWriter, joined, type Arriving, type Pieces } from '../node/index.ts';
+import { unpackArchive } from './archive-file.ts';
 import type { Workspaces } from './donor.ts';
+import { NoReply } from './link.ts';
 import type { OutFile, Workspace } from './runner.ts';
 
 /** Where the bytes of an input come from: the node, for a donor that holds a lease on the job. */
-export type BlobSource = (project: KeyId, sha256: string) => Promise<Uint8Array>;
+export type BlobSource = (project: KeyId, sha256: string) => Promise<Arriving>;
 
 export interface DiskWorkspacesOptions {
   root: string;
@@ -66,6 +69,8 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 10 * 60_000;
 /** The most bytes one url input may have: more is refused rather than filling the disk. */
 export const MAX_URL_INPUT_BYTES = 2 * 1024 ** 3;
 const MAX_REDIRECTS = 5;
+/** Times a blob whose line was cut on the way is asked for in all. */
+const BLOB_TRIES = 3;
 /** Files and folders looked at in `out/` before giving up: a job can make millions of empty folders. */
 const MAX_OUT_ENTRIES = 100_000;
 /** A job's folder, or one moved aside because it could not be removed. */
@@ -250,12 +255,29 @@ export class DiskWorkspaces implements Workspaces {
   /** The cache path of an input, fetched and checked first if the cache does not have it yet. */
   cached(project: KeyId, sha256: string, size: number): Promise<string> {
     return this.once(project, sha256, async (path) => {
-      const bytes = await this.blobs(project, sha256);
-      if (bytes.length !== size || sha256Hex(bytes) !== sha256) {
-        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project signed`, { details: { sha256 } });
-      }
-      this.writeFile(path, bytes);
+      const file = await this.fetched(project, sha256, size, `${path}.${toHex(this.random.bytes(8))}.tmp`);
+      file.keep(path);
+      this.evict();
     });
+  }
+
+  /** A blob in a file of its own, checked: nothing is left of one that is not what was asked for. */
+  private async fetched(project: KeyId, sha256: string, size: number, temp: string): Promise<FileWriter> {
+    for (let attempt = 1; ; attempt += 1) {
+      const file = new FileWriter(temp);
+      try {
+        for await (const piece of arriving(await this.blobs(project, sha256))) {
+          file.write(piece);
+          if (file.size > size) break;
+        }
+        if (file.finish() === sha256 && file.size === size) return file;
+        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project signed`, { details: { sha256 } });
+      } catch (thrown) {
+        file.drop();
+        // What the node says is so; a line that was cut is worth another go.
+        if (!(thrown instanceof NoReply) || attempt >= BLOB_TRIES) throw thrown;
+      }
+    }
   }
 
   /** A url input: fetched over HTTPS from a host both the job and the donor allow, checked against its hash. */
@@ -364,25 +386,18 @@ export class DiskWorkspaces implements Workspaces {
    */
   cachedArchive(project: KeyId, sha256: string, size: number): Promise<string> {
     return this.once(project, `arc-${sha256}`, async (path) => {
-      const bytes = await this.blobs(project, sha256);
-      if (bytes.length !== size || sha256Hex(bytes) !== sha256) {
-        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project signed`, { details: { sha256 } });
-      }
-      if (bytes.length > this.maxInputBytes) throw new NectaryError('too_large', `input ${sha256} is ${bytes.length} bytes, over ${this.maxInputBytes}`);
-      const entries = readArchive(bytes);
+      if (size > this.maxInputBytes) throw new NectaryError('too_large', `input ${sha256} is ${size} bytes, over ${this.maxInputBytes}`);
       const scratch = mkdtempSync(join(this.root, 'cache', `.arc-${sha256.slice(0, 12)}-`));
       try {
         const tree = join(scratch, 'tree');
         mkdirSync(tree, { mode: 0o700 });
+        const packed = await this.fetched(project, sha256, size, join(scratch, 'packed'));
         try {
-          for (const entry of entries) {
-            const target = join(tree, entry.path);
-            mkdirSync(entry.kind === 'folder' ? target : dirname(target), { recursive: true, mode: 0o700 });
-            // Never over a file already there: on a disk that takes `A` and `a` for one name, the second is refused.
-            if (entry.kind === 'file') writeFileSync(target, entry.bytes, { flag: 'wx', mode: entry.executable ? 0o700 : 0o600 });
-          }
+          await unpackArchive(packed.body(), size, tree);
         } catch (thrown) {
-          throw new NectaryError('bad_request', `input ${sha256} cannot be unpacked on this disk: ${messageOf(thrown)}`);
+          throw new NectaryError('bad_request', `input ${sha256}: ${messageOf(thrown)}`);
+        } finally {
+          packed.drop();
         }
         const hash = await hashTree(tree);
         writeFileSync(hashFile(path), hash, { mode: 0o600 });
@@ -409,13 +424,6 @@ export class DiskWorkspaces implements Workspaces {
     })().finally(() => this.fetching.delete(path));
     this.fetching.set(path, fetch);
     return fetch;
-  }
-
-  private writeFile(path: string, bytes: Uint8Array): void {
-    const temp = `${path}.${toHex(this.random.bytes(8))}.tmp`;
-    writeFileSync(temp, bytes, { mode: 0o600 });
-    renameSync(temp, path);
-    this.evict();
   }
 
   /** The URL to fetch, once its host is in the job's egress and the donor's. */
@@ -593,7 +601,13 @@ export class DiskWorkspace implements Workspace {
     return files.sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
-  readOut(name: string, maxBytes = Number.POSITIVE_INFINITY): Uint8Array | null {
+  /** All of it at once, for a file known to be small. */
+  readOut(name: string, maxBytes?: number): Uint8Array | null {
+    const file = this.openOut(name, maxBytes);
+    return file === null ? null : joined(file);
+  }
+
+  openOut(name: string, maxBytes = Number.POSITIVE_INFINITY): Pieces | null {
     if (!isSafeRelativePath(name) || !isRealDir(this.out)) return null;
     // Every step must be a real folder and the last a regular file: no link leads out of out/.
     const parts = name.split('/');
@@ -609,7 +623,9 @@ export class DiskWorkspace implements Workspace {
       const last = index === parts.length - 1;
       if (last ? !info.isFile() : !info.isDirectory()) return null;
     }
-    return readUpTo(path, maxBytes);
+    const file = fileBody(path);
+    if (file.size > maxBytes) throw new NectaryError('too_large', `${path} is over ${maxBytes} bytes`);
+    return file;
   }
 }
 
@@ -664,25 +680,6 @@ function giveBackRights(dir: string): void {
     if (!isRealDir(folder)) continue;
     chmodSync(folder, 0o700);
     for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) folders.push(join(folder, entry.name));
-  }
-}
-
-/** The file's bytes, never more than `maxBytes` of them in memory even if it grew since it was measured. */
-function readUpTo(path: string, maxBytes: number): Uint8Array {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const { size } = fstatSync(fd);
-    if (size > maxBytes) throw new NectaryError('too_large', `${path} is over ${maxBytes} bytes`);
-    const bytes = new Uint8Array(size);
-    let read = 0;
-    while (read < size) {
-      const got = readSync(fd, bytes, read, size - read, null);
-      if (got === 0) break;
-      read += got;
-    }
-    return read === size ? bytes : bytes.slice(0, read);
-  } finally {
-    closeSync(fd);
   }
 }
 

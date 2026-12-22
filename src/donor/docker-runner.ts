@@ -21,6 +21,7 @@
 
 import { readFileSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
 import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { AgentAdapter, AgentReader, Contained, InsideContainer } from './adapters/adapter.ts';
@@ -28,8 +29,9 @@ import { saveSession, turnFor } from './agent-turn.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
+import { GuestImages, type Ran } from './guest-images.ts';
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
-import { agentToolsFor, dockerAdaptersFor, hostsFor, type Policy } from './policy.ts';
+import { agentToolsFor, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 
@@ -54,6 +56,9 @@ export interface DockerRunnerOptions {
 export const DEFAULT_RELAY_IMAGE = 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f';
 /** Hosts refused that the job's output names, each once. */
 const MAX_REFUSED_SAID = 20;
+
+/** Where the job's container has something of its own mounted already. */
+const OWN_MOUNTS = ['/tmp', '/var/tmp', '/job', '/job/work', '/job/home'];
 
 const LABEL = 'nectary.work';
 const MAX_PROCESSES = 4096;
@@ -91,12 +96,6 @@ interface Plan {
 
 type Print = (chunk: string, from: 'stdout' | 'stderr') => void;
 
-interface Ran {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
 export class DockerRunner implements Runner {
   private readonly clock: Clock;
   private readonly random: Random;
@@ -106,6 +105,7 @@ export class DockerRunner implements Runner {
   private readonly graceMs: number;
   private readonly egress: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
   private readonly adapters: AgentAdapter[];
+  private readonly guests: GuestImages;
 
   constructor(options: DockerRunnerOptions) {
     this.clock = options.clock;
@@ -116,6 +116,13 @@ export class DockerRunner implements Runner {
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
     this.egress = options.egress ?? {};
     this.adapters = options.adapters ?? [];
+    this.guests = new GuestImages({
+      file: join(this.root, 'guest-images.json'),
+      clock: this.clock,
+      // The default image of the way out is nobody's guest either, listed or not.
+      policy: () => ({ relay_image: DEFAULT_RELAY_IMAGE, ...this.policy() }),
+      docker: (args) => this.call(args),
+    });
   }
 
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle {
@@ -128,6 +135,7 @@ export class DockerRunner implements Runner {
     let giveUp: (() => void) | null = null;
     let relay: Relay | null = null;
     let credential: CredentialProxy | null = null;
+    let guest: string | null = null;
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
 
@@ -177,7 +185,17 @@ export class DockerRunner implements Runner {
       const hosts = hostsFor(job, policy);
       const relayImage = policy.relay_image ?? DEFAULT_RELAY_IMAGE;
       const needsRelay = hosts.length > 0 || planned.contained !== null;
-      for (const wanted of !needsRelay ? [image] : [image, relayImage]) {
+      let volumes: string[] = [];
+      if (isGuestImage(job, policy)) {
+        guest = image;
+        const taken = await this.guests.take(image, (args, print, timeoutMs) => (stopped ? Promise.resolve({ code: -1, stdout: '', stderr: 'stopped' }) : this.call(args, (child) => (current = child), print, null, timeoutMs)), onOutput);
+        fetch_ms = this.clock.nowMs() - from;
+        if (stopped) return fetched({ kind: 'stopped' });
+        if (taken.kind === 'refused') return fetched({ kind: 'refused', reason: 'policy_image', message: taken.why });
+        if (taken.kind === 'failed') return fetched({ kind: 'crashed', error: taken.why });
+        volumes = taken.volumes.map((path) => path.replace(/\/+$/, '')).filter((path) => path !== '' && !OWN_MOUNTS.includes(path));
+      }
+      for (const wanted of [...(guest === null ? [image] : []), ...(needsRelay ? [relayImage] : [])]) {
         if (stopped || (await call(['image', 'inspect', '--format', '{{.Id}}', wanted])).code === 0 || stopped) continue;
         onOutput(`nectary: pulling image ${wanted}\n`);
         const pulled = await call(['pull', wanted], onOutput);
@@ -213,6 +231,8 @@ export class DockerRunner implements Runner {
         '--read-only',
         // For the programs that insist on it: in memory, within the job's limit.
         '--tmpfs', '/var/tmp',
+        // A volume the image declares would be a way to write on the donor's disk that nobody measures.
+        ...volumes.flatMap((path) => ['--tmpfs', path]),
         '--network', relay === null ? 'none' : `container:${relay.container}`,
         '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
         '--cap-drop', 'ALL',
@@ -276,6 +296,7 @@ export class DockerRunner implements Runner {
         relay?.close();
         // By name, and also after a stop during `create`: it may have been made all the same.
         await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`])]).catch(() => undefined);
+        if (guest !== null) await this.guests.release(guest).catch(() => undefined);
         return result;
       });
     return { outcome: Promise.race([ended, early]), stop };
@@ -407,9 +428,9 @@ export class DockerRunner implements Runner {
     return JSON.parse(ran.stdout) as State;
   }
 
-  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: Print, stdin: string | null = null): Promise<Ran> {
+  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: Print, stdin: string | null = null, timeoutMs?: number): Promise<Ran> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.docker, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(this.docker, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) });
       started(child);
       // Work that ends before reading all of it closes the pipe: that is its business.
       child.stdin.on('error', () => undefined);

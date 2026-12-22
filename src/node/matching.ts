@@ -57,10 +57,16 @@ export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitR
   }
   const { sandbox, image, resources, egress } = job.needs;
   if (sandbox === 'any' ? offer.sandboxes.length === 0 : !offer.sandboxes.includes(sandbox)) return 'sandbox_not_offered';
-  if (image !== undefined && !offer.images.includes(image)) return 'no_such_image';
+  if (image !== undefined && !offer.images.includes(image) && !mayNameAny(job, offer)) return 'no_such_image';
   if (missingFor(job, offer).length > 0) return 'not_enough_resources';
   if (offer.egress !== 'any' && !egress.every((host) => offer.egress.includes(host))) return 'host_not_allowed';
   return null;
+}
+
+/** The donor takes any public image for this project's commands, but not for a job with a GPU. */
+function mayNameAny(job: JobView, offer: CheckedOffer): boolean {
+  const { gpu, gpus } = job.needs.resources;
+  return job.run.kind === 'command' && gpu !== true && (gpus ?? []).length === 0 && offer.any_image?.includes(job.project) === true;
 }
 
 type Needed = JobView['needs']['resources'];
