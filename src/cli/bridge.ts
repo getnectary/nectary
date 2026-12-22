@@ -13,7 +13,7 @@ import { serveMcp } from '../bridge/index.ts';
 import { flags, isMain, onSignal } from './common.ts';
 import { DEFAULT_DIR, openBridge } from './project.ts';
 
-async function main(argv: string[]): Promise<void> {
+export async function main(argv: string[]): Promise<void> {
   const values = flags(argv, {
     node: { type: 'string' },
     dir: { type: 'string', default: DEFAULT_DIR },

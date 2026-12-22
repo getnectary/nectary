@@ -215,7 +215,7 @@ function replace(path: string, text: string): void {
 
 const USAGE = 'usage: node src/cli/image.ts build | save <file> | load <file>   [--policy policy.json]';
 
-function main(argv: string[]): void {
+export function main(argv: string[]): void {
   try {
     const { values, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { policy: { type: 'string', default: 'policy.json' }, docker: { type: 'string', default: 'docker' } } });
     const [what, file, ...more] = positionals;

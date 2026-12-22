@@ -13,6 +13,7 @@
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { readFileSync } from 'node:fs';
+import type { ParseArgsConfig } from 'node:util';
 import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Store } from '../node/index.ts';
 import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
@@ -94,19 +95,21 @@ export function parseAdmitted(text: string): Admitted {
   return { projects: list('projects'), donors: list('donors') };
 }
 
-async function main(argv: string[]): Promise<void> {
-  const values = flags(argv, {
-    listen: { type: 'string', default: '127.0.0.1:7070' },
-    project: { type: 'string', multiple: true, default: [] },
-    donor: { type: 'string', multiple: true, default: [] },
-    store: { type: 'string', default: 'nectary-node.db' },
-    admitted: { type: 'string' },
-    'admitted-every-ms': { type: 'string' },
-    plain: { type: 'boolean', default: false },
-    'public-url': { type: 'string', multiple: true, default: [] },
-    'tls-cert': { type: 'string' },
-    'tls-key': { type: 'string' },
-  });
+export const OPTIONS = {
+  listen: { type: 'string', default: '127.0.0.1:7070' },
+  project: { type: 'string', multiple: true, default: [] },
+  donor: { type: 'string', multiple: true, default: [] },
+  store: { type: 'string', default: 'nectary-node.db' },
+  admitted: { type: 'string' },
+  'admitted-every-ms': { type: 'string' },
+  plain: { type: 'boolean', default: false },
+  'public-url': { type: 'string', multiple: true, default: [] },
+  'tls-cert': { type: 'string' },
+  'tls-key': { type: 'string' },
+} as const satisfies ParseArgsConfig['options'];
+
+export async function main(argv: string[]): Promise<void> {
+  const values = flags(argv, OPTIONS);
   const match = /^(.+):(\d+)$/.exec(values.listen);
   if (match === null) fail('--listen takes host:port');
   const keys = [...values.project, ...values.donor];

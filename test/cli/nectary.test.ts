@@ -1,0 +1,143 @@
+// `nectary` as its users run it: real processes, each over a home folder of its own.
+
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const NECTARY = join(import.meta.dirname, '..', '..', 'src', 'cli', 'nectary.ts');
+const URL_HERE = 'http://127.0.0.1:1';
+
+const dirs: string[] = [];
+const running: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of running.splice(0)) child.kill('SIGKILL');
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function folder(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'nectary-one-')));
+  dirs.push(dir);
+  return dir;
+}
+
+function nectary(args: string[], cwd = tmpdir()) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [NECTARY, ...args], { cwd, encoding: 'utf8', timeout: 20_000 });
+  return { code: status, out: stdout, err: stderr };
+}
+
+/** Starts a command that goes on, and waits for the line that says it is up. */
+function up(program: string, args: string[], pattern: RegExp): Promise<{ child: ChildProcess; line: string }> {
+  const child = spawn(process.execPath, [program, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  running.push(child);
+  return new Promise((resolve, reject) => {
+    let said = '';
+    const hear = (data: Buffer): void => {
+      said += data.toString();
+      const line = said.split('\n').find((candidate) => pattern.test(candidate));
+      if (line !== undefined) resolve({ child, line });
+    };
+    child.stdout!.on('data', hear);
+    child.stderr!.on('data', hear);
+    child.on('exit', (code) => reject(new Error(`ended with ${code}: ${said}`)));
+  });
+}
+
+const stopped = (child: ChildProcess): Promise<void> => new Promise((resolve) => (child.on('exit', () => resolve()), child.kill('SIGTERM')));
+const json = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+
+describe('nectary, one command for every piece', () => {
+  it('a donor and a node set up from nothing, called through a link, run a job; the second start needs no flags', async () => {
+    const home = folder();
+    const repo = folder();
+    const link = join(folder(), 'nectary');
+    symlinkSync(NECTARY, link);
+    const first = await up(link, ['node', '--home', home, '--listen', '127.0.0.1:0', '--plain'], /listening on/);
+    const url = first.line.slice(first.line.indexOf('http'));
+
+    const made = nectary(['donor', '--home', home, '--node', url]);
+    expect(made.code).toBe(0);
+    const donor = /ed25519:\S+/.exec(made.out)![0];
+    const jobs = (...args: string[]) => nectary(['jobs', ...args, '--node', url, '--donor', donor], repo);
+    // Makes the project's key; the node does not let it in yet.
+    expect(jobs('workers').code).toBe(2);
+    const bridge = spawnSync(process.execPath, [link, 'bridge', '--node', url, '--donor', donor], { cwd: repo, input: '', encoding: 'utf8', timeout: 20_000 });
+    const project = /ed25519:\S+/.exec(bridge.stderr)![0];
+
+    writeFileSync(join(home, 'node', 'admitted.json'), JSON.stringify({ projects: [project], donors: [donor] }));
+    const policy = join(home, 'donor', 'policy.json');
+    writeFileSync(policy, JSON.stringify({ ...json(policy), projects: { [project]: { kinds: ['command'], sandboxes: ['host'] } } }));
+    await stopped(first.child);
+    const port = new URL(url).port;
+    await up(link, ['node', '--home', home, '--listen', `127.0.0.1:${port}`, '--plain'], /listening on/);
+    await up(link, ['donor', '--home', home, '--claim-every-ms', '100', '--plain'], new RegExp(`working for ${url}`));
+
+    // The bridge left the node and the donor in the project: no flags here either.
+    const id = nectary(['jobs', 'start', '--', 'echo', 'hello'], repo).out.trim();
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    expect(nectary(['jobs', 'wait', id, '--max-s', '15'], repo).code).toBe(0);
+    expect(nectary(['jobs', 'result', id], repo).out).toContain('hello');
+    expect(json(join(home, 'donor', 'donor.json'))).toEqual({ node: url });
+  }, 60_000);
+
+  it('the first start of a donor makes a key and a policy that lets nobody in, both its owner\'s alone, and a second one changes neither', () => {
+    const home = folder();
+    const dir = join(home, 'donor');
+    expect(nectary(['donor', '--home', home])).toMatchObject({ code: 2, err: expect.stringContaining('--node <url> is required the first time') });
+    expect(nectary(['donor', '--home', home, '--node', URL_HERE]).out).toMatch(/works for nobody yet/);
+    expect(json(join(dir, 'policy.json'))).toMatchObject({ projects: {}, adapters: [], egress: [], slots: 1 });
+    for (const file of ['donor.key', 'policy.json', 'donor.json']) expect(statSync(join(dir, file)).mode & 0o077, file).toBe(0);
+    const before = readFileSync(join(dir, 'donor.key'), 'utf8');
+    rmSync(join(dir, 'policy.json'));
+    nectary(['donor', '--home', home]);
+    expect(readFileSync(join(dir, 'donor.key'), 'utf8')).toBe(before);
+  });
+
+  it('flags are remembered with whole paths, a new one takes the place of the old, and the ones for one start are not', () => {
+    const home = folder();
+    const cwd = folder();
+    const file = join(home, 'donor', 'donor.json');
+    nectary(['donor', '--home', home, '--node', URL_HERE, '--policy', 'mine.json', '--claude', 'claude-2', '--plain', '--claim-every-ms', '5'], cwd);
+    expect(json(file)).toEqual({ node: URL_HERE, policy: join(cwd, 'mine.json'), claude: 'claude-2' });
+    expect(existsSync(join(cwd, 'mine.json'))).toBe(true);
+    rmSync(join(cwd, 'mine.json'));
+    nectary(['donor', '--home', home, '--node', 'http://127.0.0.1:2']);
+    expect(json(file)).toEqual({ node: 'http://127.0.0.1:2', policy: join(cwd, 'mine.json'), claude: 'claude-2' });
+  });
+
+  it('a settings file with what is not a flag, or not of its kind, is refused by name', () => {
+    const home = folder();
+    mkdirSync(join(home, 'donor'));
+    for (const [text, why] of [['{"nod": "x"}', '"nod" is not a flag'], ['{"node": 7}', '"node" must be a string'], ['{"plain": true}', '"plain" is not a flag'], ['[]', 'not a list of flags'], ['{', 'donor.json']] as const) {
+      writeFileSync(join(home, 'donor', 'donor.json'), text);
+      expect(nectary(['donor', '--home', home]), text).toMatchObject({ code: 2, err: expect.stringContaining(why) });
+    }
+  });
+
+  it('the env file of an agent CLI beside the policy is used, and said, so the CLI never works with another login unnoticed', () => {
+    const home = folder();
+    nectary(['donor', '--home', home, '--node', URL_HERE]);
+    writeFileSync(join(home, 'donor', 'claude.env'), 'A=b\n', { mode: 0o644 });
+    // Others can read it: the donor refuses to start, which shows the file reached it.
+    const refused = nectary(['donor', '--home', home]);
+    expect(refused).toMatchObject({ code: 2, err: expect.stringMatching(/claude gets the variables of .*claude\.env[\s\S]*others can read it/) });
+  });
+
+  it('keys given to a node go into its list the first time; later they are refused, so none comes back that was taken out', async () => {
+    const home = folder();
+    const key = `ed25519:${'A'.repeat(43)}`;
+    const { child } = await up(NECTARY, ['node', '--home', home, '--listen', '127.0.0.1:0', '--plain', '--donor', key], /listening on/);
+    await stopped(child);
+    expect(json(join(home, 'node', 'admitted.json'))).toEqual({ projects: [], donors: [key] });
+    expect(json(join(home, 'node', 'node.json'))).toEqual({ listen: '127.0.0.1:0' });
+    expect(nectary(['node', '--home', home, '--donor', key])).toMatchObject({ code: 2, err: expect.stringContaining('add them there') });
+  });
+
+  it('says which commands there are, and refuses any other', () => {
+    expect(nectary(['--help'])).toMatchObject({ code: 0, out: expect.stringContaining('Usage: nectary <command>') });
+    expect(nectary([]).code).toBe(2);
+    expect(nectary(['jobs', '--help']).out).toMatch(/^Usage: nectary jobs <command>/);
+    expect(nectary(['fly'])).toMatchObject({ code: 2, err: expect.stringContaining('no command fly') });
+  });
+});

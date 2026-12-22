@@ -49,12 +49,13 @@ function parse(args: string[]) {
   }
 }
 
-async function main(argv: string[]): Promise<void> {
+/** `called`: how its user started it, for the help. */
+export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Promise<void> {
   // What follows `--` is the job's own command: none of it is a flag of this one.
   const at = argv.indexOf('--');
   const { values, positionals } = parse(at < 0 ? argv : argv.slice(0, at));
   if (values.help || argv.length === 0) {
-    process.stdout.write(COMMANDS_HELP);
+    process.stdout.write(COMMANDS_HELP.replace('node src/cli/jobs.ts', called));
     process.exitCode = values.help ? 0 : 2;
     return;
   }

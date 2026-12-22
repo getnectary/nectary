@@ -6,6 +6,9 @@ owner, one office network.
 
 Nothing here is installed: the three programs run from a copy of this repository with Node 22.
 
+The commands below name every file. `node src/cli/nectary.ts node|donor|bridge|jobs` starts the same programs, keeps the files
+of the node and the donor in `~/.nectary` and remembers their flags after the first time (`--help`).
+
 ## 1. A certificate for the node
 
 Off `127.0.0.1` the node speaks TLS only. With no public name for the machine, an authority of the owner's own does:

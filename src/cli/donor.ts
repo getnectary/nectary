@@ -18,6 +18,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
+import type { ParseArgsConfig } from 'node:util';
 import {
   agentToolsFor,
   ANY_COMMAND,
@@ -244,25 +245,27 @@ function readEnvFile(path: string | undefined): Record<string, string> {
   }
 }
 
-async function main(argv: string[]): Promise<void> {
-  const values = flags(argv, {
-    node: { type: 'string' },
-    key: { type: 'string', default: 'donor.key' },
-    policy: { type: 'string', default: 'policy.json' },
-    runner: { type: 'string' },
-    work: { type: 'string', default: 'nectary-work' },
-    claude: { type: 'string', default: 'claude' },
-    'claude-permission-mode': { type: 'string', default: 'acceptEdits' },
-    'claude-env': { type: 'string' },
-    'claude-config-dir': { type: 'string' },
-    kimi: { type: 'string', default: 'kimi' },
-    'kimi-env': { type: 'string' },
-    codex: { type: 'string', default: 'codex' },
-    'codex-env': { type: 'string' },
-    plain: { type: 'boolean', default: false },
-    'claim-every-ms': { type: 'string' },
-    'beat-every-ms': { type: 'string' },
-  });
+export const OPTIONS = {
+  node: { type: 'string' },
+  key: { type: 'string', default: 'donor.key' },
+  policy: { type: 'string', default: 'policy.json' },
+  runner: { type: 'string' },
+  work: { type: 'string', default: 'nectary-work' },
+  claude: { type: 'string', default: 'claude' },
+  'claude-permission-mode': { type: 'string', default: 'acceptEdits' },
+  'claude-env': { type: 'string' },
+  'claude-config-dir': { type: 'string' },
+  kimi: { type: 'string', default: 'kimi' },
+  'kimi-env': { type: 'string' },
+  codex: { type: 'string', default: 'codex' },
+  'codex-env': { type: 'string' },
+  plain: { type: 'boolean', default: false },
+  'claim-every-ms': { type: 'string' },
+  'beat-every-ms': { type: 'string' },
+} as const satisfies ParseArgsConfig['options'];
+
+export async function main(argv: string[]): Promise<void> {
+  const values = flags(argv, OPTIONS);
   if (values.node === undefined) fail('--node <url> is required');
   const { key, box } = loadIdentity(values.key, systemRandom);
   if (values.runner === undefined) {
@@ -324,6 +327,7 @@ async function main(argv: string[]): Promise<void> {
     runner = ((await import(pathToFileURL(resolve(values.runner)).href)) as { default: RunnerFactory }).default;
   }
   process.stdout.write(`nectary donor ${key.id} working for ${values.node}\n`);
+  if (Object.keys(file.current.projects).length === 0) onProblem(`it takes no job yet: ${values.policy} names no project`);
   let contact: ReturnType<typeof watchLink>['contact'] | null = null;
   const node = values.node;
   const { donor, stop } = startDonor({
