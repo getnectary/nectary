@@ -5,7 +5,7 @@
 // 1 h at most); the next run that gets through resets it. Not logged in: out until the donor
 // restarts, since only a person can log the CLI in again.
 
-import type { Reason } from '../protocol/index.ts';
+import type { SealedReason } from '../protocol/index.ts';
 
 export type PauseWhy = 'rate_limited' | 'not_logged_in';
 
@@ -25,7 +25,7 @@ export class AdapterPauses {
   private readonly strikes = new Map<string, number>();
 
   /** What a run's failure reason means for its adapter. Other reasons change nothing. */
-  note(adapter: string, reason: Reason | undefined, nowMs: number): void {
+  note(adapter: string, reason: SealedReason | undefined, nowMs: number): void {
     if (reason === 'cli_not_logged_in') {
       this.pauses.set(adapter, { adapter, why: 'not_logged_in', until_ms: null });
     } else if (reason === 'provider_rate_limited') {

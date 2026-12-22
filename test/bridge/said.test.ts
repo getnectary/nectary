@@ -95,7 +95,7 @@ describe('what a donor wrote', () => {
     // The donor names its file, and writes the rest, as it likes: it signs its own result.
     const [record] = w.store.listResults(project.id, job_id);
     const jobKey = project.secrets.jobKey(job_id);
-    const { payload, refs } = openResult(record!.envelope, jobKey, false);
+    const { payload, refs } = openResult(record!.envelope, jobKey);
     const file = payload.files[0]!;
     const name = 'report\u202e.txt';
     const message = `first\n${dirty}\n${'m'.repeat(5_000)}`;

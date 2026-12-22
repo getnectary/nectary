@@ -41,7 +41,7 @@ export function sealerFor(...donors: TestKey[]): Sealer {
       return envelope;
     },
     followup(draft, signer, random) {
-      const envelope = signFollowup(draft, false, signer, signer.secrets, random);
+      const envelope = signFollowup(draft, signer, signer.secrets, random);
       followups.set(`${draft.job_id} ${draft.seq}`, payloadSha(envelope));
       return envelope;
     },

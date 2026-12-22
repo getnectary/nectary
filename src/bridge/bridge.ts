@@ -32,6 +32,7 @@ import {
   type SealedReason,
   type RetryPolicy,
   type Run,
+  SUPPORTED_TYPES,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
@@ -245,8 +246,6 @@ interface Started {
   blobs: Map<string, Body>;
   /** The sealed blob of each blob input, by its clear hash. */
   refs: Map<string, BlobRef>;
-  /** Sent in clear, before jobs were sealed: its follow-ups and results are clear too. */
-  clear: boolean;
   /** Follow-ups sent, by seq. */
   followups: Map<number, { text: string; envelope: Envelope }>;
   /** Restarts made by `send` or `status`, by seq and text, so a repeat gets the same new job. */
@@ -406,7 +405,7 @@ export class Bridge {
     const job = checkJob(draft);
     checkPlace(job);
     const envelope = sealJob(job, refs, this.key, this.secrets, this.random);
-    return { job, envelope, sha256: payloadSha(envelope), blobs, refs, clear: false, ...fresh() };
+    return { job, envelope, sha256: payloadSha(envelope), blobs, refs, ...fresh() };
   }
 
   /** Uploads first, so the node never sees a job naming blobs it lacks; then the job itself. */
@@ -483,7 +482,7 @@ export class Bridge {
     let donor: KeyId;
     try {
       const opened = open(last);
-      if (opened.kind !== 'result' && opened.kind !== 'sealed_result') return;
+      if (opened.kind !== 'sealed_result') return;
       // Of this very job: a result of another one, stored under this, says nothing of who ended it.
       if (opened.payload.job_id !== job.job_id || opened.payload.job_sha256 !== entry.sha256) return;
       ({ donor } = opened.payload);
@@ -583,9 +582,8 @@ export class Bridge {
     return this.opened(status).worker?.progress?.tail ?? '';
   }
 
-  /** A job this bridge does not know is taken for sealed: every job it starts is. */
   private opened(status: JobStatus): ReturnType<typeof openStatus> {
-    return openStatus(status, this.secrets, this.started.get(status.job_id)?.clear !== true);
+    return openStatus(status, this.secrets);
   }
 
   private async view(status: JobStatus, limitMs = this.readMs): Promise<JobView> {
@@ -779,7 +777,7 @@ export class Bridge {
   }
 
   private verify(entry: Started, envelope: Envelope): Omit<Verified, 'aside'> {
-    const opened = openResult(envelope, this.secrets.jobKey(entry.job.job_id), entry.clear);
+    const opened = openResult(envelope, this.secrets.jobKey(entry.job.job_id));
     const { payload, sha256, refs } = opened;
     if (payload.job_id !== entry.job.job_id || payload.job_sha256 !== entry.sha256) {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another job');
@@ -841,7 +839,6 @@ export class Bridge {
               instructions: text,
               expires_at_ms: this.clock.nowMs() + this.expiresInMs,
             },
-            entry.clear,
             this.key,
             this.secrets,
             this.random,
@@ -1089,6 +1086,15 @@ export class Bridge {
     return { version: 1, jobs, requests, forgotten: [...this.forgotten], ...(aside.length === 0 ? {} : { aside }) };
   }
 
+  /** False, saying so, for a job of a version this bridge does not speak: the next write leaves it out. */
+  private speaks(envelope: Envelope): boolean {
+    if (SUPPORTED_TYPES.includes(envelope.type)) return true;
+    // Unsigned and unchecked: only to name it.
+    const said = /"job_id":"([0-9a-f]{32})"/.exec(Buffer.from(String(envelope.payload), 'base64url').toString('utf8'))?.[1];
+    this.onProblem(`job ${said ?? '(unknown)'} of the journal is of a version this bridge does not speak (${String(envelope.type)}): left out, start it again`);
+    return false;
+  }
+
   /**
    * Takes in a saved state: at start, and before each write, what another bridge on the same
    * journal wrote. A job is never dropped, only added to: restarts, successors and requests are
@@ -1096,7 +1102,8 @@ export class Bridge {
    * it over; a job either closed is forgotten by both. Every saved envelope is checked again: a
    * journal is a file anyone with access could edit.
    */
-  private absorb(saved: SavedState): void {
+  private absorb(state: SavedState): void {
+    const saved = { ...state, jobs: state.jobs.filter((job) => this.speaks(job.envelope)) };
     const closedThere = saved.jobs.filter((job) => job.closed === true).flatMap((job) => jobIdOr(job.envelope));
     // What the other bridge forgot and this one did not goes before this one's own, which are newer.
     const theirs = [...new Set([...(saved.forgotten ?? []), ...closedThere])].filter((jobId) => !this.forgotten.includes(jobId));
@@ -1189,7 +1196,7 @@ export class Bridge {
           details: { job_id: head.job_id, project: head.project },
         });
       }
-      const { job: payload, sha256, refs, clear } = openJob(job.envelope, this.secrets);
+      const { job: payload, sha256, refs } = openJob(job.envelope, this.secrets);
       if (payload.project !== this.key.id) {
         throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another project`, {
           details: { job_id: payload.job_id, project: payload.project },
@@ -1204,7 +1211,7 @@ export class Bridge {
           const body = this.journal!.getBlob(hash);
           if (body !== null && hashBody(body) === hash) blobs.set(hash, body);
         }
-        entry = { job: payload, envelope: job.envelope, sha256, blobs, refs, clear, ...fresh() };
+        entry = { job: payload, envelope: job.envelope, sha256, blobs, refs, ...fresh() };
         this.started.set(payload.job_id, entry);
       }
       for (const restart of job.restarts) if (!entry.restarts.has(restart.key)) entry.restarts.set(restart.key, restart.answer);

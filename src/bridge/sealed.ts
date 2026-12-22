@@ -34,7 +34,6 @@ import {
   type KeyWrap,
   type ProjectSecrets,
   type Result,
-  type SealedReason,
 } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 import { arriving, piecesOf, type Arriving, type Body, type JobStatus } from '../node/index.ts';
@@ -47,7 +46,7 @@ export interface BlobRef {
 }
 
 /** A result in clear, as the queen reads it. */
-export type ClearResult = Omit<Result, 'reason'> & { reason?: SealedReason };
+export type ClearResult = Result;
 
 /** Validates a job in clear and fills in its defaults. Throws `bad_request`, as signing it would. */
 export function checkJob(draft: JobDraft): Job {
@@ -163,8 +162,6 @@ export interface OpenedJob {
   sha256: string;
   /** The sealed blob of each blob input, by its clear hash. */
   refs: Map<string, BlobRef>;
-  /** A job sent before jobs were sealed: its follow-ups and results are clear too. */
-  clear: boolean;
 }
 
 /**
@@ -174,7 +171,6 @@ export interface OpenedJob {
  */
 export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
   const opened = open(envelope);
-  if (opened.kind === 'job') return { job: opened.payload, sha256: opened.sha256, refs: new Map(), clear: true };
   if (opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
   const sealed = opened.payload;
   const secret = openSecret('job', sealed.sealed, secrets.jobKey(sealed.job_id), PART.job(sealed.job_id));
@@ -199,13 +195,13 @@ export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
     donors,
     attempts,
   });
-  return { job, sha256: opened.sha256, refs, clear: false };
+  return { job, sha256: opened.sha256, refs };
 }
 
-/** Which job of which project a job envelope is, whichever way the job was sent. Throws as `open` does. */
+/** Which job of which project a job envelope is. Throws as `open` does. */
 export function jobHeadOf(envelope: unknown): { job_id: string; project: KeyId } {
   const opened = open(envelope);
-  if (opened.kind !== 'job' && opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
+  if (opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
   return { job_id: opened.payload.job_id, project: opened.payload.project };
 }
 
@@ -222,18 +218,16 @@ export interface FollowupDraft {
   expires_at_ms: number;
 }
 
-/** A follow-up as its job is: sealed, unless the job was sent in clear before jobs were sealed. */
-export function signFollowup(draft: FollowupDraft, clear: boolean, key: KeyPair, secrets: ProjectSecrets, random: Random): Envelope {
-  if (clear) return seal('followup', draft, key);
+export function signFollowup(draft: FollowupDraft, key: KeyPair, secrets: ProjectSecrets, random: Random): Envelope {
   const { job_id, project, seq, prev_result, instructions, expires_at_ms } = draft;
   const sealed = sealSecret('followup', { instructions }, secrets.jobKey(job_id), PART.followup(job_id, seq), random.bytes(12));
   return seal('sealed_followup', { job_id, project, seq, prev_result, sealed, expires_at_ms }, key);
 }
 
-/** Throws unless the envelope is a follow-up, of either kind. */
+/** Throws unless the envelope is a follow-up. */
 export function checkFollowup(envelope: unknown): void {
   const opened = open(envelope);
-  if (opened.kind !== 'followup' && opened.kind !== 'sealed_followup') {
+  if (opened.kind !== 'sealed_followup') {
     throw new NectaryError('bad_request', `expected a followup envelope, got ${opened.kind}`);
   }
 }
@@ -246,26 +240,24 @@ export function payloadSha(envelope: Envelope): string {
 export interface OpenedResult {
   payload: ClearResult;
   sha256: string;
-  /** The sealed blob of each file, by name. Empty for a clear result. */
+  /** The sealed blob of each file, by name. */
   refs: Map<string, BlobRef>;
   /** The follow-up the donor says it answered, when it says. */
   followup_sha256: string | null;
 }
 
 /**
- * Checks a result's signature and opens it. `clear`: the job was sent in clear, so its results
- * are too; any other job takes sealed results only. Throws `bad_signature` when it does not
- * verify or open, `hash_mismatch` when its sealed part is not what its clear part names.
+ * Checks a result's signature and opens it. Throws `bad_signature` when it does not verify or open,
+ * `hash_mismatch` when its sealed part is not what its clear part names.
  */
-export function openResult(envelope: unknown, jobKey: Uint8Array, clear: boolean): OpenedResult {
+export function openResult(envelope: unknown, jobKey: Uint8Array): OpenedResult {
   let opened;
   try {
-    opened = clear ? openAs('result', envelope) : openAs('sealed_result', envelope);
+    opened = openAs('sealed_result', envelope);
   } catch (thrown) {
     const why = thrown instanceof Error ? thrown.message : String(thrown);
     throw new NectaryError('bad_signature', `a result of the job does not verify: ${why}`);
   }
-  if (opened.kind === 'result') return { payload: opened.payload, sha256: opened.sha256, refs: new Map(), followup_sha256: null };
   const result = opened.payload;
   let secret;
   try {
@@ -341,16 +333,16 @@ export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, 
 
 /**
  * A status as the project reads it: with what the work last printed in clear, whether it runs or a donor holds it and says why.
- * `unsigned` is a tail that came in clear for a job that is sealed (`sealed`, the default): the node could have
- * written it, so it is not the job's output and is given apart.
+ * `unsigned` is a tail that came in clear: every job is sealed, so the node could have written it. It is
+ * not the job's output and is given apart.
  */
-export function openStatus(status: JobStatus, secrets: ProjectSecrets, sealed = true): JobStatus & { unsigned?: string } {
+export function openStatus(status: JobStatus, secrets: ProjectSecrets): JobStatus & { unsigned?: string } {
   const { worker } = status;
   if (worker?.progress === null || worker?.progress === undefined) return status;
   const { sealed_tail, tail, ...progress } = worker.progress;
   if (sealed_tail !== undefined) {
     return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.donor) } } };
   }
-  if (!sealed || tail === undefined || tail === '') return status;
+  if (tail === undefined || tail === '') return status;
   return { ...status, worker: { ...worker, progress }, unsigned: tail };
 }

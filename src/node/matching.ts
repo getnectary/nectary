@@ -80,7 +80,7 @@ export function keptFor(store: Store, job: JobRecord, nowMs: number, leaseMs: nu
 export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitReason | null {
   if (job.donors.deny.includes(donor)) return 'denied_by_job';
   // A donor the job was not sealed for could only refuse it, and use up an attempt.
-  if (job.sealed_for !== null && !job.sealed_for.includes(donor)) return 'denied_by_job';
+  if (!job.sealed_for.includes(donor)) return 'denied_by_job';
   if (job.donors.allow.length > 0 && !job.donors.allow.includes(donor)) return 'denied_by_job';
   if (!offer.projects.includes(job.project)) return 'project_not_accepted';
   if (!offer.kinds.includes(job.run.kind)) return 'kind_not_offered';

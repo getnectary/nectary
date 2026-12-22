@@ -4,16 +4,16 @@ import {
   JobSchema,
   REASONS_BY_STATUS,
   RESULT_STATUSES,
-  ResultSchema,
+  ResultSecretSchema,
+  SealedResultSchema,
   isSafeRelativePath,
   keyPairFromSeed,
 } from '../../src/protocol/index.ts';
-import { SeededRandom, agentJob, commandJob, doneResult } from '../../src/testkit/index.ts';
+import { SeededRandom, agentJob, commandJob } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(1);
 const project = keyPairFromSeed(random.bytes(32));
 const donor = keyPairFromSeed(random.bytes(32));
-const jobRef = { job_id: 'c'.repeat(32), sha256: 'd'.repeat(64) };
 
 describe('safe relative paths', () => {
   it.each(['a', 'a/b.txt', 'dir.with.dots/file', 'ünïcode/ñ', '...', 'a/..b'])('accepts %j', (path) => {
@@ -115,39 +115,30 @@ describe('job', () => {
 });
 
 describe('result', () => {
-  it('accepts a done result and fills in defaults', () => {
-    const result = ResultSchema.parse(doneResult(donor, jobRef, { files: undefined }));
-    expect(result.files).toEqual([]);
-    expect(result.claimed).toEqual({});
-    expect(result.timings).toEqual({});
-  });
-
   it('gives every status its own closed list of reasons, with no reason in two lists', () => {
     expect(Object.keys(REASONS_BY_STATUS).sort()).toEqual([...RESULT_STATUSES].sort());
     expect(new Set(ALL_REASONS).size).toBe(ALL_REASONS.length);
   });
 
+  const clear = { job_id: 'c'.repeat(32), job_sha256: 'd'.repeat(64), seq: 0, donor: donor.id, started_at_ms: 1, finished_at_ms: 2 };
+
   it('accepts each reason only under its own status', () => {
     for (const status of RESULT_STATUSES) {
       for (const reason of ALL_REASONS) {
         const belongs = (REASONS_BY_STATUS[status] as readonly string[]).includes(reason);
-        const parsed = ResultSchema.safeParse(doneResult(donor, jobRef, { status, reason }));
-        expect(parsed.success, `${status} + ${reason}`).toBe(belongs);
+        expect(SealedResultSchema.safeParse({ ...clear, status, reason }).success, `${status} + ${reason}`).toBe(belongs);
       }
     }
   });
 
-  it('rejects a reason on done and a missing reason elsewhere', () => {
-    expect(ResultSchema.safeParse(doneResult(donor, jobRef, { reason: 'wall_time' })).success).toBe(false);
-    expect(ResultSchema.safeParse(doneResult(donor, jobRef, { status: 'failed' })).success).toBe(false);
+  it('rejects an unknown sandbox', () => {
+    expect(SealedResultSchema.safeParse({ ...clear, status: 'done', sandbox: 'docker' }).success).toBe(true);
+    expect(SealedResultSchema.safeParse({ ...clear, status: 'done', sandbox: 'vm' }).success).toBe(false);
   });
 
-  it.each([
-    ['a file outside out/', { files: [{ name: '../secret', size: 1, sha256: 'a'.repeat(64) }] }],
-    ['two files with one name', { files: [1, 2].map(() => ({ name: 'x', size: 1, sha256: 'a'.repeat(64) })) }],
-    ['finishing before starting', { started_at_ms: 10, finished_at_ms: 9 }],
-    ['an unknown sandbox', { sandbox: 'vm' as never }],
-  ])('rejects %s', (_name, change) => {
-    expect(ResultSchema.safeParse(doneResult(donor, jobRef, change)).success).toBe(false);
+  it('rejects a file outside out/, which only the sealed part names', () => {
+    const file = { size: 1, sha256: 'a'.repeat(64), stored: 'b'.repeat(64), key: 'A'.repeat(43) };
+    expect(ResultSecretSchema.safeParse({ files: [{ ...file, name: 'summary.md' }] }).success).toBe(true);
+    expect(ResultSecretSchema.safeParse({ files: [{ ...file, name: '../secret' }] }).success).toBe(false);
   });
 });

@@ -2,8 +2,8 @@
 // really signed, or throw a NectaryError. Any other exception is a bug: it would crash a handler.
 
 import { describe, expect, it } from 'vitest';
-import { NectaryError, keyPairFromSeed, open, seal, signBytes, utf8, type Envelope } from '../../src/protocol/index.ts';
-import { SeededRandom, agentJob, commandJob, doneResult } from '../../src/testkit/index.ts';
+import { NectaryError, open, seal, signBytes, utf8, type Envelope } from '../../src/protocol/index.ts';
+import { SeededRandom, agentJob, commandJob, doneResult, newKeyPair, sealerFor } from '../../src/testkit/index.ts';
 
 const SEEDS = [1, 2, 3, 4, 5];
 const ROUNDS = 400;
@@ -28,7 +28,7 @@ function junk(random: SeededRandom, depth = 0): unknown {
     case 0: return null;
     case 1: return random.int(1000) - 500;
     case 2: return random.float() < 0.5;
-    case 3: return mutateText('nectary/job.v1', random);
+    case 3: return mutateText('nectary/job.v2', random);
     case 4: return '';
     case 5: return undefined;
     case 6: return Array.from({ length: random.int(4) }, () => junk(random, depth + 1));
@@ -41,13 +41,15 @@ function junk(random: SeededRandom, depth = 0): unknown {
 
 describe.each(SEEDS)('fuzz, seed %i', (seed) => {
   const random = new SeededRandom(seed);
-  const project = keyPairFromSeed(random.bytes(32));
-  const donor = keyPairFromSeed(random.bytes(32));
+  const project = newKeyPair(random);
+  const donor = newKeyPair(random);
+  const sealed = sealerFor(donor);
+  const command = commandJob(project, random);
   const originals: Envelope[] = [
-    seal('job', agentJob(project, random), project),
-    seal('job', commandJob(project, random), project),
+    sealed('job', agentJob(project, random), project),
+    sealed('job', command, project),
     seal('cancel', { job_id: 'c'.repeat(32), project: project.id, reason: 'no longer needed' }, project),
-    seal('result', doneResult(donor, { job_id: 'c'.repeat(32), sha256: 'd'.repeat(64) }), donor),
+    sealed('result', doneResult(donor, { job_id: command.job_id, sha256: 'd'.repeat(64) }), donor),
   ];
 
   it('a damaged envelope is never accepted and never crashes', () => {
@@ -73,12 +75,12 @@ describe.each(SEEDS)('fuzz, seed %i', (seed) => {
   });
 
   it('a correctly signed but malformed payload never crashes', () => {
-    const valid = JSON.stringify(agentJob(project, random));
+    const valid = JSON.stringify(open(sealed('job', agentJob(project, random), project)).payload);
     for (let round = 0; round < ROUNDS; round++) {
       const body = random.float() < 0.5 ? mutateText(valid, random) : JSON.stringify(junk(random) ?? null);
       try {
-        const opened = open(signBytes('nectary/job.v1', utf8(body), project));
-        // A mutation can leave the job valid (a changed letter in the instructions). Then it must
+        const opened = open(signBytes('nectary/job.v2', utf8(body), project));
+        // A mutation can leave the job valid (a changed letter in the sealed part). Then it must
         // still be a job signed by this project.
         expect(opened.key).toBe(project.id);
       } catch (error) {

@@ -129,12 +129,12 @@ describe('a sealed job', () => {
     expect(job.needs.sandbox).toBe('docker');
   });
 
-  it('is its own type on the wire, and is not taken for a clear job', () => {
+  it('is its own type on the wire, and is not taken for a follow-up', () => {
     const envelope = seal('sealed_job', sealedJob(), project);
     expect(envelope.type).toBe('nectary/job.v2');
     expect(open(envelope).kind).toBe('sealed_job');
-    expect(codeOf(() => openAs('job', envelope))).toBe('bad_request');
-    expect(codeOf(() => open({ ...envelope, type: 'nectary/job.v1' }))).toBe('bad_signature');
+    expect(codeOf(() => openAs('sealed_followup', envelope))).toBe('bad_request');
+    expect(codeOf(() => open({ ...envelope, type: 'nectary/followup.v2' }))).toBe('bad_signature');
   });
 
   it('must be signed by its project', () => {

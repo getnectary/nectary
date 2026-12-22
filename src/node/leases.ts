@@ -231,9 +231,6 @@ export class Leases {
     if (payload.job_id !== lease.job_id || payload.job_sha256 !== job.sha256) {
       throw new NectaryError('bad_request', 'the result answers another job');
     }
-    if (payload.sealed !== (jobPayload(job).sealed_for !== null)) {
-      throw new NectaryError('bad_request', 'a result is sealed if and only if its job is');
-    }
 
     const earlier = this.store
       .listResults(lease.project, lease.job_id)

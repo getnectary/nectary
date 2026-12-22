@@ -11,21 +11,15 @@ import { isKeyId, verify, type KeyId, type KeyPair } from './keys.ts';
 import { CLOCK_SKEW_MS, MAX_PAYLOAD_BYTES } from './limits.ts';
 import {
   CancelSchema,
-  FollowupSchema,
   FollowupSecretSchema,
-  JobSchema,
   JobSecretSchema,
-  ResultSchema,
   ResultSecretSchema,
   SealedFollowupSchema,
   SealedJobSchema,
   SealedResultSchema,
   type Cancel,
-  type Followup,
   type FollowupSecret,
-  type Job,
   type JobSecret,
-  type Result,
   type ResultSecret,
   type SealedFollowup,
   type SealedJob,
@@ -35,10 +29,7 @@ import { openPart, sealPart } from './sealing.ts';
 
 /** `signer` names the payload field that must equal the key that signed the envelope. */
 const KINDS = {
-  job: { type: 'nectary/job.v1', schema: JobSchema, signer: 'project' },
-  followup: { type: 'nectary/followup.v1', schema: FollowupSchema, signer: 'project' },
   cancel: { type: 'nectary/cancel.v1', schema: CancelSchema, signer: 'project' },
-  result: { type: 'nectary/result.v1', schema: ResultSchema, signer: 'donor' },
   sealed_job: { type: 'nectary/job.v2', schema: SealedJobSchema, signer: 'project' },
   sealed_followup: { type: 'nectary/followup.v2', schema: SealedFollowupSchema, signer: 'project' },
   sealed_result: { type: 'nectary/result.v2', schema: SealedResultSchema, signer: 'donor' },
@@ -49,10 +40,7 @@ export const ENVELOPE_KINDS = Object.keys(KINDS) as EnvelopeKind[];
 export const SUPPORTED_TYPES: string[] = ENVELOPE_KINDS.map((kind) => KINDS[kind].type);
 
 export interface PayloadByKind {
-  job: Job;
-  followup: Followup;
   cancel: Cancel;
-  result: Result;
   sealed_job: SealedJob;
   sealed_followup: SealedFollowup;
   sealed_result: SealedResult;

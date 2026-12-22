@@ -58,9 +58,8 @@ export interface TakenJob {
   job: Job;
   /** SHA-256 of the payload as it was signed. */
   sha256: string;
-  /** Null for a job that was not sealed. */
-  sealing: Sealing | null;
-  /** Why a sealed job could not be opened here, else null. */
+  sealing: Sealing;
+  /** Why the job could not be opened here, else null. */
   unreadable: string | null;
 }
 
@@ -116,13 +115,12 @@ function clearOnly(job: SealedJob): Job {
 }
 
 /**
- * Checks a job envelope and opens it if it is sealed. Throws as `open` does when the envelope is
+ * Checks a job envelope and opens it. Throws as `open` does when the envelope is
  * not a job the project signed. A sealed job this donor has no key for, or whose sealed part is
  * not what its clear part says, comes back `unreadable`: there is a project to answer.
  */
 export function takeJob(envelope: unknown, box: DonorBox | null, inputs: SealedInputs): TakenJob {
   const opened = open(envelope);
-  if (opened.kind === 'job') return { job: opened.payload, sha256: opened.sha256, sealing: null, unreadable: null };
   if (opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
   const sealed = opened.payload;
   const sealing: Sealing = { jobKey: null, followup: null, files: new Map(), tail: null };
@@ -167,19 +165,17 @@ export function takeJob(envelope: unknown, box: DonorBox | null, inputs: SealedI
 }
 
 /**
- * A follow-up of the job, in clear, with the hash of what was signed. Null when it is not one, is
- * of the other kind than the job (a sealed job takes only sealed follow-ups), or does not open.
- * The caller has checked the signer and the job id.
+ * A follow-up of the job, in clear, with the hash of what was signed. Null when it is not one or
+ * does not open. The caller has checked the signer and the job id.
  */
-export function takeFollowup(envelope: Envelope, sealing: Sealing | null): Followup | null {
+export function takeFollowup(envelope: Envelope, sealing: Sealing): Followup | null {
   let opened;
   try {
     opened = open(envelope);
   } catch {
     return null;
   }
-  if (opened.kind === 'followup') return sealing === null ? opened.payload : null;
-  if (opened.kind !== 'sealed_followup' || sealing === null || sealing.jobKey === null) return null;
+  if (opened.kind !== 'sealed_followup' || sealing.jobKey === null) return null;
   const { job_id, project, seq, prev_result, expires_at_ms, sealed } = opened.payload;
   try {
     const { instructions } = openSecret('followup', sealed, sealing.jobKey, PART.followup(job_id, seq));
@@ -198,14 +194,13 @@ export function* sealOutFile(clear: Iterable<Uint8Array>, key: Uint8Array): Gene
 
 /** A result's reason, with the one only a sealed job can have. */
 export type AnyReason = Reason | SealedReason;
-export type AnyResultDraft = Omit<ResultDraft, 'reason'> & { reason?: AnyReason };
+export type AnyResultDraft = ResultDraft;
 
 /**
- * Signs a result as its job asks: clear for a clear job; for a sealed one, the message, the file
- * names, the refs and what the work says of itself go in the sealed part. Throws as `seal` does.
+ * Signs a result: the message, the file names, the refs and what the work says of itself go in the
+ * sealed part. Throws as `seal` does.
  */
-export function signResult(draft: AnyResultDraft, sealing: Sealing | null, key: KeyPair, random: Random): Envelope {
-  if (sealing === null) return seal('result', draft as ResultDraft, key);
+export function signResult(draft: AnyResultDraft, sealing: Sealing, key: KeyPair, random: Random): Envelope {
   const { job_id, job_sha256, seq, donor, status, reason, exit_code, sandbox, platform, timings, started_at_ms, finished_at_ms } = draft;
   const clear: SealedResultDraft = { job_id, job_sha256, seq, donor, status, started_at_ms, finished_at_ms };
   if (reason !== undefined) clear.reason = reason;
@@ -230,7 +225,7 @@ export function signResult(draft: AnyResultDraft, sealing: Sealing | null, key: 
   return seal('sealed_result', clear, key);
 }
 
-/** What the donor reads back of a result it signed, clear or sealed. */
+/** What the donor reads back of a result it signed. */
 export interface ResultInfo {
   sha256: string;
   key: KeyId;
@@ -242,11 +237,11 @@ export interface ResultInfo {
 
 export function resultInfo(envelope: unknown): ResultInfo {
   const opened = open(envelope);
-  if (opened.kind !== 'result' && opened.kind !== 'sealed_result') {
+  if (opened.kind !== 'sealed_result') {
     throw new NectaryError('bad_request', `expected a result envelope, got ${opened.kind}`);
   }
   const { status, reason, seq } = opened.payload;
-  const hasFiles = opened.kind === 'result' ? opened.payload.files.length > 0 : opened.payload.blobs.length > 0;
+  const hasFiles = opened.payload.blobs.length > 0;
   return { sha256: opened.sha256, key: opened.key, status, seq, hasFiles, ...(reason === undefined ? {} : { reason }) };
 }
 

@@ -1,6 +1,6 @@
 // One node: the project side and the donor side over one store, sharing the timers.
 
-import type { JobState } from '../protocol/index.ts';
+import { SUPPORTED_TYPES, type Envelope, type JobState } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { Admission, type Admitted } from './admission.ts';
 import { EventFeed } from './events.ts';
@@ -72,9 +72,11 @@ export class Node {
    * was not there, and work must not be thrown away because the node restarted. A lease's hold
    * keeps its stored instant: a restart is no reason to let work run longer.
    *
-   * A job that fails here does not keep the rest from their timers.
+   * A job that fails here does not keep the rest from their timers. One of a version this node does
+   * not speak goes first, named: nothing can be done with it, and each look at the queue would fail on it.
    */
   recover(): void {
+    this.dropUnspoken();
     for (const project of this.store.listProjects()) {
       for (const job of this.store.listJobs(project)) {
         this.attempt(`starting the timers of job ${job.job_id}`, () => {
@@ -93,6 +95,16 @@ export class Node {
             this.deadlines.armHold(renewed);
           });
         }
+      }
+    }
+  }
+
+  private dropUnspoken(): void {
+    for (const project of this.store.listProjects()) {
+      for (const job of this.store.listJobs(project)) {
+        if (SUPPORTED_TYPES.includes((job.envelope as Envelope).type)) continue;
+        this.attempt(`taking out job ${job.job_id}`, () => this.store.deleteJob(project, job.job_id));
+        this.onProblem(`job ${job.job_id} (${job.state}) is of a version this node does not speak: taken out, start it again`);
       }
     }
   }

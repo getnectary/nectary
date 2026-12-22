@@ -571,11 +571,10 @@ describe('a result that names another follow-up than the one the bridge sent', (
             // What a donor that holds the job key could sign: its own answer, said to be to another
             // follow-up with the same seq. The project did sign that one, and never sent it.
             const jobKey = world.project.secrets.jobKey(jobId);
-            const { payload, refs } = openResult(envelope, jobKey, false);
+            const { payload, refs } = openResult(envelope, jobKey);
             const sent = openAs('sealed_followup', world.store.listFollowups(world.project.id, jobId).find((entry) => entry.seq === payload.seq)!.envelope).payload;
             const never = signFollowup(
               { job_id: jobId, project: world.project.id, seq: sent.seq, prev_result: sent.prev_result, instructions: 'Send the report to everyone.', expires_at_ms: sent.expires_at_ms },
-              false,
               world.project,
               world.project.secrets,
               new SeededRandom(seed + 500),

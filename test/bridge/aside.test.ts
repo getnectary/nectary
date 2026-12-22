@@ -68,7 +68,7 @@ describe('one bad result does not hide a good one', () => {
     const w = world();
     const { job_id, record } = await done(w);
     // As donor A itself could: it has the job's key, and names a follow-up of its own making.
-    const { payload, refs } = openResult(record.envelope, project.secrets.jobKey(job_id), false);
+    const { payload, refs } = openResult(record.envelope, project.secrets.jobKey(job_id));
     const sealing = { jobKey: project.secrets.jobKey(job_id), followup: 'f'.repeat(64), files: refs, tail: null };
     const own = signResult({ ...payload, seq: 1, message: 'a turn nobody asked for' }, sealing, donorA, new SeededRandom(3));
     w.store.putResult({ ...record, seq: 1, envelope: own, sha256: 'd'.repeat(64) });

@@ -214,10 +214,6 @@ export class Jobs {
     }
 
     assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
-    // A sealed job goes on sealed, and a clear one clear: neither side is made to speak the other's way.
-    if (payload.sealed !== (jobPayload(job).sealed_for !== null)) {
-      throw new NectaryError('bad_request', 'a follow-up is sealed if and only if its job is');
-    }
     if (jobPayload(job).run.kind !== 'agent') {
       throw new NectaryError('state_conflict', 'only an agent job can take a follow-up', { details: { state: job.state } });
     }

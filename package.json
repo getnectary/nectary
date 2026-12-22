@@ -5,6 +5,9 @@
   "engines": {
     "node": ">=22"
   },
+  "bin": {
+    "nectary": "src/cli/nectary.ts"
+  },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "typecheck": "tsc --noEmit",

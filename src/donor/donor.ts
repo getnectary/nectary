@@ -441,15 +441,21 @@ export class Donor {
     return record?.cli_out === true && record.over === true && (record.starts ?? 0) < job.attempts;
   }
 
-  /** Checks a job envelope and opens it if it is sealed, keeping what its result will be sealed with. */
+  /** Checks a job envelope and opens it, keeping what its result will be sealed with. */
   private open(envelope: unknown): ReturnType<typeof takeJob> {
     const taken = takeJob(envelope, this.box, this.inputs);
     const known = this.jobShas.get(taken.job.job_id);
     // Kept from the first time on: the follow-up being answered is noted there. Never for other bytes.
-    if (taken.sealing !== null && (known === undefined || known === taken.sha256) && !this.sealings.has(taken.job.job_id)) {
+    if ((known === undefined || known === taken.sha256) && !this.sealings.has(taken.job.job_id)) {
       this.sealings.set(taken.job.job_id, taken.sealing);
     }
     return taken;
+  }
+
+  private sealingOf(jobId: string): Sealing {
+    const sealing = this.sealings.get(jobId);
+    if (sealing === undefined) throw new NectaryError('internal', 'a job never opened here');
+    return sealing;
   }
 
   private remember(job: Job, sha256: string): void {
@@ -840,7 +846,7 @@ export class Donor {
           message: messageOf(thrown).slice(-SHORT_MESSAGE_CHARS),
           finished_at_ms: now,
         };
-        work.result = this.keep(work.job, signResult(draft, this.sealings.get(work.job.job_id) ?? null, this.key, this.random));
+        work.result = this.keep(work.job, signResult(draft, this.sealingOf(work.job.job_id), this.key, this.random));
         this.built(work, draft, startedAt);
         this.sendResult(work);
       } catch {
@@ -960,15 +966,15 @@ export class Donor {
       listed.reduce((sum, file) => sum + file.size, 0) <= left;
     if (!fits) return null;
     const out: Collected = { files: [], refs: [], unsaved: new Map() };
-    const sealing = this.sealings.get(work.job.job_id) ?? null;
+    const sealing = this.sealingOf(work.job.job_id);
     sealing?.files.clear();
     for (const { name } of listed) {
       try {
         const file = workspace.openOut(name, left);
         if (file === null) continue;
-        const { clear, stored, key, held } = this.readOutFile(work.job.job_id, file, left, sealing !== null && sealing.jobKey !== null, out.unsaved, name === 'result.json' ? MAX_REFS_BYTES : 0);
+        const { clear, stored, key, held } = this.readOutFile(work.job.job_id, file, left, sealing.jobKey !== null, out.unsaved, name === 'result.json' ? MAX_REFS_BYTES : 0);
         left -= clear.size;
-        if (key !== null) sealing?.files.set(name, { stored, key: toBase64Url(key) });
+        if (key !== null) sealing.files.set(name, { stored, key: toBase64Url(key) });
         out.files.push({ name, ...clear });
         // From the bytes that were hashed: read again, the file could say other refs than the one the result names.
         if (held !== null) out.refs = refsIn(held);
@@ -1185,10 +1191,9 @@ export class Donor {
     }
   }
 
-  /** What the work last printed, as the node may carry it: sealed for the project when the job is. */
-  private tailOf(work: Work): Pick<Progress, 'tail' | 'sealed_tail'> {
-    const sealing = this.sealings.get(work.job.job_id);
-    if (sealing === undefined) return { tail: work.tail };
+  /** What the work last printed, as the node may carry it: sealed for the project. */
+  private tailOf(work: Work): Pick<Progress, 'sealed_tail'> {
+    const sealing = this.sealingOf(work.job.job_id);
     return { sealed_tail: sealedTail(sealing, work.job.job_id, this.key.id, work.tail, this.random) };
   }
 
@@ -1220,8 +1225,8 @@ export class Donor {
       work.handle?.stop();
       return sha;
     }
-    if (opened.kind === 'followup' || opened.kind === 'sealed_followup') {
-      const sealing = this.sealings.get(work.job.job_id) ?? null;
+    if (opened.kind === 'sealed_followup') {
+      const sealing = this.sealingOf(work.job.job_id);
       const followup = takeFollowup(envelope, sealing);
       if (followup === null) return null;
       if (work.phase !== 'idle' || followup.seq !== work.seq + 1) return null;
@@ -1235,7 +1240,7 @@ export class Donor {
       work.handled.add(sha);
       work.acks.add(sha);
       work.seq = followup.seq;
-      if (sealing !== null) sealing.followup = sha;
+      sealing.followup = sha;
       work.result = null;
       // From here the workspace is no longer the one that result left: a restart cannot carry on from it.
       this.inLedger(() => this.ledger.dropWork(work.job.job_id));
@@ -1279,7 +1284,7 @@ export class Donor {
       [short, true],
       [withoutFiles(short as ResultDraft), false],
     ];
-    const sealing = this.sealings.get(draft.job_id) ?? null;
+    const sealing = this.sealingOf(draft.job_id);
     let last: unknown;
     for (const [candidate, withFiles] of tries) {
       try {
