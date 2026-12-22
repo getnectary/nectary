@@ -26,7 +26,7 @@ export interface Policy {
   projects: Record<KeyId, ProjectPolicy>;
   /** Agent CLIs this donor drives. */
   adapters: string[];
-  /** Pinned images a job may name. */
+  /** Images pinned by digest that a job may name. One that names none runs in the first. */
   images: string[];
   /**
    * What the machine gives one job. CPU and memory must be stated: the node reads a missing one as
@@ -55,12 +55,27 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
   }
   const sandbox = job.needs.sandbox;
   if (sandbox === 'any' ? project.sandboxes.length === 0 : !project.sandboxes.includes(sandbox)) return 'policy_sandbox';
+  // An image runs in Docker and nowhere else.
+  if (job.needs.image !== undefined && (sandbox === 'host' || !project.sandboxes.includes('docker'))) return 'policy_sandbox';
   if (job.needs.image !== undefined && !policy.images.includes(job.needs.image)) return 'policy_image';
   const egress = policy.egress;
   if (egress !== 'any' && !job.needs.egress.every((host) => egress.includes(host))) return 'policy_egress';
   if (!resourcesFit(job.needs.resources, policy.resources)) return 'policy_resources';
   if (job.needs.max_wall_s > policy.max_wall_s || job.needs.max_out_bytes > policy.max_out_bytes) return 'policy_limits';
   return null;
+}
+
+/**
+ * Where a job the policy lets through runs. A job that takes any sandbox goes to Docker if its
+ * project may use it, except an agent's: this donor drives agent CLIs on its own machine only.
+ */
+export function sandboxFor(job: Job, policy: Policy): SandboxMechanism {
+  if (job.needs.sandbox !== 'any') return job.needs.sandbox;
+  if (job.needs.image !== undefined) return 'docker';
+  const allowed = policy.projects[job.project]?.sandboxes ?? [];
+  const preferred = job.run.kind === 'agent' ? 'host' : 'docker';
+  if (allowed.includes(preferred)) return preferred;
+  return preferred === 'host' ? 'docker' : 'host';
 }
 
 function resourcesFit(needs: Job['needs']['resources'], has: Policy['resources']): boolean {

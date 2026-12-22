@@ -253,6 +253,14 @@ export class SqliteStore implements Store {
     this.run('DELETE FROM blobs WHERE project = ? AND sha256 = ?', project, sha256);
   }
 
+  blobBytes(project: KeyId): number {
+    return Number(this.row('SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM blobs WHERE project = ?', project)?.total ?? 0);
+  }
+
+  listBlobs(): Array<{ project: KeyId; sha256: string }> {
+    return this.rows('SELECT project, sha256 FROM blobs').map((row) => ({ project: String(row.project), sha256: String(row.sha256) }));
+  }
+
   // ---- donors ----------------------------------------------------------------------------------
 
   putDonor(donor: DonorRecord): void {

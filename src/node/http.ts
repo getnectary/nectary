@@ -5,7 +5,13 @@
 // Sessions: a client asks for a challenge, signs it with its key, and gets a bearer token with a
 // role. The token only lets it call; anything a donor acts on is still a signed envelope. Tokens
 // live in memory: a restarted node forgets them, and clients get a new one by themselves.
+//
+// Safe to expose: whoever reads the wire would get the token and the files, so plain HTTP is served
+// on loopback only and everything else needs TLS. A caller with no session costs the node next to
+// nothing: a small body, no memory kept, a cheap check before any signature is verified.
 
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createServer as createTlsServer } from 'node:https';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
@@ -23,6 +29,7 @@ import {
   type KeyId,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
+import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
 import { parseWire } from './wire.ts';
 
@@ -33,6 +40,13 @@ export const DEFAULT_SESSION_MS = 3_600_000;
 export const CHALLENGE_MS = 60_000;
 /** JSON bodies: an envelope is at most 256 KiB of payload, base64 makes it a third larger. */
 export const MAX_JSON_BYTES = 1024 * 1024;
+/** Bodies of the two calls made without a session. */
+export const MAX_AUTH_BYTES = 4 * 1024;
+/** Sessions one key may have open: past it the oldest goes, and its client opens another by itself. */
+export const MAX_SESSIONS_PER_KEY = 256;
+export const DEFAULT_MAX_CONNECTIONS = 2_000;
+/** A connection that has not sent its headers by then is cut. */
+const HEADERS_MS = 10_000;
 export const DEFAULT_MAX_BLOB_BYTES = 64 * 1024 * 1024;
 
 /**
@@ -51,6 +65,9 @@ export interface NodeServerOptions {
   admitted: { projects: KeyId[]; donors: KeyId[] };
   sessionMs?: number;
   maxBlobBytes?: number;
+  maxConnections?: number;
+  /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
+  tls?: { cert: string; key: string };
 }
 
 interface Session {
@@ -59,13 +76,6 @@ interface Session {
   until_ms: number;
 }
 
-interface Challenge {
-  key: KeyId;
-  role: Role;
-  until_ms: number;
-  /** The token it was answered with: the same session call sent twice gets the same token. */
-  token: string | null;
-}
 
 const RoleSchema = z.enum(['project', 'donor']);
 const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema });
@@ -99,7 +109,15 @@ export class NodeServer {
   private readonly donors: Set<KeyId>;
   private readonly sessionMs: number;
   private readonly maxBlobBytes: number;
-  private readonly challenges = new Map<string, Challenge>();
+  /**
+   * Challenges are not kept: each carries its own expiry and a mark only this node can make, so
+   * asking for them by the million fills nothing. Only the answered ones are, with the token given:
+   * the same session call sent twice gets the same token.
+   */
+  private readonly challengeKey: Uint8Array;
+  private readonly answered = new Map<string, { token: string; until_ms: number }>();
+  private readonly maxConnections: number;
+  private readonly tls: { cert: string; key: string } | null;
   private readonly sessions = new Map<string, Session>();
   private readonly routes: Route[];
   private server: Server | null = null;
@@ -119,12 +137,21 @@ export class NodeServer {
     this.donors = new Set(options.admitted.donors);
     this.sessionMs = options.sessionMs ?? DEFAULT_SESSION_MS;
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
+    this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+    this.tls = options.tls ?? null;
+    this.challengeKey = options.random.bytes(32);
     this.routes = this.table();
   }
 
   /** Starts listening; resolves with the base URL. Port 0 takes a free one. */
   async listen(port = 0, host = '127.0.0.1'): Promise<string> {
-    const server = createServer((req, res) => void this.handle(req, res));
+    if (this.tls === null && !isLoopback(host)) {
+      throw new Error(`plain HTTP on ${host} would show every token and file to the network: give a TLS certificate, or listen on 127.0.0.1`);
+    }
+    const onRequest = (req: IncomingMessage, res: ServerResponse) => void this.handle(req, res);
+    const limits = { headersTimeout: HEADERS_MS };
+    const server = this.tls === null ? createServer(limits, onRequest) : createTlsServer({ ...limits, ...this.tls, minVersion: 'TLSv1.2' }, onRequest);
+    server.maxConnections = this.maxConnections;
     this.server = server;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -134,7 +161,7 @@ export class NodeServer {
       });
     });
     const address = server.address() as AddressInfo;
-    return `http://${host}:${address.port}`;
+    return `${this.tls === null ? 'http' : 'https'}://${host}:${address.port}`;
   }
 
   /** Stops listening and cuts every open connection, long polls included. */
@@ -158,14 +185,23 @@ export class NodeServer {
       const error = asNectaryError(thrown);
       send(res, ERROR_CODES[error.code].http, 'application/json', utf8(JSON.stringify(errorToWire(error))));
     }
+    // Refused before its body was read, e.g. with no session: what still comes is dropped, up to
+    // what an honest upload could have on its way.
+    if (!req.complete) {
+      let left = this.maxBlobBytes;
+      req.on('data', (chunk: Buffer) => {
+        left -= chunk.length;
+        if (left < 0) req.destroy();
+      });
+    }
   }
 
   private async dispatch(req: IncomingMessage): Promise<Reply> {
     const url = new URL(req.url ?? '/', 'http://node');
     const method = req.method ?? 'GET';
-    const body = () => readBody(req, MAX_JSON_BYTES).then((bytes) => parseJson(bytes));
-    if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body()) };
-    if (method === 'POST' && url.pathname === '/v1/auth/session') return { json: this.session(await body()) };
+    const body = (limit = MAX_JSON_BYTES) => readBody(req, limit).then((bytes) => parseJson(bytes));
+    if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body(MAX_AUTH_BYTES)) };
+    if (method === 'POST' && url.pathname === '/v1/auth/session') return { json: this.session(await body(MAX_AUTH_BYTES)) };
 
     for (const route of this.routes) {
       if (route.method !== method) continue;
@@ -191,31 +227,32 @@ export class NodeServer {
   private challenge(raw: unknown): { nonce: string; expires_at_ms: number } {
     const { key, role } = parseWire(ChallengeBody, 'challenge', raw);
     this.mustBeAdmitted(key, role);
-    this.forgetOld();
-    const nonce = toBase64Url(this.random.bytes(32));
     const until_ms = this.clock.nowMs() + CHALLENGE_MS;
-    this.challenges.set(nonce, { key, role, until_ms, token: null });
-    return { nonce, expires_at_ms: until_ms };
+    const id = toBase64Url(this.random.bytes(16));
+    return { nonce: `${id}.${until_ms}.${toBase64Url(this.mark(key, role, id, until_ms))}`, expires_at_ms: until_ms };
   }
 
   private session(raw: unknown): { token: string; expires_at_ms: number } {
     const { key, role, nonce, sig } = parseWire(SessionBody, 'session', raw);
     this.mustBeAdmitted(key, role);
     this.forgetOld();
-    const challenge = this.challenges.get(nonce);
-    if (challenge === undefined || challenge.key !== key || challenge.role !== role) {
+    const until = this.challengeUntil(key, role, nonce);
+    const answered = this.answered.get(nonce);
+    if (until === null || (until <= this.clock.nowMs() && answered === undefined)) {
       throw new NectaryError('unauthenticated', 'unknown or expired challenge: ask for a new one');
     }
     const signature = fromBase64Url(sig);
     if (signature === null || !verify(key, sessionInput(role, nonce), signature)) {
       throw new NectaryError('bad_signature', 'the challenge signature does not verify');
     }
-    const known = challenge.token === null ? undefined : this.sessions.get(challenge.token);
-    if (known !== undefined) return { token: challenge.token!, expires_at_ms: known.until_ms };
+    const known = answered === undefined ? undefined : this.sessions.get(answered.token);
+    if (answered !== undefined && known !== undefined) return { token: answered.token, expires_at_ms: known.until_ms };
     const token = toBase64Url(this.random.bytes(32));
     const until_ms = this.clock.nowMs() + this.sessionMs;
+    const own = [...this.sessions].filter(([, session]) => session.key === key);
+    for (const [oldest] of own.slice(0, Math.max(0, own.length + 1 - MAX_SESSIONS_PER_KEY))) this.sessions.delete(oldest);
     this.sessions.set(token, { key, role, until_ms });
-    challenge.token = token;
+    this.answered.set(nonce, { token, until_ms: until });
     this.opened += 1;
     return { token, expires_at_ms: until_ms };
   }
@@ -240,10 +277,19 @@ export class NodeServer {
   private forgetOld(): void {
     const now = this.clock.nowMs();
     for (const [token, session] of this.sessions) if (session.until_ms <= now) this.sessions.delete(token);
-    for (const [nonce, challenge] of this.challenges) {
-      const tokenAlive = challenge.token !== null && this.sessions.has(challenge.token);
-      if (challenge.until_ms <= now && !tokenAlive) this.challenges.delete(nonce);
-    }
+    for (const [nonce, { token, until_ms }] of this.answered) if (until_ms <= now && !this.sessions.has(token)) this.answered.delete(nonce);
+  }
+
+  private mark(key: KeyId, role: Role, id: string, untilMs: number): Uint8Array {
+    return new Uint8Array(createHmac('sha256', this.challengeKey).update(`${role}\n${key}\n${id}\n${untilMs}`).digest());
+  }
+
+  /** Until when a challenge this node gave to that key and role is good; null when it gave no such one. */
+  private challengeUntil(key: KeyId, role: Role, nonce: string): number | null {
+    const [id = '', until = '', mark = '', ...rest] = nonce.split('.');
+    const given = fromBase64Url(mark);
+    if (rest.length > 0 || !/^\d{1,15}$/.test(until) || given === null || given.length !== 32) return null;
+    return timingSafeEqual(given, this.mark(key, role, id, Number(until))) ? Number(until) : null;
   }
 
   // ---- the API table -----------------------------------------------------------------------------
@@ -419,7 +465,11 @@ function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
     let over = false;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > limit) over = true;
+      // A little over is answered, so an honest client reads why; past that the line is cut.
+      if (size > 2 * limit + 64 * 1024) {
+        req.destroy();
+        reject(new NectaryError('too_large', 'the body is over the limit', { details: { limit } }));
+      } else if (size > limit) over = true;
       else if (!over) chunks.push(chunk);
     });
     req.on('end', () => {

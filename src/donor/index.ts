@@ -7,6 +7,7 @@ export * from './donor.ts';
 export * from './http-client.ts';
 export * from './disk-workspace.ts';
 export * from './host-runner.ts';
+export * from './docker-runner.ts';
 export * from './adapters/adapter.ts';
 export * from './adapters/claude.ts';
 export * from './adapters/kimi.ts';

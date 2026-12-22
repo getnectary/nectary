@@ -327,12 +327,13 @@ describe('disk workspaces: url and git inputs', () => {
   };
 
   /** A bare repo with one commit, ready for dumb HTTP. */
-  function bareRepo(): { dir: string; commit: string } {
+  function bareRepo(links: Record<string, string> = {}): { dir: string; commit: string } {
     const work = root();
     const git = (args: string[], cwd = work) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
     git(['init', '--quiet']);
     mkdirSync(join(work, 'src'));
     writeFileSync(join(work, 'src', 'main.c'), 'int main(void) { return 0; }\n');
+    for (const [name, target] of Object.entries(links)) symlinkSync(target, join(work, name));
     git(['add', '.']);
     git(['commit', '--quiet', '-m', 'one']);
     const commit = git(['rev-parse', 'HEAD']).trim();
@@ -428,6 +429,39 @@ describe('disk workspaces: url and git inputs', () => {
       expect(existsSync(join(space.work, 'src-tree', '.git'))).toBe(false);
     }
     expect(readdirSync(join(workspaces.root, 'cache'))).toEqual([`git-${repo.commit}`]);
+  });
+
+  it('no input is written through a link another input brought: nothing outside the job folder is touched', async () => {
+    const outside = root();
+    writeFileSync(join(outside, 'kept'), 'mine');
+    const repo = bareRepo({ dir: outside, file: join(outside, 'kept') });
+    const rewrite = await origin({}, repo.dir);
+    const tree: Input = { kind: 'git', url: `https://${HOST}/repo.git`, commit: repo.commit, path: 'tree' };
+    const bad = utf8('planted');
+    for (const path of ['tree/dir/new', 'tree/file']) {
+      for (const inputs of [[tree, input(path, bad)], [input(path, bad), tree]]) {
+        const target = job('', { inputs, needs: { sandbox: 'host', egress: [HOST] } });
+        const workspaces = new DiskWorkspaces({ root: root(), blobs: async () => bad, random: systemRandom, egress: 'any', rewriteUrl: rewrite });
+        const outcome = await within(new HostRunner({ clock: systemClock }).run(target, workspaces.create(target.job_id), () => undefined).outcome, 30_000);
+        expect(outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed' });
+        expect(readdirSync(outside)).toEqual(['kept']);
+        expect(readFileSync(join(outside, 'kept'), 'utf8')).toBe('mine');
+      }
+    }
+  });
+
+  it('a file input may replace one of a git input, whichever the job names first', async () => {
+    const repo = bareRepo();
+    const rewrite = await origin({}, repo.dir);
+    const mine = utf8('int main(void) { return 1; }\n');
+    const tree: Input = { kind: 'git', url: `https://${HOST}/repo.git`, commit: repo.commit, path: 'tree' };
+    for (const inputs of [[tree, input('tree/src/main.c', mine)], [input('tree/src/main.c', mine), tree]]) {
+      const target = job('', { inputs, needs: { sandbox: 'host', egress: [HOST] } });
+      const workspaces = new DiskWorkspaces({ root: root(), blobs: async () => mine, random: systemRandom, egress: 'any', rewriteUrl: rewrite });
+      const space = workspaces.create(target.job_id);
+      expect(await within(new HostRunner({ clock: systemClock }).run(target, space, () => undefined).outcome, 30_000)).toMatchObject({ kind: 'exited', code: 0 });
+      expect(readFileSync(join(space.work, 'tree/src/main.c'), 'utf8')).toBe(new TextDecoder().decode(mine));
+    }
   });
 
   it('a git input naming a commit the repo does not have ends input_fetch_failed', async () => {

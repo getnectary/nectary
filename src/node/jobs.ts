@@ -14,6 +14,7 @@ import type { Clock } from '../ports.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
 import { waiting, type Waiting } from './matching.ts';
+import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, putBlobWithin, type QuotaOptions } from './quota.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
 import type { Progress } from './wire.ts';
 
@@ -73,8 +74,12 @@ export interface WorkerInfo {
   paused: Array<{ adapter: string; why: 'rate_limited' | 'not_logged_in'; until_ms: number | null }>;
 }
 
+const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
+
 export class Jobs {
   private readonly leaseMs: number;
+  private readonly maxOpenJobs: number;
+  private readonly maxProjectBytes: number;
 
   private readonly store: Store;
   private readonly clock: Clock;
@@ -84,12 +89,14 @@ export class Jobs {
     store: Store,
     clock: Clock,
     deadlines: Deadlines = new Deadlines(store, clock),
-    options: Partial<LeaseOptions> = {},
+    options: Partial<LeaseOptions & QuotaOptions> = {},
   ) {
     this.store = store;
     this.clock = clock;
     this.deadlines = deadlines;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+    this.maxOpenJobs = options.maxOpenJobs ?? DEFAULT_MAX_OPEN_JOBS;
+    this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
   }
 
   submit(raw: unknown): SubmitAnswer {
@@ -117,6 +124,12 @@ export class Jobs {
     );
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the job', { details: { sha256: missing } });
+    }
+    const open = this.store.listJobs(payload.project).filter((other) => UNFINISHED.includes(other.state)).length;
+    if (open >= this.maxOpenJobs) {
+      throw new NectaryError('quota_exceeded', `the project has ${open} jobs waiting or running, the most this node takes`, {
+        details: { limit: this.maxOpenJobs },
+      });
     }
     const job: JobRecord = {
       project: payload.project,
@@ -297,7 +310,7 @@ export class Jobs {
 
   /** Content-addressed, so a repeat is a no-op. Throws `hash_mismatch` when the bytes are not `sha256`. */
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
-    this.store.putBlob(project, sha256, bytes);
+    putBlobWithin(this.store, this.maxProjectBytes, project, sha256, bytes);
   }
 
   getBlob(project: KeyId, sha256: string): Uint8Array {
@@ -338,7 +351,7 @@ export class Jobs {
   }
 
   /** Blob inputs of the job and the files of its stored results. */
-  private blobsNamedBy(job: JobRecord): string[] {
+  blobsNamedBy(job: JobRecord): string[] {
     const inputs = jobPayload(job).inputs.flatMap((input) => (input.kind === 'blob' ? [input.sha256] : []));
     const files = this.store
       .listResults(job.project, job.job_id)

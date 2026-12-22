@@ -6,6 +6,7 @@ import { EventFeed } from './events.ts';
 import { Jobs } from './jobs.ts';
 import { DEFAULT_LEASE_MS, Leases, type LeaseOptions } from './leases.ts';
 import { Deadlines } from './lifecycle.ts';
+import type { QuotaOptions } from './quota.ts';
 import type { JobRecord, Store } from './store.ts';
 
 /** How long a closed job stays before it is deleted for good. */
@@ -16,7 +17,7 @@ export const DEFAULT_IDLE_CLOSE_MS = 30 * 24 * 3_600_000;
 /** States a job ends in that only a follow-up or a close moves on from. */
 const FINISHED: readonly JobState[] = ['done', 'failed', 'lost', 'expired', 'cancelled'];
 
-export interface NodeOptions extends LeaseOptions {
+export interface NodeOptions extends LeaseOptions, QuotaOptions {
   retentionMs: number;
   pruneEveryMs: number;
   idleCloseMs: number;
@@ -32,6 +33,8 @@ export class Node {
   private readonly pruneEveryMs: number;
   private readonly idleCloseMs: number;
   private stopPruning: (() => void) | null = null;
+  /** Blobs no job named at the last pass. */
+  private unnamed = new Set<string>();
 
   private readonly store: Store;
   private readonly clock: Clock;
@@ -88,6 +91,7 @@ export class Node {
    */
   prune(): number {
     this.closeIdle();
+    this.dropUnnamedBlobs();
     const before = this.clock.nowMs() - this.retentionMs;
     let gone = 0;
     for (const project of this.store.listProjects()) {
@@ -120,6 +124,28 @@ export class Node {
       }
     }
     return closed;
+  }
+
+  /**
+   * Deletes the blobs no job named at this pass nor at the one before: uploaded for a job that never
+   * came. Two passes, so an upload on its way to its job or result is left alone; one deleted all
+   * the same is asked for again with `missing_blobs`.
+   */
+  private dropUnnamedBlobs(): void {
+    const named = new Set<string>();
+    for (const project of this.store.listProjects()) {
+      for (const job of this.store.listJobs(project)) {
+        if (job.state !== 'closed') for (const sha256 of this.jobs.blobsNamedBy(job)) named.add(`${project} ${sha256}`);
+      }
+    }
+    const unnamed = new Set<string>();
+    for (const { project, sha256 } of this.store.listBlobs()) {
+      const name = `${project} ${sha256}`;
+      if (named.has(name)) continue;
+      if (this.unnamed.has(name)) this.store.deleteBlob(project, sha256);
+      else unnamed.add(name);
+    }
+    this.unnamed = unnamed;
   }
 
   /** A prune pass now and then every period, until `stop`. Safe to call twice. */

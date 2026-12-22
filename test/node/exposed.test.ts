@@ -1,0 +1,171 @@
+// The node as if anyone could reach it: what a caller with no session, or an admitted one that
+// misbehaves, can cost it.
+
+import { connect } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { HttpProjectLink } from '../../src/bridge/index.ts';
+import { HttpNodeLink } from '../../src/donor/index.ts';
+import {
+  CHALLENGE_MS,
+  isLoopback,
+  MAX_AUTH_BYTES,
+  MAX_SESSIONS_PER_KEY,
+  MemoryStore,
+  Node,
+  NodeServer,
+  type NodeOptions,
+  type Offer,
+  sessionInput,
+  SqliteStore,
+  type Store,
+} from '../../src/node/index.ts';
+import { NectaryError, seal, sha256Hex, toBase64Url, utf8, type KeyPair } from '../../src/protocol/index.ts';
+import { commandJob, newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
+
+const keys = new SeededRandom(3107);
+const project = newKeyPair(keys);
+const donor = newKeyPair(keys);
+const OFFER: Offer = { kinds: ['command'], adapters: [], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1 };
+
+const servers: NodeServer[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+async function setup(options: Partial<NodeOptions> = {}, store: Store = new MemoryStore()) {
+  const clock = new VirtualClock(T0);
+  const node = new Node(store, clock, new SeededRandom(7), options);
+  const server = new NodeServer({ node, clock, random: new SeededRandom(8), admitted: { projects: [project.id], donors: [donor.id] } });
+  servers.push(server);
+  const url = await server.listen();
+  return { store, clock, node, server, url, link: new HttpProjectLink({ url, key: project }), worker: new HttpNodeLink({ url, key: donor }) };
+}
+
+async function post(url: string, path: string, json: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await fetch(url + path, { method: 'POST', body: JSON.stringify(json) });
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+const challenge = async (url: string, key: KeyPair) => (await post(url, '/v1/auth/challenge', { key: key.id, role: 'project' })).json.nonce as string;
+const answer = (url: string, key: KeyPair, nonce: string) =>
+  post(url, '/v1/auth/session', { key: key.id, role: 'project', nonce, sig: toBase64Url(key.sign(sessionInput('project', nonce))) });
+
+const codeOf = async (promise: Promise<unknown>): Promise<string> =>
+  promise.then(
+    () => 'no error',
+    (error: unknown) => (error instanceof NectaryError ? error.code : String(error)),
+  );
+
+describe('plain HTTP never leaves the machine', () => {
+  it('a node with no certificate listens on loopback only', async () => {
+    const { node, clock } = await setup();
+    const open = new NodeServer({ node, clock, random: new SeededRandom(1), admitted: { projects: [], donors: [] } });
+    await expect(open.listen(0, '0.0.0.0')).rejects.toThrow(/TLS certificate/);
+    expect(['127.0.0.1', 'localhost', '::1', '[::1]'].every(isLoopback)).toBe(true);
+    expect(['0.0.0.0', '192.168.1.5', '127.0.0.1.example.org', '::', '1270.0.0.1'].some(isLoopback)).toBe(false);
+  });
+
+  it('a donor or a bridge refuses to talk plain http to another machine', () => {
+    for (const url of ['http://192.168.1.5:7070', 'http://node.example', 'http://127.0.0.1.node.example', 'ftp://127.0.0.1']) {
+      expect(() => new HttpNodeLink({ url, key: donor })).toThrow(/https only/);
+      expect(() => new HttpProjectLink({ url, key: project })).toThrow(/https only/);
+    }
+    expect(() => new HttpNodeLink({ url: 'https://node.example', key: donor })).not.toThrow();
+  });
+});
+
+describe('a caller with no session', () => {
+  it('gets nowhere with a challenge made up, altered, expired, or given to another key', async () => {
+    const w = await setup();
+    const nonce = await challenge(w.url, project);
+    const [id, until, mark] = nonce.split('.');
+    for (const bad of ['x', `${id}.${Number(until) + 1}.${mark}`, `${id}.${until}.${toBase64Url(new Uint8Array(32))}`, `${nonce}.x`]) {
+      expect(await answer(w.url, project, bad)).toMatchObject({ status: 401 });
+    }
+    w.clock.advance(CHALLENGE_MS + 1);
+    expect(await answer(w.url, project, nonce)).toMatchObject({ status: 401 });
+    const other = await post(w.url, '/v1/auth/challenge', { key: donor.id, role: 'donor' });
+    expect(await answer(w.url, project, other.json.nonce as string)).toMatchObject({ status: 401 });
+  });
+
+  it('is refused a body larger than a sign-in needs', async () => {
+    const w = await setup();
+    expect(await post(w.url, '/v1/auth/challenge', { key: project.id, role: 'project', pad: 'x'.repeat(MAX_AUTH_BYTES) })).toMatchObject({ status: 413 });
+  });
+
+  it('is cut off when it keeps sending', async () => {
+    const w = await setup();
+    const { hostname, port } = new URL(w.url);
+    const socket = connect(Number(port), hostname);
+    socket.on('error', () => undefined);
+    const closed = new Promise<void>((resolve) => socket.on('close', () => resolve()));
+    socket.write('POST /v1/auth/challenge HTTP/1.1\r\nhost: x\r\ncontent-length: 1000000000\r\n\r\n');
+    const chunk = Buffer.alloc(64 * 1024, 120);
+    let sent = 0;
+    const more = (): void => {
+      while (!socket.destroyed && sent < 1_000_000_000) {
+        sent += chunk.length;
+        if (!socket.write(chunk)) return void socket.once('drain', more);
+      }
+    };
+    more();
+    await closed;
+    expect(sent).toBeLessThan(100_000_000);
+  });
+});
+
+describe('an admitted key', () => {
+  it('keeps a bounded number of sessions: the oldest goes, and its client opens another by itself', async () => {
+    const w = await setup();
+    await w.link.workers();
+    for (let i = 0; i < MAX_SESSIONS_PER_KEY; i += 1) await answer(w.url, project, await challenge(w.url, project));
+    expect(w.link.session.opened).toBe(1);
+    await w.link.workers();
+    expect(w.link.session.opened).toBe(2);
+  });
+
+  it('starts no more jobs at once than the node takes, and may again when one ends', async () => {
+    const w = await setup({ maxOpenJobs: 2 });
+    const drafts = [0, 1, 2].map(() => commandJob(project, keys));
+    const [first, second, third] = drafts.map((draft) => seal('job', draft, project));
+    await w.link.submit(first!);
+    await w.link.submit(second!);
+    expect(await codeOf(w.link.submit(third!))).toBe('quota_exceeded');
+    // A repeat of one already taken is not a new job.
+    await w.link.submit(first!);
+    await w.link.cancel(seal('cancel', { project: project.id, job_id: drafts[0]!.job_id }, project));
+    await w.link.submit(third!);
+  });
+});
+
+const bytesOf = (size: number, fill: number) => new Uint8Array(size).fill(fill);
+
+describe.each([
+  ['memory', () => new MemoryStore()],
+  ['sqlite', () => new SqliteStore(':memory:')],
+])('what a project keeps on the node (%s store)', (_name, make) => {
+  it('is bounded; a repeat costs nothing, and results still fit when the project filled its part', async () => {
+    const w = await setup({ maxProjectBytes: 100 }, make());
+    const [a, b, c] = [bytesOf(60, 1), bytesOf(60, 2), bytesOf(90, 3)];
+    await w.link.putBlob(sha256Hex(a), a);
+    await w.link.putBlob(sha256Hex(a), a);
+    expect(await codeOf(w.link.putBlob(sha256Hex(b), b))).toBe('quota_exceeded');
+    await w.link.submit(seal('job', commandJob(project, keys), project));
+    expect((await w.worker.claim('c1', OFFER)).lease).not.toBeNull();
+    await w.worker.putBlob(project.id, sha256Hex(b), b);
+    expect(await codeOf(w.worker.putBlob(project.id, sha256Hex(c), c))).toBe('quota_exceeded');
+    expect(w.store.blobBytes(project.id)).toBe(120);
+  });
+
+  it('loses the blobs no job names after two passes, and never one a job names', async () => {
+    const w = await setup({}, make());
+    const [named, orphan] = [utf8('named'), utf8('orphan')];
+    for (const bytes of [named, orphan]) await w.link.putBlob(sha256Hex(bytes), bytes);
+    const inputs = [{ kind: 'blob' as const, sha256: sha256Hex(named), size: named.length, path: 'in.txt' }];
+    await w.link.submit(seal('job', commandJob(project, keys, { inputs }), project));
+    w.node.prune();
+    expect(w.store.listBlobs()).toHaveLength(2);
+    w.node.prune();
+    expect(w.store.listBlobs()).toEqual([{ project: project.id, sha256: sha256Hex(named) }]);
+  });
+});

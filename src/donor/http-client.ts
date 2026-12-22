@@ -3,7 +3,7 @@
 // again, so the loops above never see that code and never take it for the end of their work.
 
 import { errorFromWire, NectaryError, toBase64Url, type Envelope, type KeyId, type KeyPair } from '../protocol/index.ts';
-import { sessionInput, type Beat, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
+import { isLoopback, sessionInput, type Beat, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
 import { NoReply, type NodeLink } from './link.ts';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -42,6 +42,10 @@ export class HttpSession {
   opened = 0;
 
   constructor(options: HttpSessionOptions) {
+    const { protocol, hostname } = new URL(options.url);
+    if (protocol !== 'https:' && !(protocol === 'http:' && isLoopback(hostname))) {
+      throw new NectaryError('bad_request', `${options.url}: a node on another machine is reached over https only: plain http would show the session and the files to the network`);
+    }
     this.url = options.url.replace(/\/+$/, '');
     this.key = options.key;
     this.role = options.role;
@@ -108,6 +112,8 @@ export class HttpSession {
       response = await this.fetch(this.url + request.path, {
         method: request.method,
         headers,
+        // The node never redirects: whoever does is not the node, and must not get the token.
+        redirect: 'error',
         body: body as BodyInit | undefined,
         signal: AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)),
       });

@@ -10,6 +10,7 @@ import {
   type KeyId,
   type ResultStatus,
 } from '../protocol/index.ts';
+import { DEFAULT_MAX_PROJECT_BYTES, putBlobWithin, type QuotaOptions } from './quota.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
 import { misfit, refusedBefore } from './matching.ts';
@@ -61,19 +62,21 @@ export class Leases {
   private readonly clock: Clock;
   private readonly random: Random;
   private readonly deadlines: Deadlines;
+  private readonly maxProjectBytes: number;
 
   constructor(
     store: Store,
     clock: Clock,
     random: Random,
     deadlines: Deadlines,
-    options: Partial<LeaseOptions> = {},
+    options: Partial<LeaseOptions & QuotaOptions> = {},
   ) {
     this.store = store;
     this.clock = clock;
     this.random = random;
     this.deadlines = deadlines;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+    this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
   }
 
   /**
@@ -291,7 +294,8 @@ export class Leases {
    */
   putBlob(donor: KeyId, project: KeyId, sha256: string, bytes: Uint8Array): void {
     this.mustHaveWorkedFor(donor, project);
-    this.store.putBlob(project, sha256, bytes);
+    // Twice the project's own limit: a project that filled its space still gets its results.
+    putBlobWithin(this.store, 2 * this.maxProjectBytes, project, sha256, bytes);
   }
 
   /** A blob of a project the donor has held a lease for: the inputs of its jobs. */

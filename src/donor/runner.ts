@@ -29,6 +29,8 @@ export type RunOutcome = (
 ) & {
   /** Time spent putting the inputs in place before the work began, when the runner fetched any. */
   fetch_ms?: number;
+  /** Where the work ran, when the runner has a choice. */
+  sandbox?: 'docker' | 'host';
 };
 
 /** Why a run that ended `crashed` failed, when the runner knows better than "it crashed". */

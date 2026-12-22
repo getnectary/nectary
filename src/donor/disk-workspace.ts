@@ -19,7 +19,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, copyFileSync, cpSync, openSync, writeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isSafeRelativePath, NectaryError, sha256Hex, toHex, type Job, type KeyId } from '../protocol/index.ts';
+import { isSafeRelativePath, NectaryError, sha256Hex, toHex, type Input, type Job, type KeyId } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 import type { Workspaces } from './donor.ts';
 import type { Workspace } from './runner.ts';
@@ -349,14 +349,20 @@ export class DiskWorkspace implements Workspace {
   /**
    * Puts the job's inputs in place. Blob inputs come through the cache and are cloned in, so a big
    * input used by many jobs is fetched once and costs no disk per job where the disk can clone.
+   *
+   * This runs as the donor, outside any sandbox, and a git tree may hold links to anywhere: nothing
+   * is written through one. Trees go first, each in a place of its own, so a file input can replace
+   * one of a tree's whatever order the job names them in.
    */
   async stage(job: Job): Promise<void> {
-    for (const input of job.inputs) {
+    const depth = (input: Input) => input.path.split('/').length;
+    const trees = job.inputs.filter((input) => input.kind === 'git').sort((a, b) => depth(a) - depth(b));
+    for (const input of [...trees, ...job.inputs.filter((candidate) => candidate.kind !== 'git')]) {
       if (!isSafeRelativePath(input.path)) throw new NectaryError('bad_request', `input path ${input.path} leaves the workspace`);
       const name = input.kind === 'git' ? `git-${input.commit}` : input.sha256;
       this.owner.pin(name);
       try {
-        const target = join(this.work, input.path);
+        const target = this.placeFor(input);
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
         if (input.kind === 'git') {
           const tree = await this.owner.cachedGit(job, input.url, input.commit);
@@ -370,6 +376,23 @@ export class DiskWorkspace implements Workspace {
         this.owner.unpin(name);
       }
     }
+  }
+
+  /** Where an input goes, once every step there is a real folder of the job's or not there yet. */
+  private placeFor(input: Input): string {
+    const parts = input.path.split('/');
+    let path = this.work;
+    for (const [index, part] of parts.entries()) {
+      path = join(path, part);
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      if (info === undefined) break;
+      const last = index === parts.length - 1;
+      if (last && input.kind === 'git') throw new NectaryError('bad_request', `input path ${input.path} is already taken`);
+      if (last ? !info.isFile() : !info.isDirectory()) {
+        throw new NectaryError('bad_request', `input path ${input.path} goes through ${parts.slice(0, index + 1).join('/')}, which is a link or not a ${last ? 'file' : 'folder'}`);
+      }
+    }
+    return join(this.work, input.path);
   }
 
   writeOut(name: string, bytes: Uint8Array): void {

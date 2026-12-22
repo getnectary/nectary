@@ -597,7 +597,7 @@ export class Donor {
 
   /** The status and message the outcome stands for, before files are collected. */
   private resultOf(work: Work, outcome: RunOutcome, startedAt: number): ResultDraft {
-    const base = this.draft(work.job, work.seq, startedAt);
+    const base = { ...this.draft(work.job, work.seq, startedAt), ...(outcome.sandbox === undefined ? {} : { sandbox: outcome.sandbox }) };
     const agent = work.job.run.kind === 'agent';
     const claimed = outcome.kind !== 'stopped' && outcome.claimed !== undefined ? { claimed: outcome.claimed } : {};
     switch (outcome.kind) {

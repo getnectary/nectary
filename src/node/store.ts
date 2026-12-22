@@ -194,6 +194,10 @@ export interface Store {
   putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void;
   getBlob(project: KeyId, sha256: string): Uint8Array | null;
   deleteBlob(project: KeyId, sha256: string): void;
+  /** Bytes of all the project's blobs together. */
+  blobBytes(project: KeyId): number;
+  /** Every blob of every project, by name only. */
+  listBlobs(): Array<{ project: KeyId; sha256: string }>;
 
   /** Inserts or replaces the record of that donor. */
   putDonor(donor: DonorRecord): void;
@@ -408,6 +412,17 @@ export class MemoryStore implements Store {
 
   deleteBlob(project: KeyId, sha256: string): void {
     this.blobs.delete(key(project, sha256));
+  }
+
+  blobBytes(project: KeyId): number {
+    let total = 0;
+    for (const [id, bytes] of this.blobs) if (id.startsWith(key(project, ''))) total += bytes.length;
+    return total;
+  }
+
+  listBlobs(): Array<{ project: KeyId; sha256: string }> {
+    // A SHA-256 is 64 characters, whatever comes before it.
+    return [...this.blobs.keys()].map((id) => ({ project: id.slice(0, -64 - (key('', '').length)), sha256: id.slice(-64) }));
   }
 
   putDonor(donor: DonorRecord): void {

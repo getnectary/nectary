@@ -1,12 +1,13 @@
 // The three start commands as real processes on 127.0.0.1, on the real clock. Kept short: every
 // wait here is bounded and measured in milliseconds of work.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
+import { HttpSession, NoReply } from '../../src/donor/index.ts';
 import { keyPairFromSeed, toHex } from '../../src/protocol/index.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
@@ -30,8 +31,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function start(command: string, args: string[]): Proc {
-  const child = spawn(process.execPath, [CLI(command), ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+function start(command: string, args: string[], env: Record<string, string> = {}): Proc {
+  const child = spawn(process.execPath, [CLI(command), ...args], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   const lines: string[] = [];
   const errors: string[] = [];
   const waiters: Array<{ pattern: RegExp; resolve: (line: string) => void }> = [];
@@ -155,11 +156,11 @@ describe('the start commands', () => {
     expect(await bridge.exit()).toBe(0);
   });
 
-  it('donor: on its own machine, refuses a policy that offers Docker it does not have, and says why', async () => {
+  it('donor: on its own machine, refuses a policy that offers Docker with no image to run, and says why', async () => {
     const dir = workDir();
     const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policyFile(dir, keyFile(dir, 'p.key', 1).id)]);
     expect(await donor.exit()).toBe(2);
-    expect(donor.errors.join('\n')).toMatch(/offers docker.*"host" only/);
+    expect(donor.errors.join('\n')).toMatch(/offers docker.*images is empty/);
 
     const policy = join(dir, 'agents.json');
     const projectId = keyFile(dir, 'p.key', 1).id;
@@ -167,6 +168,32 @@ describe('the start commands', () => {
     const agents = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy]);
     expect(await agents.exit()).toBe(2);
     expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex only, not gemini/);
+  });
+
+  it('node: off loopback only with a certificate, which clients check', { timeout: 30_000 }, async () => {
+    const dir = workDir();
+    const [project, donor] = [keyFile(dir, 'p.key', 1), keyFile(dir, 'd.key', 2)];
+    const admitted = ['--project', project.id, '--donor', donor.id, '--store', join(dir, 'n.db')];
+    const plain = start('node', ['--listen', '0.0.0.0:0', ...admitted]);
+    expect(await plain.exit()).toBe(2);
+    expect(plain.errors.join('\n')).toMatch(/plain HTTP would show/);
+
+    const [cert, certKey] = [join(dir, 'cert.pem'), join(dir, 'cert.key')];
+    execFileSync(
+      'openssl',
+      ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=nectary-test', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', certKey, '-out', cert],
+      { stdio: 'ignore' },
+    );
+    const node = start('node', ['--listen', '127.0.0.1:0', ...admitted, '--tls-cert', cert, '--tls-key', certKey]);
+    const url = (await node.line(/listening on https:/)).split(' ').at(-1)!;
+    const workers = ['workers', '--json', '--node', url, '--donor', donor.id, '--dir', join(dir, 'bridge'), '--key', project.path];
+    const trusts = start('jobs', workers, { NODE_EXTRA_CA_CERTS: cert });
+    expect(await trusts.exit()).toBe(0);
+    expect(trusts.lines.join('')).toContain(donor.id);
+    // A certificate nobody vouches for is no node: the call is never made.
+    const session = new HttpSession({ url, key: keyPairFromSeed(new Uint8Array(32).fill(1)), role: 'project' });
+    await expect(session.call({ method: 'GET', path: '/v1/workers' })).rejects.toBeInstanceOf(NoReply);
+    expect(session.opened).toBe(0);
   });
 
   it('donor: refuses a --claude-env file others can read, or one it cannot read, and never prints a value', async () => {

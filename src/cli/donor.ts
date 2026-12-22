@@ -2,8 +2,9 @@
 //   [--claude claude] [--claude-permission-mode acceptEdits] [--claude-env claude.env]
 //   [--claude-config-dir ~/.claude] [--kimi kimi] [--kimi-env <file>] [--codex codex] [--codex-env <file>] [--plain]`
 // Starts a donor: the real clock and random source, an HTTP link to the node, the owner's policy,
-// and a runner: by default jobs run on this machine, in folders under --work, for the projects the
-// policy marks `host`; `command` jobs as given, `agent` jobs through the agent CLIs the policy
+// and a runner: jobs work in folders under --work, in a Docker container for the projects the policy
+// marks `docker` (`command` jobs only) and directly on this machine for those it marks `host`;
+// `command` jobs as given, `agent` jobs through the agent CLIs the policy
 // lists: `claude`, `kimi`, `codex` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
 // behind it; owner-only file; `--claude-config-dir`: the login to use, when it is not the one in
 // ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
@@ -27,6 +28,11 @@ import {
   type KimiAdapterOptions,
   parseClaudeEnv,
   type DonorEvent,
+  DockerRunner,
+  dockerProblem,
+  isPinnedImage,
+  SandboxRunner,
+  sandboxFor,
   DiskWorkspaces,
   Donor,
   HostRunner,
@@ -59,11 +65,11 @@ export interface HostAgents {
   codex?: Omit<CodexAdapterOptions, 'home'>;
 }
 
-/** The runner of this machine: jobs run directly, in folders under `work`. */
+/** The runner of this machine: jobs run in Docker or directly, as the policy says, in folders under `work`. */
 export function hostRunner(work: string, agents: HostAgents = {}, policy?: () => Policy): RunnerFactory {
   return (clock, link) => {
     const home = homedir();
-    const runner = new HostRunner({
+    const host = new HostRunner({
       clock,
       adapters: [
         new ClaudeAdapter({ ...agents.claude, home }),
@@ -77,28 +83,41 @@ export function hostRunner(work: string, agents: HostAgents = {}, policy?: () =>
       root: work,
       blobs: (project, sha256) => link.getBlob(project, sha256),
       random: systemRandom,
-      beforeDrop: (dir) => runner.forgetSessionIn(dir),
+      beforeDrop: (dir) => host.forgetSessionIn(dir),
       ...(policy === undefined ? {} : { egress: () => policy().egress }),
       ...(cacheBytes === undefined ? {} : { cacheBytes }),
     });
-    // This donor holds no job yet: every folder there is from a run that is over.
+    const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy });
+    // This donor holds no job yet: every container and folder there is from a run that is over.
+    // Containers first: one still running would write in its folder as it goes.
+    if (policy !== undefined && offersDocker(policy())) docker?.removeLeftovers();
     workspaces.removeLeftovers();
-    return { runner, workspaces };
+    if (policy === undefined || docker === null) return { runner: host, workspaces };
+    return { runner: new SandboxRunner({ docker, host }, (job) => sandboxFor(job, policy())), workspaces };
   };
 }
 
+function offersDocker(policy: Policy): boolean {
+  return Object.values(policy.projects).some((project) => project.sandboxes.includes('docker'));
+}
+
 /**
- * What the host runner cannot honour, said before the first job rather than as a failed one: it has
- * no Docker and drives no agent CLI but those in HOST_ADAPTERS, so a policy that offers more would
- * take jobs it cannot run.
+ * What this machine's runners cannot honour, said before the first job rather than as a failed one:
+ * Docker runs `command` jobs only, in images pinned by digest, and no agent CLI is driven but those
+ * in HOST_ADAPTERS, so a policy that offers more would take jobs it cannot run.
  */
 export function hostPolicyProblem(policy: Policy): string | null {
   for (const [project, allowed] of Object.entries(policy.projects)) {
-    if (allowed.sandboxes.includes('docker')) {
-      return `projects.${project}.sandboxes offers docker, which this donor cannot run yet: list "host" only, for projects you trust to run on this machine`;
+    if (!allowed.sandboxes.includes('docker')) continue;
+    if (policy.images.length === 0) {
+      return `projects.${project}.sandboxes offers docker, but images is empty: list at least one image; a job that names none runs in the first`;
+    }
+    if (allowed.kinds.includes('agent') && !allowed.sandboxes.includes('host')) {
+      return `projects.${project}: agent jobs run on this machine only, not in Docker yet: take "agent" out of kinds, or add "host" to sandboxes if you trust the project that far`;
     }
   }
-  if (policy.images.length > 0) return 'images: this donor runs no images yet; leave the list empty';
+  const loosely = policy.images.find((image) => !isPinnedImage(image));
+  if (loosely !== undefined) return `images: ${loosely} is not pinned: write it as name@sha256:<digest>`;
   const unknown = policy.adapters.find((adapter) => !HOST_ADAPTERS.includes(adapter));
   if (unknown !== undefined) return `adapters: this donor drives ${HOST_ADAPTERS.join(', ')} only, not ${unknown}`;
   const loose = policy.adapters.find((adapter) => RUN_ANY_COMMAND.includes(adapter));
@@ -109,8 +128,10 @@ export function hostPolicyProblem(policy: Policy): string | null {
   return null;
 }
 
-/** Why an agent CLI the policy lists cannot be driven as it is installed, or null. */
+/** Why Docker or an agent CLI the policy lists cannot be driven as it is installed, or null. */
 export function installedProblem(policy: Policy, codex: string): string | null {
+  const docker = offersDocker(policy) ? dockerProblem() : null;
+  if (docker !== null) return `sandboxes offers docker: ${docker}`;
   if (!policy.adapters.includes('codex')) return null;
   const ran = spawnSync(codex, ['--version'], { encoding: 'utf8', timeout: 15_000 });
   if (ran.error !== undefined) return `adapters: cannot run ${codex}: ${ran.error.message}`;
