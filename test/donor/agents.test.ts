@@ -187,13 +187,25 @@ describe('an agent CLI in a container', () => {
 
   it.each(cases)('%s: is told of the local address and the run\'s token, and gets nothing else of the donor\'s', (_name, adapter, provider, env) => {
     const contained = adapter.contained!();
-    if (typeof contained === 'string') throw new Error(contained);
+    if (typeof contained === 'string' || 'secrets' in contained) throw new Error('its credential does not stay outside');
     expect(contained).toMatchObject({ provider, credential: 'real' });
     const inside = contained.inside(at);
     expect(inside.env()).toMatchObject({ ...env, HOME: '/job/home' });
     const all = JSON.stringify([inside.env(), inside.command(turn)]);
     expect(all).not.toMatch(/real|\/home\/donor|\/opt\//);
     if (adapter.name === 'codex') expect(inside.command(turn)).toEqual(expect.arrayContaining(['danger-full-access', `openai_base_url="${at.address}"`]));
+  });
+
+  it('claude with a subscription\'s token gives it to be added apart, and goes to Anthropic only', () => {
+    const home = '/home/donor';
+    const contained = new ClaudeAdapter({ home, bin: '/opt/claude', env: { CLAUDE_CODE_OAUTH_TOKEN: 'real', ANTHROPIC_MODEL: 'm', OTHER: 'real-too' } }).contained();
+    if (typeof contained === 'string' || !('secrets' in contained)) throw new Error('not a login');
+    expect(contained).toMatchObject({ secrets: { CLAUDE_CODE_OAUTH_TOKEN: 'real' }, hosts: ['api.anthropic.com'], left: ['OTHER'] });
+    const inside = contained.inside({ home: '/job/home' });
+    expect(inside.env()).toMatchObject({ HOME: '/job/home', ANTHROPIC_MODEL: 'm' });
+    expect(JSON.stringify([inside.env(), inside.command(turn)])).not.toMatch(/real|\/home\/donor|\/opt\//);
+    expect(new ClaudeAdapter({ home, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_API_KEY: 'b' } }).contained()).toMatch(/both/);
+    expect(new ClaudeAdapter({ home, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://p.example' } }).contained()).toMatch(/for Anthropic only/);
   });
 
   it('one with a login of its own, or a way to its provider the proxy cannot take, says it cannot', () => {

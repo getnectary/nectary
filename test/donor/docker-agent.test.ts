@@ -10,11 +10,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspaces, DockerRunner, parsePolicy, type RunOutcome } from '../../src/donor/index.ts';
+import { type AgentAdapter, DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspaces, DockerRunner, parsePolicy, type RunOutcome } from '../../src/donor/index.ts';
 import { JobSchema, type Job } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
-import { containedAgent } from './contained-agent.ts';
+import { containedAgent, LOGIN, loggedInAgent } from './contained-agent.ts';
 
 const KEY = 'sk-the-real-credential-of-the-donor';
 const keys = new SeededRandom(5959);
@@ -59,7 +59,11 @@ const { spawnSync } = require('child_process');
 const args = process.argv.slice(2);
 const file = (name) => ${JSON.stringify(dir)} + '/' + name + '.json';
 const all = (from, flag) => from.filter((_, index) => from[index - 1] === flag);
-if (args[0] === 'create') fs.writeFileSync(file(all(args, '--name')[0]), JSON.stringify(args));
+// As docker does: a variable given by name alone has the value it has here.
+if (args[0] === 'create') {
+  fs.appendFileSync(file('argv'), args.join(' '));
+  fs.writeFileSync(file(all(args, '--name')[0]), JSON.stringify(args.map((arg, index) => (args[index - 1] === '--env' && !arg.includes('=') ? arg + '=' + process.env[arg] : arg))));
+}
 if (args[0] === 'run') spawnSync(process.execPath, args.slice(args.indexOf('--input-type=module-typescript')), { stdio: 'inherit' });
 if (args[0] === 'start') {
   const made = JSON.parse(fs.readFileSync(file(args.at(-1))));
@@ -82,7 +86,7 @@ describe.each([
   { name: 'a stand-in docker', here: true, docker: standIn },
   { name: 'the real docker', here: RELAY_HERE, docker: () => undefined },
 ])('an agent job in a container, with $name', { timeout: 60_000 }, ({ here, docker: makeDocker }) => {
-  async function world() {
+  async function world(agent?: AgentAdapter) {
     const provider = await site('forty-two');
     const policy = parsePolicy({
       projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } },
@@ -102,11 +106,12 @@ describe.each([
       random: systemRandom,
       root: dir,
       policy: () => policy,
-      adapters: [containedAgent(`http://127.0.0.1:${provider.port}`, KEY)],
+      adapters: [agent ?? containedAgent(`http://127.0.0.1:${provider.port}`, KEY)],
       egress: { lookup: async () => ['127.0.0.1'], reachable: () => true },
       ...(docker === undefined ? {} : { docker }),
     });
     const workspaces = new DiskWorkspaces({ root: dir, blobs: () => Promise.reject(new Error('no blobs')), random: systemRandom });
+    const start = (job: Job, space: DiskWorkspace, print: (chunk: string) => void) => runner.run(job, space, print);
     const turn = async (job: Job, space: DiskWorkspace, more?: string) => {
       const output: string[] = [];
       const followup = more === undefined ? undefined : { job_id: job.job_id, project: project.id, seq: 1, prev_result: 'a'.repeat(64), instructions: more, expires_at_ms: job.expires_at_ms };
@@ -116,7 +121,7 @@ describe.each([
     };
     const jobOf = (instructions: string, egress: string[] = []): Job =>
       JobSchema.parse(agentJob(project, keys, { run: { kind: 'agent', instructions, adapters: ['claude'] }, inputs: [], needs: { egress } }));
-    return { provider, workspaces, turn, jobOf, dir };
+    return { provider, workspaces, turn, start, jobOf, dir, docker };
   }
 
   /** Every file of the job's folders, as bytes. */
@@ -173,5 +178,56 @@ describe.each([
     writeFileSync(join(space.dir, 'agent.json'), JSON.stringify({ adapter: 'claude', session: 'session-1', where: 'host' }));
     expect((await w.turn(job, space, 'more')).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/no session of the first turn/) });
     expect(w.provider.seen).toEqual([]);
+  });
+
+  describe('with a login no proxy can add', () => {
+    const TOKEN = 'sk-ant-oat01-the-subscription-of-the-donor-0123456789-abcdef';
+    const forms = [TOKEN, Buffer.from(TOKEN).toString('base64'), Buffer.from(TOKEN).toString('hex'), TOKEN.slice(0, 30)];
+    const go = async (instructions: string) => {
+      const w = await world(loggedInAgent(TOKEN));
+      const job = w.jobOf(instructions);
+      const space = w.workspaces.create(job.job_id) as DiskWorkspace;
+      return { w, job, space, ...(await w.turn(job, space)) };
+    };
+
+    it.skipIf(!here)('the CLI has it, and a way out, and docker\'s arguments do not show it', async () => {
+      const r = await go('work');
+      expect(r.outcome).toMatchObject({ kind: 'exited', code: 0, message: 'proxy yes' });
+      expect(r.outcome.withheld).toBeUndefined();
+      expect(Buffer.from(r.space.readOut('answer.txt')!).toString()).toBe(`login of ${TOKEN.length} characters`);
+      if (r.w.docker !== undefined) {
+        const argv = readFileSync(join(r.w.docker, '..', 'argv.json'), 'utf8');
+        expect(argv).toContain(`--env ${LOGIN} `);
+        expect(argv).not.toContain(TOKEN);
+      }
+    });
+
+    it.skipIf(!here).each(['plain', 'base64', 'hex', 'half'])('written in out/ (%s), across two reads of the file, it is not sent', async (form) => {
+      const { outcome } = await go(`write ${form}`);
+      expect(outcome).toMatchObject({ kind: 'crashed', reason: 'secret_in_output', withheld: true, error: expect.stringMatching(/out\/answer\.txt/) });
+      for (const text of forms) expect(JSON.stringify(outcome)).not.toContain(text);
+    });
+
+    it.skipIf(!here)('said in the final message, it is not sent; printed on the way, it is masked and the work goes on', async () => {
+      const said = await go('say plain');
+      expect(said.outcome).toMatchObject({ kind: 'crashed', reason: 'secret_in_output', withheld: true });
+      expect(JSON.stringify(said.outcome) + said.output).not.toContain(TOKEN);
+      const printed = await go('print base64');
+      expect(printed.outcome).toMatchObject({ kind: 'exited', code: 0 });
+      expect(printed.output).toContain('my login: [secret of the donor]');
+      for (const text of forms) expect(printed.output).not.toContain(text);
+    });
+
+    // The stand-in has no containers to stop.
+    it.skipIf(!here || makeDocker === standIn)('a run stopped with it in out/ sends nothing either', async () => {
+      const w = await world(loggedInAgent(TOKEN));
+      const job = w.jobOf('write plain, print plain, hang plain');
+      const space = w.workspaces.create(job.job_id) as DiskWorkspace;
+      let output = '';
+      const handle = w.start(job, space, (chunk) => (output += chunk));
+      for (let waited = 0; !output.includes('my login') && waited < 30_000; waited += 50) await new Promise<void>((resolve) => systemClock.after(50, resolve));
+      handle.stop();
+      expect(await handle.outcome).toMatchObject({ kind: 'crashed', reason: 'secret_in_output', withheld: true });
+    });
   });
 });

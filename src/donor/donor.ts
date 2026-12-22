@@ -862,7 +862,7 @@ export class Donor {
     const collectAt = this.clock.nowMs();
     const draft = this.resultOf(work, outcome, startedAt);
     this.notePause(work.job, draft);
-    const out = this.collect(work);
+    const out = outcome.withheld === true ? { files: [], refs: [], unsaved: new Map() } : this.collect(work);
     // The runner says how long the inputs took; the rest, up to collecting out/, is the work.
     const fetchMs = Math.min(Math.max(0, outcome.fetch_ms ?? 0), collectAt - startedAt);
     const timings = { fetch_ms: fetchMs, start_ms: 0, run_ms: collectAt - startedAt - fetchMs, collect_ms: this.clock.nowMs() - collectAt };

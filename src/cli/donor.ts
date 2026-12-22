@@ -91,6 +91,9 @@ export function containable(policy: Policy, agents: HostAgents): { policy: Polic
       notes.push(`agent_images.${name} is not used, so ${name} does not run in Docker: ${contained}`);
       return false;
     }
+    if ('secrets' in contained) {
+      notes.push(`${name} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for projects you trust`);
+    }
     if (contained.left.length > 0) notes.push(`${name} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
     return true;
   });

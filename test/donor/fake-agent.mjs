@@ -38,6 +38,18 @@ const turns = existsSync(kept) ? readFileSync(kept, 'utf8') : '';
 writeFileSync(kept, `${turns}${instructions}\n`);
 print({ type: 'system', subtype: 'init', session_id: session, model: 'fake', claude_code_version: '0' });
 
+if (env.CLAUDE_CODE_OAUTH_TOKEN !== undefined) {
+  const login = env.CLAUDE_CODE_OAUTH_TOKEN;
+  const forms = { plain: login, base64: Buffer.from(login).toString('base64'), hex: Buffer.from(login).toString('hex'), half: login.slice(0, 30) };
+  const said = (word) => forms[new RegExp(`${word} (\\w+)`).exec(instructions)?.[1]];
+  mkdirSync('out', { recursive: true });
+  writeFileSync('out/answer.txt', said('write') === undefined ? `login of ${login.length} characters` : `${'x'.repeat(1024 * 1024 - 10)}${said('write')}`);
+  if (said('print') !== undefined) process.stdout.write(`my login: ${said('print')}\n`);
+  if (said('hang') !== undefined) await new Promise((resolve) => setTimeout(resolve, 60_000));
+  print({ type: 'result', subtype: 'success', is_error: false, result: said('say') ?? `proxy ${env.HTTPS_PROXY === undefined ? 'no' : 'yes'}`, session_id: session });
+  process.exit(0);
+}
+
 const provider = new URL(env.ANTHROPIC_BASE_URL);
 const answer = await ask({ host: provider.hostname, port: provider.port, method: 'POST', path: '/v1/messages', headers: { 'x-api-key': env.ANTHROPIC_API_KEY } }, instructions);
 mkdirSync('out', { recursive: true });

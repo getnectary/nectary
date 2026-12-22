@@ -14,8 +14,9 @@
 // (`relay.ts`, `egress-proxy.ts`). Inputs are fetched by the donor, outside the container, either way.
 //
 // An agent's CLI finds its provider on that same port, where the donor adds its credential
-// (`credential-proxy.ts`): the container holds only a token that dies with the run. The CLI keeps its
-// session in the job's HOME, so a follow-up goes on with it from a new container.
+// (`credential-proxy.ts`): the container holds only a token that dies with the run. A login no proxy can
+// add goes in, with its provider's hosts open, and `secret-guard.ts` looks for it in all that comes out.
+// The CLI keeps its session in the job's HOME, so a follow-up goes on with it from a new container.
 //
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
@@ -24,7 +25,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import type { AgentAdapter, AgentReader, Contained, InsideContainer } from './adapters/adapter.ts';
+import type { AgentAdapter, AgentReader, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
 import { saveSession, turnFor } from './agent-turn.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
@@ -34,6 +35,7 @@ import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
 import { agentToolsFor, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
+import { SecretGuard } from './secret-guard.ts';
 
 export interface DockerRunnerOptions {
   clock: Clock;
@@ -140,6 +142,7 @@ export class DockerRunner implements Runner {
     let relay: Relay | null = null;
     let credential: CredentialProxy | null = null;
     let guest: string | null = null;
+    let guard: SecretGuard | null = null;
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
 
@@ -168,6 +171,8 @@ export class DockerRunner implements Runner {
       if (!(workspace instanceof DiskWorkspace)) throw new Error('the Docker runner needs a workspace on disk');
       const planned = this.plan(job, workspace, policy, followup);
       const { image } = planned;
+      const login = planned.contained !== null && 'secrets' in planned.contained ? planned.contained : null;
+      if (login !== null) guard = new SecretGuard(Object.values(login.secrets));
       if (!PINNED.test(image)) throw new Error('no image pinned by digest to run the job in');
 
       // A follow-up continues in the folder as the work left it: inputs are put in place once.
@@ -186,7 +191,7 @@ export class DockerRunner implements Runner {
           reason: hash ? 'input_hash_mismatch' : 'input_fetch_failed',
         });
       }
-      const hosts = hostsFor(job, policy);
+      const hosts = [...hostsFor(job, policy), ...(login?.hosts ?? [])];
       const relayImage = policy.relay_image ?? DEFAULT_RELAY_IMAGE;
       const needsRelay = hosts.length > 0 || planned.contained !== null;
       let volumes: string[] = [];
@@ -226,7 +231,7 @@ export class DockerRunner implements Runner {
       if (stopped) return fetched({ kind: 'stopped' });
 
       const token = toHex(this.random.bytes(32));
-      if (planned.contained !== null) {
+      if (planned.contained !== null && 'credential' in planned.contained) {
         credential = new CredentialProxy({ provider: planned.contained.provider, credential: planned.contained.credential, token });
       }
       if (needsRelay) {
@@ -240,7 +245,8 @@ export class DockerRunner implements Runner {
         memory_mb: job.needs.resources.memory_mb ?? policy.resources.memory_mb,
       };
       const [command, ...args] = plan.argv;
-      const made = await call([
+      const secrets = login?.secrets ?? {};
+      const made = await this.call([
         'create',
         '--name', name,
         '--label', `${LABEL}=${this.root}`,
@@ -271,11 +277,13 @@ export class DockerRunner implements Runner {
         '--env', 'TMPDIR=/tmp',
         ...(relay === null ? [] : proxyEnv(relay.port).flatMap((variable) => ['--env', variable])),
         ...Object.entries(plan.env).flatMap(([variable, value]) => ['--env', `${variable}=${value}`]),
+        // By name: docker's arguments are in the process list, its environment is not.
+        ...Object.keys(secrets).flatMap((variable) => ['--env', variable]),
         // The image's own entrypoint would wrap the job's command.
         `--entrypoint=${command}`,
         image,
         ...args,
-      ]);
+      ], (child) => (current = child), undefined, null, undefined, secrets);
       if (stopped) return fetched({ kind: 'stopped' });
       if (made.code !== 0) return fetched({ kind: 'crashed', error: `could not create the container: ${made.stderr.trim()}` });
 
@@ -285,7 +293,8 @@ export class DockerRunner implements Runner {
       const started = await call(
         ['start', '--attach', ...(plan.stdin === null ? [] : ['--interactive']), name],
         (chunk, from) => {
-          const shown = agent === null ? chunk : agent.reader[from](chunk);
+          const read = agent === null ? chunk : agent.reader[from](chunk);
+          const shown = guard === null ? read : guard.mask(read);
           if (shown === '') return;
           tail = (tail + shown).slice(-MESSAGE_CHARS);
           onOutput(shown);
@@ -317,7 +326,7 @@ export class DockerRunner implements Runner {
         // By name, and also after a stop during `create`: it may have been made all the same.
         await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`])]).catch(() => undefined);
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
-        return result;
+        return guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
       });
     return { outcome: Promise.race([ended, early]), stop };
   }
@@ -326,7 +335,7 @@ export class DockerRunner implements Runner {
    * What the run needs settled before anything is fetched. `ready` gives the rest once the way out is
    * open: an agent's CLI is told of an address and a token that exist only then.
    */
-  private plan(job: Job, space: DiskWorkspace, policy: Policy, followup: Followup | undefined): { image: string; contained: Contained | null; ready: (at: InsideContainer | null) => Plan } {
+  private plan(job: Job, space: DiskWorkspace, policy: Policy, followup: Followup | undefined): { image: string; contained: Contained | ContainedLogin | null; ready: (at: InsideContainer | null) => Plan } {
     if (job.run.kind === 'command') {
       const { argv } = job.run;
       const image = job.needs.image ?? policy.images[0] ?? '';
@@ -467,9 +476,9 @@ export class DockerRunner implements Runner {
     return JSON.parse(ran.stdout) as State;
   }
 
-  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: Print, stdin: string | null = null, timeoutMs?: number): Promise<Ran> {
+  private call(args: string[], started: (child: ChildProcess) => void = () => undefined, print?: Print, stdin: string | null = null, timeoutMs?: number, env: Record<string, string> = {}): Promise<Ran> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.docker, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) });
+      const child = spawn(this.docker, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env }, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) });
       started(child);
       // Work that ends before reading all of it closes the pipe: that is its business.
       child.stdin.on('error', () => undefined);
@@ -489,6 +498,26 @@ export class DockerRunner implements Runner {
       child.on('close', (code) => resolve({ code: code ?? -1, ...kept }));
     });
   }
+}
+
+/** The outcome, or in its place that a secret was in it or in `out/`. Whatever the run came to: a stopped one sends its files too. */
+function guarded(outcome: RunOutcome, guard: SecretGuard, workspace: Workspace, maxBytes: number): RunOutcome {
+  let where: string | null;
+  try {
+    const file = guard.fileWith(workspace, maxBytes);
+    where = file !== null ? `out/${file}` : guard.isIn(JSON.stringify(outcome)) ? 'what the agent said' : null;
+  } catch (thrown) {
+    // Not looked through is not sent.
+    where = `out/, which could not be read (${messageOf(thrown)})`;
+  }
+  if (where === null) return outcome;
+  return {
+    ...(outcome.fetch_ms === undefined ? {} : { fetch_ms: outcome.fetch_ms }),
+    kind: 'crashed',
+    reason: 'secret_in_output',
+    error: `the login of this donor's agent CLI is in ${where}, so nothing of this run is sent`,
+    withheld: true,
+  };
 }
 
 /** How the usual tools are told of a proxy: curl, git and most others, Node, and the JVM. */
@@ -553,7 +582,8 @@ export class SandboxRunner implements Runner {
     const outcome = handle.outcome
       .finally(() => watch?.end())
       .then((ended): RunOutcome => {
-        if (watch?.over() !== true) return { ...ended, sandbox };
+        // What is withheld stays so, however large the folder grew.
+        if (watch?.over() !== true || ended.withheld === true) return { ...ended, sandbox };
         const error = `the job took more than the ${limit} bytes of disk this donor gives one job, so it was stopped`;
         return { ...(ended.fetch_ms === undefined ? {} : { fetch_ms: ended.fetch_ms }), kind: 'crashed', reason: 'out_too_large', error, sandbox };
       });

@@ -13,6 +13,7 @@ export * from './docker-runner.ts';
 export * from './guest-images.ts';
 export * from './egress-proxy.ts';
 export * from './credential-proxy.ts';
+export * from './secret-guard.ts';
 export { Mux } from './relay.ts';
 export * from './adapters/adapter.ts';
 export * from './adapters/claude.ts';

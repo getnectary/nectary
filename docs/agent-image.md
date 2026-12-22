@@ -1,8 +1,9 @@
 # An image for agent jobs in Docker
 
 An agent job runs in Docker only when the donor's policy names an image that carries the agent's CLI,
-and only when that CLI has its key in an env file (`--claude-env`, `--codex-env`, `--kimi-env`). A CLI
-that uses its own login runs on `host` only; the donor says so at start.
+and only when that CLI has its key in an env file (`--claude-env`, `--codex-env`, `--kimi-env`). A Claude
+subscription works too, with the token of `claude setup-token` (see the end). Any other login runs on
+`host` only; the donor says so at start.
 
 1. A `Dockerfile` with the CLIs you want, versions fixed:
 
@@ -42,3 +43,13 @@ that uses its own login runs on `host` only; the donor says so at start.
 
 The key stays in the donor's process. The container gets a token that works only while its run lasts and only for
 the provider in the env file. It reaches no other host but those in both the job's `needs.egress` and the policy's `egress`.
+
+## With a Claude subscription
+
+Run `claude setup-token`, and put its token in the env file (owner-only) as `CLAUDE_CODE_OAUTH_TOKEN=...`, with no
+API key next to it.
+
+This token does go into the container, where the job can read it. The donor opens `api.anthropic.com` for the job,
+masks the token in its output, and looks for it (as it is, base64, hex, or a long piece) in the final message and in
+`out/`. If it is there, nothing of the run is sent and the job fails with `secret_in_output`. An agent that sets out to
+disguise the token can still get it out, more so if the job may reach other hosts: list only projects you trust.

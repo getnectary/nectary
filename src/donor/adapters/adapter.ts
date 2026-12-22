@@ -29,8 +29,8 @@ export interface AgentAdapter {
   reader(): AgentReader;
   /** Deletes what the CLI kept of a session run in `cwd`, once its job is dropped. */
   forget?(session: string, cwd: string): void;
-  /** How the CLI works in a container with its credential left outside, or why it cannot. */
-  contained?(): Contained | string;
+  /** How the CLI works in a container, its credential left outside if it can be, or why it cannot. */
+  contained?(): Contained | ContainedLogin | string;
 }
 
 export interface Contained {
@@ -41,6 +41,17 @@ export interface Contained {
   /** The donor's variables that stay out of the container, by name: they may hold anything. */
   left: string[];
   inside(at: InsideContainer): AgentAdapter;
+}
+
+/** A login the CLI takes only to its own provider: no proxy can add it, so it goes into the container. */
+export interface ContainedLogin {
+  /** The variables that carry it, with their values: kept out of docker's arguments and of what the job sends back. */
+  secrets: Record<string, string>;
+  /** Where the CLI goes with it: reached by the job on top of the hosts it asks for. */
+  hosts: string[];
+  left: string[];
+  /** Its `env()` leaves `secrets` out: the runner adds them. */
+  inside(at: Pick<InsideContainer, 'home'>): AgentAdapter;
 }
 
 export interface InsideContainer {

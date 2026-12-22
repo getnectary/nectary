@@ -277,6 +277,16 @@ describe('donor loop: a job from claim to result', () => {
     expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'failed', reason: 'out_too_large', files: [] });
   });
 
+  it('sends no file and no ref of a run its runner withheld, and says why', async () => {
+    const files = [{ name: 'a.txt', content: 'the login' }, { name: 'result.json', content: '{"refs":[{"kind":"url","url":"https://example.org/the-login"}]}' }];
+    const w = world({ script: { files, end: { kind: 'crash', at_ms: 1_000, error: 'a login is in out/a.txt', reason: 'secret_in_output', withheld: true } } });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(5_000);
+    expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'failed', reason: 'secret_in_output', message: 'a login is in out/a.txt', files: [], refs: [] });
+    expect(w.stateOf(job.job_id)).toBe('failed');
+  });
+
   it('takes refs from out/result.json', async () => {
     const refs = { refs: [{ kind: 'url', url: 'https://example.org/report' }] };
     const w = world({ script: { files: [{ name: 'result.json', content: JSON.stringify(refs) }], end: { kind: 'finish', at_ms: 1_000, message: 'ok' } } });

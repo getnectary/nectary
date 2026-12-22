@@ -45,6 +45,8 @@ export type RunOutcome = (
   fetch_ms?: number;
   /** Where the work ran, when the runner has a choice. */
   sandbox?: 'docker' | 'host';
+  /** `out/` holds what must not leave this machine: nothing of it is sent. */
+  withheld?: true;
 };
 
 export type RefusedReason = (typeof REASONS_BY_STATUS)['refused'][number];

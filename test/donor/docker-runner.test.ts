@@ -329,6 +329,10 @@ describe('where a job runs', () => {
     expect(left.agent_images).toEqual({ claude: [FAKE_IMAGE], codex: [FAKE_IMAGE] });
     expect(notes).toEqual([expect.stringMatching(/claude in Docker does not get.*: MY_OTHER_KEY$/), expect.stringMatching(/kimi does not run in Docker: kimi uses a login of its own/)]);
     expect(notes.join('')).not.toMatch(/secret/);
+    const login = containable(rules, { claude: { env: { CLAUDE_CODE_OAUTH_TOKEN: 'secret-token' } } });
+    expect(login.policy.agent_images).toEqual({ claude: [FAKE_IMAGE] });
+    expect(login.notes[0]).toMatch(/claude in Docker is given CLAUDE_CODE_OAUTH_TOKEN: a job can read it/);
+    expect(login.notes.join('')).not.toMatch(/secret-token/);
   });
 });
 
