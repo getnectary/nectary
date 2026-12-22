@@ -7,7 +7,7 @@
 
 import { asNectaryError, NectaryError, type JobState } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { Bridge, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
+import type { AsideEntry, Bridge, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
 import { tools } from './mcp.ts';
 import { errorWords, isNodeError, oneLine, sayError } from './said.ts';
 import { duration, printable } from './words.ts';
@@ -37,13 +37,15 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   logs <job>                          the last lines it printed
   result <job>                        its message and files
   get <job> <file> [--to <path>]      a file of the result; without --to, to stdout
-        --to is under this directory, or under an --allow-path <dir> (repeatable); never in --dir
+        --to is any path you can write, but in --dir or the key's file; never through a link
         --force                replace the file at --to; without it, one that is there is kept
   send <job> --instructions <file|->  more instructions for a finished agent job
   stop <job> [--reason <text>]        cancel it
   close <job>                         done with it: the node may delete its results
   workers                             the donors and what they offer
   open                                every job that waits or runs, and its last line
+  aside                               entries of the journal the bridge could not check, and why
+  aside --remove <id>|--all           take them out of the journal for good
   line                                the same for a status line: nothing when none is open
 
 Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --donor <id>, --key <file>
@@ -65,6 +67,8 @@ export interface CommandFlags {
   to?: string;
   force?: boolean;
   reason?: string;
+  remove?: string[];
+  all?: boolean;
 }
 
 export interface CommandIo {
@@ -73,8 +77,6 @@ export interface CommandIo {
   cwd: string;
   /** The bridge's directory and the file of the project's key: never passed to a job. */
   own?: string[];
-  /** Directories `get --to` may also write under, besides `cwd`. */
-  savePaths?: string[];
   out(data: string | Uint8Array): void;
   err(text: string): void;
   /** The text of a file, or of stdin for `-`. */
@@ -86,7 +88,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
   const [name, ...args] = words;
   const json = flags.json === true;
   try {
-    const list = tools(bridge, { cwd: io.cwd, ...(io.own === undefined ? {} : { own: io.own }), ...(io.savePaths === undefined ? {} : { savePaths: io.savePaths }) });
+    const list = tools(bridge, { cwd: io.cwd, savePaths: 'any', ...(io.own === undefined ? {} : { own: io.own }) });
     const call = async <T>(tool: string, toolArgs: Record<string, unknown>): Promise<T> =>
       (await list.find((candidate) => candidate.name === tool)!.call(toolArgs)) as T;
     const show = <T>(value: T, words: (value: T) => string): number => {
@@ -159,6 +161,16 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         // Never a short list taken for the whole one.
         if (!json && cut !== undefined) io.err(`not all of it: ${cut}\n`);
         return show({ jobs, ...(cut === undefined ? {} : { cut }) }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : openWords(value.jobs)));
+      }
+      case 'aside': {
+        expect(args, []);
+        const { remove = [], all = false } = flags;
+        if (all && remove.length > 0) throw usage('aside takes --remove <id> or --all, not both');
+        const removing = all || remove.length > 0;
+        const entries = removing ? bridge.removeAside(all ? 'all' : remove) : bridge.aside();
+        return show(removing ? { removed: entries } : { aside: entries }, () =>
+          entries.length === 0 ? 'no entry of the journal is left aside\n' : entries.map((entry) => `${removing ? 'removed ' : ''}${asideWords(entry, io.clock.nowMs())}\n`).join(''),
+        );
       }
       default:
         throw usage(name === undefined ? 'a command is required' : `no command ${name}`);
@@ -388,6 +400,11 @@ function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string)
 /** One line per job: which, how it is, and the last thing it printed. */
 export function openWords(jobs: OpenJob[]): string {
   return jobs.map((job) => `${job.job_id.slice(0, 8)} ${oneLine(job.summary)}${job.last_line === '' ? '' : ` | ${oneLine(job.last_line).trim().slice(0, 120)}`}\n`).join('');
+}
+
+function asideWords(entry: AsideEntry, nowMs: number): string {
+  const since = duration(roundSecond(Math.max(0, nowMs - entry.since_ms)));
+  return `${entry.id} job ${entry.job_id ?? '(unknown)'}, left aside ${since} ago: ${oneLine(entry.why)}`;
 }
 
 function resultWords(result: ResultView): string {

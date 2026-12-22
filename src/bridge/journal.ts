@@ -35,6 +35,8 @@ export interface SavedState {
   requests: Array<{ request_id: string; job_id: string }>;
   /** Jobs closed and forgotten, newest last, at most `MAX_FORGOTTEN`: no merge brings them back. */
   forgotten?: string[];
+  /** When each entry of `jobs` that could not be checked was first left aside, by the id the bridge gives it. */
+  aside?: Array<{ id: string; since_ms: number }>;
 }
 
 export const MAX_FORGOTTEN = 1000;

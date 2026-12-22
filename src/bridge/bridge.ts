@@ -16,7 +16,9 @@ import {
   open,
   retryDelayMs,
   seal,
+  sha256Hex,
   toHex,
+  utf8,
   type Envelope,
   type Input,
   type Job,
@@ -36,8 +38,8 @@ import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEve
 import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
-import { checkedLink, isMisshapen, oneLine, said } from './said.ts';
-import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
+import { checkedLink, isMisshapen, manyLines, oneLine, said, saidWithin, shownNames } from './said.ts';
+import { asideCount, donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
   key: KeyPair;
@@ -122,6 +124,8 @@ export interface JobView {
   attempts_used: number;
   timeline: TimelineEntry[];
   donor?: KeyId;
+  /** How many other results the node holds for the job that did not verify: `result` says why each. */
+  set_aside?: number;
   /** The job a `send` restarted this one as, when its donor was gone. */
   restarted_as?: string;
 }
@@ -203,6 +207,17 @@ export interface WorkerView {
   donor_said?: string;
 }
 
+/** An entry of the journal this bridge could not check: used for nothing, and kept until someone removes it. */
+export interface AsideEntry {
+  /** Names the entry, for `removeAside`: from its content, so every bridge on the journal gives it the same. */
+  id: string;
+  /** The job it says it is, unchecked; null when it does not say. */
+  job_id: string | null;
+  why: string;
+  /** When a bridge first left it aside. */
+  since_ms: number;
+}
+
 /** A job that waits or runs, in one glance. */
 export interface OpenJob {
   job_id: string;
@@ -281,7 +296,7 @@ export class Bridge {
    * Entries of the journal this bridge could not check, as they were found: said once, used for
    * nothing, and written back as they are, so that one bad record costs neither the others nor itself.
    */
-  private readonly unread = new Map<string, SavedJob>();
+  private readonly unread = new Map<string, { job: SavedJob; entry: AsideEntry }>();
   /** The project's event cursor, as far as any call has read it. */
   private cursor = 0;
 
@@ -305,7 +320,7 @@ export class Bridge {
     this.journal = options.journal ?? null;
     this.onProblem = options.onProblem ?? (() => undefined);
     const saved = this.journal?.read() ?? null;
-    if (saved !== null) this.absorb(saved);
+    if (saved !== null) this.takeIn(saved);
   }
 
   // ---- accepted donors ---------------------------------------------------------------------------
@@ -576,18 +591,21 @@ export class Bridge {
   private async view(status: JobStatus, limitMs = this.readMs): Promise<JobView> {
     let last: ClearResult | null = null;
     let bad: string | null = null;
+    let aside = 0;
     const entry = this.started.get(status.job_id);
     // A failed job's result says why; a done one's says where the time went.
     if ((status.state === 'failed' || status.state === 'done') && entry !== undefined) {
       try {
-        last = (await this.latest(entry, limitMs))?.payload ?? null;
+        const latest = await this.latest(entry, limitMs);
+        last = latest?.payload ?? null;
+        aside = latest?.aside.length ?? 0;
       } catch (thrown) {
         if (!(thrown instanceof NectaryError) || (thrown.code !== 'bad_signature' && thrown.code !== 'hash_mismatch')) throw thrown;
         bad = thrown.code;
       }
     }
     const opened = this.opened(status);
-    const { summary, reason, donor_said, node_said } = explain(opened, last, bad, opened.unsigned);
+    const { summary, reason, donor_said, node_said } = explain(opened, last, bad, opened.unsigned, aside);
     const view: JobView = {
       job_id: status.job_id,
       state: status.state,
@@ -601,6 +619,7 @@ export class Bridge {
       timeline: status.timeline,
     };
     if (status.worker !== undefined) view.donor = status.worker.donor;
+    if (aside > 0) view.set_aside = aside;
     if (entry?.restartedAs !== undefined) view.restarted_as = entry.restartedAs;
     return view;
   }
@@ -619,6 +638,7 @@ export class Bridge {
       throw new NectaryError('state_conflict', `no result yet: the job is ${status.state}`, { details: { state: status.state } });
     }
     const result = latest.payload;
+    const names = shownNames(result.files.map((file) => file.name));
     const view: ResultView = {
       job_id: result.job_id,
       seq: result.seq,
@@ -626,16 +646,16 @@ export class Bridge {
       summary: [
         result.reason === undefined ? 'Done.' : `${result.status}: ${reasonWords(result.reason)}.`,
         timeWords(result),
-        latest.aside.length === 0 ? '' : `${latest.aside.length} other stored result(s) of the job did not verify and were left aside: see set_aside.`,
+        latest.aside.length === 0 ? '' : asideCount(latest.aside.length),
       ]
         .filter((part) => part !== '')
         .join(' '),
       ...(latest.aside.length === 0 ? {} : { set_aside: latest.aside }),
-      message: result.message,
-      files: result.files,
-      refs: result.refs,
+      message: manyLines(result.message),
+      files: result.files.map((file, index) => ({ ...file, name: names[index]! })),
+      refs: saidWithin(result.refs) as Result['refs'],
       donor: result.donor,
-      claimed: result.claimed,
+      claimed: saidWithin(result.claimed) as Result['claimed'],
       timings: result.timings,
       started_at_ms: result.started_at_ms,
       finished_at_ms: result.finished_at_ms,
@@ -680,9 +700,13 @@ export class Bridge {
   private async fileOf(jobId: string, name: string): Promise<{ file: Omit<FileAnswer, 'bytes'>; ref: BlobRef | undefined }> {
     const entry = this.mustKnow(jobId);
     const latest = await this.latest(entry);
-    const file = latest?.payload.files.find((candidate) => candidate.name === name);
+    const files = latest?.payload.files ?? [];
+    // As `result` shows it. Its own name does too, for whoever read it from the result itself.
+    const shown = shownNames(files.map((candidate) => candidate.name));
+    const at = shown.includes(name) ? shown.indexOf(name) : files.findIndex((candidate) => candidate.name === name);
+    const file = files[at];
     if (latest === null || file === undefined) throw new NectaryError('not_found', `the latest result has no file ${name}`, { details: { name } });
-    return { file, ref: latest.refs.get(name) };
+    return { file: { ...file, name: shown[at]! }, ref: latest.refs.get(file.name) };
   }
 
   /** Into a new `place` at each try, so a line cut on the way leaves nothing in the next one. */
@@ -936,13 +960,19 @@ export class Bridge {
         journal.locked(() => {
           // After the merge every bridge's jobs are known here, so bytes another one uses stay.
           this.persist();
-          const kept = new Set<string>();
-          for (const other of this.started.values()) for (const sha256 of other.blobs.keys()) kept.add(sha256);
-          journal.dropBlobs(kept);
+          journal.dropBlobs(this.blobsInUse());
         });
       }
     }
     return view;
+  }
+
+  /** What an entry left aside names counts too: it may be all that is left of a job. */
+  private blobsInUse(): Set<string> {
+    const kept = new Set<string>();
+    for (const entry of this.started.values()) for (const sha256 of entry.blobs.keys()) kept.add(sha256);
+    for (const { job } of this.unread.values()) if (Array.isArray(job?.blobs)) for (const sha256 of job.blobs) kept.add(String(sha256));
+    return kept;
   }
 
   private forget(jobId: string): void {
@@ -1053,9 +1083,10 @@ export class Bridge {
       if (entry.restartedAs !== undefined) job.restarted_as = entry.restartedAs;
       return job;
     });
-    jobs.push(...this.unread.values());
+    jobs.push(...[...this.unread.values()].map(({ job }) => job));
     const requests = [...this.requests.entries()].map(([request_id, entry]) => ({ request_id, job_id: entry.job.job_id }));
-    return { version: 1, jobs, requests, forgotten: [...this.forgotten] };
+    const aside = [...this.unread.values()].map(({ entry }) => ({ id: entry.id, since_ms: entry.since_ms }));
+    return { version: 1, jobs, requests, forgotten: [...this.forgotten], ...(aside.length === 0 ? {} : { aside }) };
   }
 
   /**
@@ -1072,14 +1103,22 @@ export class Bridge {
     for (const jobId of theirs) this.drop(jobId);
     this.forgotten = [...theirs, ...this.forgotten].slice(-MAX_FORGOTTEN);
     const gone = new Set(this.forgotten);
+    // One no longer in the journal was removed, here or through another bridge: this one does not write it back.
+    const there = new Set(saved.jobs.map((job) => JSON.stringify(job)));
+    for (const key of this.unread.keys()) if (!there.has(key)) this.unread.delete(key);
+    const since = new Map((Array.isArray(saved.aside) ? saved.aside : []).map((entry) => [entry?.id, entry?.since_ms]));
+    let found = 0;
     for (const job of saved.jobs) {
       try {
         this.absorbJob(job, gone);
       } catch (thrown) {
         // A journal of another project is the wrong key or the wrong directory, not a bad record: nothing is written into it.
         if (thrown instanceof NectaryError && thrown.details.project !== undefined) throw thrown;
-        this.setAside(job, thrown);
+        if (this.setAside(job, thrown, since)) found += 1;
       }
+    }
+    if (found > 0) {
+      this.onProblem(`${found} ${found === 1 ? 'entry' : 'entries'} of the journal could not be checked and ${found === 1 ? 'is' : 'are'} left aside; the other jobs go on. The command "aside" says which and why`);
     }
     for (const job of saved.jobs) {
       const entry = this.unread.has(JSON.stringify(job)) ? undefined : this.started.get(jobIdOf(job.envelope));
@@ -1095,15 +1134,49 @@ export class Bridge {
     }
   }
 
-  /** Keeps an entry that could not be checked as it is, and says so once: the bridge goes on with the rest. */
-  private setAside(job: SavedJob, thrown: unknown): void {
+  /** Keeps an entry that could not be checked as it is. True the first time: the bridge goes on with the rest. */
+  private setAside(job: SavedJob, thrown: unknown, since: ReadonlyMap<string, number>): boolean {
     const key = JSON.stringify(job);
-    if (this.unread.has(key)) return;
-    this.unread.set(key, job);
+    if (this.unread.has(key)) return false;
     // Unsigned and unchecked: only to name it.
     const named = /"job_id":"([0-9a-f]{32})"/.exec(Buffer.from(String(job?.envelope?.payload ?? ''), 'base64url').toString('utf8'))?.[1];
     const why = thrown instanceof NectaryError ? `${thrown.code}: ${thrown.message}` : 'it is not an entry of a journal';
-    this.onProblem(`job ${named ?? '(unknown)'} of the journal could not be checked and is left aside (${why}); the other jobs go on, and its entry stays in the journal as it is`);
+    const id = sha256Hex(utf8(key)).slice(0, 12);
+    const known = since.get(id);
+    this.unread.set(key, { job, entry: { id, job_id: named ?? null, why, since_ms: typeof known === 'number' ? known : this.clock.nowMs() } });
+    return true;
+  }
+
+  /** The entries of the journal left aside, as it is now. */
+  aside(): AsideEntry[] {
+    this.reload();
+    return [...this.unread.values()].map(({ entry }) => ({ ...entry }));
+  }
+
+  /**
+   * Takes entries left aside out of the journal for good, with the input bytes nothing else uses.
+   * Only when asked: one may be all that is left of a job, when the fault was the key or the disk.
+   * `not_found`, and nothing removed, if one of `ids` names no entry left aside: a good one never goes this way.
+   */
+  removeAside(ids: string[] | 'all'): AsideEntry[] {
+    const journal = this.journal;
+    if (journal === null) return [];
+    return journal.locked(() => {
+      this.reload();
+      const unknown = ids === 'all' ? [] : ids.filter((id) => ![...this.unread.values()].some(({ entry }) => entry.id === id));
+      if (unknown.length > 0) throw new NectaryError('not_found', `no entry left aside has the id ${unknown.join(', ')}`, { details: { ids: unknown } });
+      const removed: AsideEntry[] = [];
+      for (const [key, { entry }] of this.unread) {
+        if (ids !== 'all' && !ids.includes(entry.id)) continue;
+        this.unread.delete(key);
+        removed.push(entry);
+      }
+      if (removed.length === 0) return removed;
+      // Not `persist`, which would first take them in again from the disk.
+      journal.write(this.snapshot());
+      journal.dropBlobs(this.blobsInUse());
+      return removed;
+    });
   }
 
   /** One saved job, checked again: a journal is a file anyone with access could edit. Throws for one that does not hold. */
@@ -1150,7 +1223,19 @@ export class Bridge {
   /** What another bridge on the same journal started since this one last looked. */
   private reload(): void {
     const saved = this.journal?.read() ?? null;
-    if (saved !== null) this.absorb(saved);
+    if (saved !== null) this.takeIn(saved);
+  }
+
+  /** `absorb`, and the date of an entry first left aside now put on the disk, so that the next bridge knows it. */
+  private takeIn(saved: SavedState): void {
+    this.absorb(saved);
+    const dated = new Set((Array.isArray(saved.aside) ? saved.aside : []).map((entry) => entry?.id));
+    if ([...this.unread.values()].every(({ entry }) => dated.has(entry.id))) return;
+    try {
+      this.persist();
+    } catch {
+      // Only a date is lost: the journal is busy, or its disk is full, and whoever writes to it next says so.
+    }
   }
 
   // ---- plumbing ----------------------------------------------------------------------------------

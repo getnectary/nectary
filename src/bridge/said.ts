@@ -20,6 +20,35 @@ export function oneLine(text: string): string {
   return printable(text.replace(/[\n\t]+/g, ' ')).replace(TURNS, '');
 }
 
+/** Another's text with its line ends, whole: what a job printed or wrote is the deliverable, so it is cleaned and never cut. */
+export function manyLines(text: string): string {
+  return printable(text).replace(TURNS, '');
+}
+
+/** The strings anywhere in a value of another's, each as `said` gives it; the names of its fields too. */
+export function saidWithin(value: unknown): unknown {
+  if (typeof value === 'string') return said(value);
+  if (Array.isArray(value)) return value.map(saidWithin);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, inner]) => [said(name), saidWithin(inner)]));
+}
+
+/**
+ * The name each file is shown under, in the order given: cleaned and cut. No two are the same: a name
+ * that was changed gives way, with a number after it, to one that is so by itself.
+ */
+export function shownNames(names: string[]): string[] {
+  const taken = new Set(names.filter((name) => said(name) === name));
+  return names.map((name) => {
+    const clean = said(name);
+    if (clean === name) return name;
+    let shown = clean;
+    for (let n = 2; shown === '' || taken.has(shown); n += 1) shown = `${clean} (${n})`.trim();
+    taken.add(shown);
+    return shown;
+  });
+}
+
 /** Another's text as a field of its own: one line, cut at `max` characters. */
 export function said(text: string, max = SAID_CHARS): string {
   const line = oneLine(text).trim();

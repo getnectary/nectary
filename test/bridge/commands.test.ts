@@ -18,7 +18,7 @@ function folder(): string {
   return dir;
 }
 
-function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: string; bridge?: Bridge; savePaths?: string[] } = {}) {
+function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: string; bridge?: Bridge; own?: string[] } = {}) {
   const run = async (words: string[], flags: CommandFlags = {}, argv: string[] | null = null, ms = 0) => {
     let out = '';
     let err = '';
@@ -26,7 +26,7 @@ function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: str
       runCommand(options.bridge ?? w.bridge, words, flags, argv, {
         clock: w.clock,
         cwd: options.cwd ?? '/',
-        ...(options.savePaths === undefined ? {} : { savePaths: options.savePaths }),
+        ...(options.own === undefined ? {} : { own: options.own }),
         out: (data) => (out += typeof data === 'string' ? data : Buffer.from(data).toString('utf8')),
         err: (text) => (err += text),
         read: async (path) => (path === '-' ? (options.stdin ?? '') : readFileSync(path, 'utf8')),
@@ -243,7 +243,7 @@ describe('commands: start to close', () => {
     expect((await run(['close', job_id])).out).toMatch(/^closed/);
   });
 
-  it('get --to keeps a file that is there unless --force, and writes only under its directory or one allowed', async () => {
+  it('get --to keeps a file that is there unless --force, and writes where the owner says but never over the key, in the bridge\'s folder or through a link', async () => {
     const dir = folder();
     const other = folder();
     const w = world();
@@ -260,12 +260,18 @@ describe('commands: start to close', () => {
     expect(readFileSync(join(dir, 'mine.md'), 'utf8')).toBe('the summary\n');
 
     const away = await run(['get', job_id, 'summary.md'], { to: join(other, 'summary.md') });
-    expect(away.code).toBe(EXIT.error);
-    expect(away.err).toMatch(/forbidden.*--allow-path/);
-    expect(readdirSync(other)).toEqual([]);
-    const allowed = shell(w, { cwd: dir, savePaths: [other] });
-    expect((await allowed(['get', job_id, 'summary.md'], { to: join(other, 'summary.md') })).code).toBe(EXIT.ok);
+    expect(away).toMatchObject({ code: EXIT.ok, err: '' });
     expect(readFileSync(join(other, 'summary.md'), 'utf8')).toBe('the summary\n');
+
+    const guarded = shell(w, { cwd: dir, own: [join(other, '.nectary'), join(other, 'project.key')] });
+    mkdirSync(join(other, '.nectary'));
+    writeFileSync(join(other, 'project.key'), 'the key');
+    symlinkSync(join(other, 'elsewhere'), join(other, 'link'));
+    for (const to of ['.nectary/bridge.json', 'project.key', 'link']) {
+      expect((await guarded(['get', job_id, 'summary.md'], { to: join(other, to), force: true })).err, to).toMatch(/^forbidden/);
+    }
+    expect(readdirSync(other).sort()).toEqual(['.nectary', 'link', 'project.key', 'summary.md']);
+    expect(readFileSync(join(other, 'project.key'), 'utf8')).toBe('the key');
   });
 
   it('start --file with a name that has = in it: a = at the end says the name is whole', async () => {

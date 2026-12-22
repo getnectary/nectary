@@ -110,13 +110,19 @@ function other(text: string): string {
 /**
  * `last` is the job's latest verified result, when the bridge could read one: it says why a job
  * failed. `badResult` names a result that did not verify, which is a reason in itself. `unsigned` is
- * a tail the node passed on in clear for a sealed job: nothing says the donor wrote it.
+ * a tail the node passed on in clear for a sealed job: nothing says the donor wrote it. `aside` is how
+ * many other results the node holds for the job that do not verify.
  */
-export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null, unsigned = ''): Explained {
+export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null, unsigned = '', aside = 0): Explained {
   const told = explainState(status, last, badResult);
+  if (aside > 0) told.summary += ` ${asideCount(aside)}`;
   const loose = other(unsigned.trim().split('\n').at(-1) ?? '');
   if (loose === '') return told;
   return { ...told, node_said: told.node_said === undefined ? loose : `${told.node_said} | ${loose}` };
+}
+
+export function asideCount(count: number): string {
+  return `${count} other stored result(s) of the job did not verify and were left aside: result names them under set_aside.`;
 }
 
 function explainState(status: JobStatus, last: ReadResult | null, badResult: string | null): Explained {
@@ -134,6 +140,7 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
     case 'running':
       return running(status, since);
     case 'done': {
+      if (badResult !== null) return { summary: `Done ${since} ago, but its result does not verify (${badResult}), so it is not shown.`, reason: badResult };
       const took = last === null ? '' : timeWords(last);
       return {
         summary: `Done ${since} ago.${took === '' ? '' : ` ${took}`} Read it with result; an agent job may still take a follow-up with send.`,

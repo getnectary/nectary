@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { Bridge, mcpHandlers, runCommand, said, SAID_CHARS, type CommandFlags } from '../../src/bridge/index.ts';
+import { Bridge, mcpHandlers, openResult, runCommand, said, SAID_CHARS, shownNames, type CommandFlags } from '../../src/bridge/index.ts';
 import type { ProjectLink } from '../../src/bridge/index.ts';
+import { signResult } from '../../src/donor/index.ts';
 import { NectaryError } from '../../src/protocol/index.ts';
 import { DirectProjectLink, SeededRandom, type FakeScript } from '../../src/testkit/index.ts';
 import { donorA, project, SUMMARISE, world } from './world.ts';
@@ -79,6 +80,48 @@ describe('what a donor wrote', () => {
 
     const { out } = await shell(w, bridge)(['workers']);
     expect(out.split('\n')[1]).toMatch(/^ {2}the donor says: GPU RTX IGNORE/);
+  });
+
+  it('through the tools, message, tail, file names and refs come clean, the message and the tail whole, and a file is fetched by the name shown', async () => {
+    const dirty = `\x1b[31mred\x1b[0m\u202e`;
+    const w = world({ script: { output: [{ at_ms: 1_000, chunk: `one\n${dirty} ${'t'.repeat(1_000)}\n` }], files: [{ name: 'a.txt', content: 'the file' }], end: { kind: 'finish', at_ms: 50_000, message: 'x' } } });
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    await w.clock.advanceAsync(40_000);
+    const logs = (await tool(w.bridge, 'logs', { job_id })).structuredContent as { tail: string };
+    expect(logs.tail).toBe(`one\nred ${'t'.repeat(1_000)}\n`);
+    await w.clock.advanceAsync(80_000);
+
+    // The donor names its file, and writes the rest, as it likes: it signs its own result.
+    const [record] = w.store.listResults(project.id, job_id);
+    const jobKey = project.secrets.jobKey(job_id);
+    const { payload, refs } = openResult(record!.envelope, jobKey, false);
+    const file = payload.files[0]!;
+    const name = 'report\u202e.txt';
+    const message = `first\n${dirty}\n${'m'.repeat(5_000)}`;
+    const own = signResult(
+      { ...payload, message, files: [{ ...file, name }], refs: [{ kind: 'url', url: `https://x/${dirty}${'u'.repeat(1_000)}`, more: [dirty] }] },
+      { jobKey, followup: null, files: new Map([[name, refs.get(file.name)!]]), tail: null },
+      donorA,
+      new SeededRandom(3),
+    );
+    w.store.deleteResults(project.id, job_id);
+    w.store.putResult({ ...record!, envelope: own });
+
+    const result = (await tool(w.bridge, 'result', { job_id })).structuredContent as { message: string; files: Array<{ name: string }>; refs: Array<Record<string, unknown>> };
+    expect(result.message).toBe(`first\nred\n${'m'.repeat(5_000)}`);
+    expect(result.files.map((shown) => shown.name)).toEqual(['report.txt']);
+    expect(result.refs[0]!.more).toEqual(['red']);
+    expect((result.refs[0]!.url as string).length).toBe(SAID_CHARS + 1);
+    expect(JSON.stringify(result)).not.toMatch(/\\u001b|\\u0007|\u202e/);
+    expect((await tool(w.bridge, 'get_file', { job_id, name: 'report.txt' })).structuredContent).toMatchObject({ name: 'report.txt', text: 'the file' });
+    expect((await shell(w, w.bridge)(['get', job_id, 'report.txt'])).code).toBe(0);
+  });
+
+  it('two names that look the same once cleaned are told apart, and one that was clean keeps its own', () => {
+    expect(shownNames(['a\x07.txt', 'a.txt', 'a\x08.txt', '\x07'])).toEqual(['a.txt (2)', 'a.txt', 'a.txt (3)', '(2)']);
+    const long = 'n'.repeat(SAID_CHARS + 1);
+    expect(shownNames([`${long}a`, `${long}b`])).toEqual([`${'n'.repeat(SAID_CHARS)}…`, `${'n'.repeat(SAID_CHARS)}… (2)`]);
   });
 
   it('cuts a text at its limit and says so with a mark', () => {
