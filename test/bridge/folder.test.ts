@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -32,6 +32,14 @@ describe('a folder read as it is sent', () => {
     const packed = packArchive([...named, ...folders]);
     expect(Buffer.compare(joined(body), packed)).toBe(0);
     expect(body.size).toBe(packed.length);
+  });
+
+  it('does not follow a link that took the place of a file since it was measured', () => {
+    const dir = tempDir();
+    const outside = tempDir();
+    writeFileSync(join(outside, 'key'), 'four');
+    symlinkSync(join(outside, 'key'), join(dir, 'a'));
+    expect(() => joined(folderBody(dir, [{ kind: 'file', path: 'a', executable: false, size: 4 }]))).toThrow(/changed while it was read/);
   });
 
   it('is refused when a file of it grew or shrank since it was measured', () => {

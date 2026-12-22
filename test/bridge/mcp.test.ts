@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -32,10 +32,10 @@ interface ToolResult {
 }
 
 /** An MCP client over a pair of streams: what the queen's side writes and reads. */
-function client(bridge: Bridge, cwd: string, own?: string[]) {
+function client(bridge: Bridge, cwd: string, own?: string[], savePaths?: string[]) {
   const input = new PassThrough();
   const output = new PassThrough();
-  const served = serveMcp(bridge, { cwd, ...(own === undefined ? {} : { own }) }, input, output);
+  const served = serveMcp(bridge, { cwd, ...(own === undefined ? {} : { own }), ...(savePaths === undefined ? {} : { savePaths }) }, input, output);
   const lines: Reply[] = [];
   const waiting = new Map<unknown, (reply: Reply) => void>();
   createInterface({ input: output }).on('line', (line) => {
@@ -375,6 +375,98 @@ describe('bridge over MCP: the tools', () => {
     expect(errorOf(await c.call('get_file', { job_id, name: 'blob.bin' })).message).toMatch(/not text: give save_to/);
     expect(errorOf(await c.call('get_file', { job_id, name: 'big.txt' })).code).toBe('too_large');
     expect(errorOf(await c.call('get_file', { job_id, name: 'nope' })).code).toBe('not_found');
+    await c.end();
+  });
+});
+
+describe('get_file with save_to', () => {
+  /** A finished job with `summary.md` and `blob.bin`, and a client in a folder of its own. */
+  async function finished(own?: (cwd: string) => string[], savePaths?: string[]) {
+    const w = world();
+    w.donor(donorA);
+    const cwd = tempDir();
+    const c = client(w.bridge, cwd, own?.(cwd), savePaths);
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE });
+    await w.clock.advanceAsync(120_000);
+    return { w, c, cwd, job_id };
+  }
+
+  it('keeps a file that is there and says so, and replaces it only when the call says overwrite', async () => {
+    const { c, cwd, job_id } = await finished();
+    writeFileSync(join(cwd, 'notes.txt'), 'mine');
+    const refused = errorOf(await c.call('get_file', { job_id, name: 'summary.md', save_to: 'notes.txt' }));
+    expect(refused.code).toBe('state_conflict');
+    expect(refused.message).toMatch(/overwrite/);
+    expect(readFileSync(join(cwd, 'notes.txt'), 'utf8')).toBe('mine');
+    expect(readdirSync(cwd)).toEqual(['notes.txt']);
+    await c.ok('get_file', { job_id, name: 'summary.md', save_to: 'notes.txt', overwrite: true });
+    expect(readFileSync(join(cwd, 'notes.txt'), 'utf8')).toBe('the summary\n');
+    await c.end();
+  });
+
+  it('writes nothing through a link, with overwrite or without', async () => {
+    const { c, cwd, job_id } = await finished();
+    const outside = tempDir();
+    writeFileSync(join(outside, 'rc'), 'export A=1\n');
+    symlinkSync(join(outside, 'rc'), join(cwd, 'to-file'));
+    symlinkSync(join(outside, 'not-there'), join(cwd, 'to-nothing'));
+    for (const save_to of ['to-file', 'to-nothing']) {
+      for (const overwrite of [false, true]) {
+        expect(errorOf(await c.call('get_file', { job_id, name: 'summary.md', save_to, overwrite })).code).toBe('forbidden');
+      }
+    }
+    expect(readFileSync(join(outside, 'rc'), 'utf8')).toBe('export A=1\n');
+    expect(readdirSync(outside)).toEqual(['rc']);
+    await c.end();
+  });
+
+  it('refuses a path outside the working directory, written plainly, with dots, or reached through a linked folder', async () => {
+    const { c, cwd, job_id } = await finished();
+    const outside = tempDir();
+    symlinkSync(outside, join(cwd, 'linked'));
+    symlinkSync(join(outside, 'new'), join(cwd, 'linked-to-none'));
+    for (const save_to of [join(outside, 'a'), join(outside, 'deep', 'a'), `../${outside.split('/').at(-1)}/a`, 'linked/a', 'linked/deep/a', 'linked-to-none/a']) {
+      const refused = errorOf(await c.call('get_file', { job_id, name: 'summary.md', save_to, overwrite: true }));
+      expect(refused.code, save_to).toBe('forbidden');
+    }
+    expect(readdirSync(outside)).toEqual([]);
+    await c.end();
+  });
+
+  it('writes under a directory named when the bridge started, and makes the folders on the way', async () => {
+    const allowed = tempDir();
+    const { c, job_id } = await finished(undefined, [allowed]);
+    const save_to = join(allowed, 'got', 'deep', 'summary.md');
+    expect(await c.ok('get_file', { job_id, name: 'summary.md', save_to })).toMatchObject({ saved_to: save_to, size: 12 });
+    expect(readFileSync(save_to, 'utf8')).toBe('the summary\n');
+    await c.end();
+  });
+
+  it("never writes inside the bridge's own folder, nor over the project's key", async () => {
+    const { c, cwd, job_id } = await finished((dir) => [join(dir, '.nectary'), join(dir, 'keys', 'project.key')]);
+    mkdirSync(join(cwd, '.nectary'));
+    mkdirSync(join(cwd, 'keys'));
+    writeFileSync(join(cwd, 'keys', 'project.key'), 'secret');
+    symlinkSync(join(cwd, '.nectary'), join(cwd, 'state'));
+    for (const save_to of ['.nectary/bridge.json', '.nectary/journal/x', 'state/bridge.json', 'keys/project.key']) {
+      expect(errorOf(await c.call('get_file', { job_id, name: 'summary.md', save_to, overwrite: true })).code, save_to).toBe('forbidden');
+    }
+    expect(readdirSync(join(cwd, '.nectary'))).toEqual([]);
+    expect(readFileSync(join(cwd, 'keys', 'project.key'), 'utf8')).toBe('secret');
+    await c.ok('get_file', { job_id, name: 'summary.md', save_to: 'keys/other' });
+    await c.end();
+  });
+
+  it('a file that took the name while the bytes came is kept: the bridge itself gives the name only if it is free', async () => {
+    const { w, c, cwd, job_id } = await finished();
+    writeFileSync(join(cwd, 'late.txt'), 'mine');
+    await expect(w.bridge.saveFile(job_id, 'summary.md', join(cwd, 'late.txt'))).rejects.toMatchObject({ code: 'state_conflict' });
+    expect(readFileSync(join(cwd, 'late.txt'), 'utf8')).toBe('mine');
+    expect(readdirSync(cwd)).toEqual(['late.txt']);
+    expect(existsSync(join(cwd, 'free.txt'))).toBe(false);
+    await w.bridge.saveFile(job_id, 'summary.md', join(cwd, 'free.txt'));
+    expect(readFileSync(join(cwd, 'free.txt'), 'utf8')).toBe('the summary\n');
+    expect(readdirSync(cwd).sort()).toEqual(['free.txt', 'late.txt']);
     await c.end();
   });
 });

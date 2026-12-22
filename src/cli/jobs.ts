@@ -38,6 +38,8 @@ function parse(args: string[]) {
         'request-id': { type: 'string' },
         'max-s': { type: 'string' },
         to: { type: 'string' },
+        force: { type: 'boolean', default: false },
+        'allow-path': { type: 'string', multiple: true, default: [] },
         reason: { type: 'string' },
       },
     });
@@ -69,6 +71,7 @@ async function main(argv: string[]): Promise<void> {
     clock: systemClock,
     cwd: process.cwd(),
     own,
+    savePaths: values['allow-path'].map((path) => resolve(path)),
     out: (data) => void process.stdout.write(data),
     err: (data) => void process.stderr.write(data),
     read: async (path) => {

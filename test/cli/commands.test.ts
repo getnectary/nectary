@@ -336,7 +336,7 @@ describe('the start commands', () => {
       '--beat-every-ms', '100',
     ]);
     await donor.line(/working for/);
-    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]);
+    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id, '--allow-path', dir]);
     const { tool } = bridgeClient(bridge);
 
     const started = await tool('start', { run: { kind: 'command', argv: ['make', 'shaders'] }, request_id: 'build-1' });

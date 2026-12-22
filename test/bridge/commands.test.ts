@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -18,7 +18,7 @@ function folder(): string {
   return dir;
 }
 
-function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: string; bridge?: Bridge } = {}) {
+function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: string; bridge?: Bridge; savePaths?: string[] } = {}) {
   const run = async (words: string[], flags: CommandFlags = {}, argv: string[] | null = null, ms = 0) => {
     let out = '';
     let err = '';
@@ -26,6 +26,7 @@ function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: str
       runCommand(options.bridge ?? w.bridge, words, flags, argv, {
         clock: w.clock,
         cwd: options.cwd ?? '/',
+        ...(options.savePaths === undefined ? {} : { savePaths: options.savePaths }),
         out: (data) => (out += typeof data === 'string' ? data : Buffer.from(data).toString('utf8')),
         err: (text) => (err += text),
         read: async (path) => (path === '-' ? (options.stdin ?? '') : readFileSync(path, 'utf8')),
@@ -240,6 +241,41 @@ describe('commands: start to close', () => {
     expect((await run(['workers'])).out).toMatch(/is online with[\s\S]*has never reached the node/);
     expect((await run(['stop', job_id], { reason: 'enough' })).out).toMatch(/^cancelled/);
     expect((await run(['close', job_id])).out).toMatch(/^closed/);
+  });
+
+  it('get --to keeps a file that is there unless --force, and writes only under its directory or one allowed', async () => {
+    const dir = folder();
+    const other = folder();
+    const w = world();
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    await w.clock.advanceAsync(120_000);
+    const run = shell(w, { cwd: dir });
+    writeFileSync(join(dir, 'mine.md'), 'mine');
+    const kept = await run(['get', job_id, 'summary.md'], { to: 'mine.md' });
+    expect(kept.code).toBe(EXIT.error);
+    expect(kept.err).toMatch(/state_conflict.*--force/);
+    expect(readFileSync(join(dir, 'mine.md'), 'utf8')).toBe('mine');
+    expect((await run(['get', job_id, 'summary.md'], { to: 'mine.md', force: true })).code).toBe(EXIT.ok);
+    expect(readFileSync(join(dir, 'mine.md'), 'utf8')).toBe('the summary\n');
+
+    const away = await run(['get', job_id, 'summary.md'], { to: join(other, 'summary.md') });
+    expect(away.code).toBe(EXIT.error);
+    expect(away.err).toMatch(/forbidden.*--allow-path/);
+    expect(readdirSync(other)).toEqual([]);
+    const allowed = shell(w, { cwd: dir, savePaths: [other] });
+    expect((await allowed(['get', job_id, 'summary.md'], { to: join(other, 'summary.md') })).code).toBe(EXIT.ok);
+    expect(readFileSync(join(other, 'summary.md'), 'utf8')).toBe('the summary\n');
+  });
+
+  it('start --file with a name that has = in it: a = at the end says the name is whole', async () => {
+    const dir = folder();
+    writeFileSync(join(dir, 'a=b'), 'x');
+    const w = world();
+    const run = shell(w, { cwd: dir });
+    const started = await run(['start'], { file: ['a=b='], json: true }, ['true']);
+    expect(JSON.parse(started.out)).toMatchObject({ sent: [{ to: 'a=b', files: 1, bytes: 1 }] });
+    expect((await run(['start'], { file: ['a=b'] }, ['true'])).err).toMatch(/cannot read .*\/a: ENOENT/);
   });
 
   it('answers a wrong call or an unknown job with exit code 2 and why, as JSON too when asked', async () => {

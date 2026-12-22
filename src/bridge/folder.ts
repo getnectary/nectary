@@ -1,7 +1,7 @@
 // A folder as the archive `packArchive` (src/protocol) would make of it, read from the disk as it is
 // sent on: the same bytes, never more than a piece of them in memory.
 
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, constants, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { NectaryError, utf8 } from '../protocol/index.ts';
 import { readPieces, type Pieces } from '../node/index.ts';
@@ -37,7 +37,13 @@ export function folderBody(from: string, entries: readonly FolderEntry[]): Piece
 /** Exactly `size` bytes: its header has said so already. */
 function* content(path: string, size: number): Generator<Uint8Array> {
   const changed = () => new NectaryError('bad_request', `${path} changed while it was read: try again`, { details: { path } });
-  const fd = openSync(path, 'r');
+  // Measured as a file: a link put in its place since then is not followed to what it names.
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    throw changed();
+  }
   let left = size;
   try {
     for (const piece of readPieces(fd)) {

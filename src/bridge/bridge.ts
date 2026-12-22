@@ -6,6 +6,7 @@
 // bridge absorbs what it can by itself (a node that drops calls, a donor that vanishes, a follow-up
 // whose donor is gone) and tells the queen only what it cannot fix, in plain words.
 
+import { constants, copyFileSync, linkSync } from 'node:fs';
 import {
   DEFAULT_RETRY,
   isSettled,
@@ -568,13 +569,19 @@ export class Bridge {
     return { ...file, bytes: draft.body() as Uint8Array };
   }
 
-  /** The same file, written to `path` as it comes; it takes that name only once it is whole and checked. */
-  async saveFile(jobId: string, name: string, path: string): Promise<Omit<FileAnswer, 'bytes'>> {
+  /**
+   * The same file, written to `path` as it comes; it takes that name only once it is whole and checked.
+   * A file already at `path` is replaced only with `overwrite`; without it the call is refused,
+   * `state_conflict`, also when that file appeared while this one came. A link at `path` is never
+   * written through: with `overwrite` it is the link that is replaced.
+   */
+  async saveFile(jobId: string, name: string, path: string, overwrite = false): Promise<Omit<FileAnswer, 'bytes'>> {
     const { file, ref } = await this.fileOf(jobId, name);
     const temp = `${path}.${toHex(this.random.bytes(4))}.part`;
     const writer = await this.download(file, ref, () => new FileWriter(temp, 0o666));
     try {
-      writer.keep(path);
+      if (overwrite) writer.keep(path);
+      else takeName(temp, path);
       return file;
     } finally {
       writer.drop();
@@ -1010,6 +1017,26 @@ export class Bridge {
         }
         await new Promise<void>((resolve) => this.clock.after(delay, resolve));
       }
+    }
+  }
+}
+
+/** Gives the finished `temp` the name `path` only if nothing has it: never over a file, never through a link. */
+function takeName(temp: string, path: string): void {
+  const taken = (thrown: unknown): NectaryError | null =>
+    (thrown as NodeJS.ErrnoException).code === 'EEXIST'
+      ? new NectaryError('state_conflict', `${path} is there already: say overwrite to replace it`, { details: { save_to: path } })
+      : null;
+  try {
+    linkSync(temp, path);
+  } catch (thrown) {
+    const there = taken(thrown);
+    if (there !== null) throw there;
+    // A disk with no second names for a file: a copy that fails the same way if the name is taken.
+    try {
+      copyFileSync(temp, path, constants.COPYFILE_EXCL);
+    } catch (again) {
+      throw taken(again) ?? new NectaryError('bad_request', `cannot write ${path}: ${(again as NodeJS.ErrnoException).code ?? String(again)}`, { details: { save_to: path } });
     }
   }
 }

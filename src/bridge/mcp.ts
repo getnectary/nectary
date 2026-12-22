@@ -44,6 +44,11 @@ export interface McpOptions {
    * `start` names: whoever has them is the project.
    */
   own?: string[];
+  /**
+   * Directories `get_file` may also write under with `save_to`, besides `cwd`. What a donor made is
+   * written nowhere else: the queen's text may come from a donor too.
+   */
+  savePaths?: string[];
 }
 
 interface Tool {
@@ -190,21 +195,25 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
       name: 'get_file',
       description:
         `A file of the job's latest result, checked against its signed hash. With save_to it is written to that path on this machine; ` +
-        `without it, a text file up to ${TEXT_LIMIT / 1024} KiB is returned as text.`,
+        `without it, a text file up to ${TEXT_LIMIT / 1024} KiB is returned as text. ` +
+        'save_to must be under the working directory, or under a directory the bridge was started with (--allow-path); never in the bridge\'s own folder, never through a link. ' +
+        'A file that is there is kept, and the call refused, unless overwrite is true.',
       inputSchema: {
         type: 'object',
         properties: {
           job_id: JOB_ID,
           name: { type: 'string', description: 'The file name as result lists it.' },
           save_to: { type: 'string', description: 'Path on this machine to write it to, absolute or relative to the working directory.' },
+          overwrite: { type: 'boolean', description: 'Replace the file at save_to if there is one. Default false.' },
         },
         required: ['job_id', 'name'],
       },
       call: async (args) => {
         if (args.save_to !== undefined) {
           const path = local(text(args, 'save_to'));
-          await mkdir(dirname(path), { recursive: true });
-          const saved = await bridge.saveFile(job(args), text(args, 'name'), await realpath(path).catch(() => path));
+          const overwrite = args.overwrite === true;
+          const place = await savePlace(path, await real([options.cwd, ...(options.savePaths ?? [])]), await real(options.own ?? []), overwrite);
+          const saved = await bridge.saveFile(job(args), text(args, 'name'), place, overwrite);
           return { name: saved.name, size: saved.size, sha256: saved.sha256, saved_to: path };
         }
         const file = await bridge.getFile(job(args), text(args, 'name'), TEXT_LIMIT);
@@ -327,6 +336,48 @@ async function real(paths: string[]): Promise<string[]> {
 function within(path: string, under: string): boolean {
   const rest = relative(under, path);
   return rest === '' || (!rest.startsWith(`..${sep}`) && rest !== '..' && !isAbsolute(rest));
+}
+
+/**
+ * Where `save_to` really writes: `path` with its folder as the disk names it, made if it was not there.
+ * Refused unless that is under one of `under` and outside `own`, and if a link, a folder, or (without
+ * `overwrite`) a file is in its place. The bytes are a donor's: they go only where the queen's user said
+ * such bytes may go, and through no link to somewhere else.
+ */
+async function savePlace(path: string, under: string[], own: string[], overwrite: boolean): Promise<string> {
+  const refused = (why: string, code: 'forbidden' | 'state_conflict' = 'forbidden') => new NectaryError(code, `save_to ${path}: ${why}`, { details: { save_to: path } });
+  // The deepest folder that is there, as the disk names it, and below it the ones to make.
+  let there = dirname(path);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      there = await realpath(there);
+      break;
+    } catch (thrown) {
+      const up = dirname(there);
+      if ((thrown as NodeJS.ErrnoException).code !== 'ENOENT' || up === there) throw refused(`cannot read its folder: ${(thrown as NodeJS.ErrnoException).code ?? String(thrown)}`);
+      missing.unshift(basename(there));
+      there = up;
+    }
+  }
+  const folder = join(there, ...missing);
+  const place = join(folder, basename(path));
+  if (!under.some((allowed) => within(folder, allowed))) {
+    throw refused(`not under the working directory (${under[0]}) nor under a directory the bridge was started with (--allow-path)`);
+  }
+  if (own.some((mine) => within(place, mine))) throw refused("the bridge's own folder and the project's key are never written to");
+  try {
+    await mkdir(folder, { recursive: true });
+    // A link that pointed nowhere counted as a folder to make: made or not, it is not where this writes.
+    if ((await realpath(folder)) !== folder) throw new Error('a link');
+  } catch {
+    throw refused('its folder cannot be made, or is reached through a link that leads elsewhere');
+  }
+  const info = await lstat(place).catch(() => null);
+  if (info?.isSymbolicLink()) throw refused('a link is there, and nothing is written through a link');
+  if (info?.isDirectory()) throw refused('a folder is there');
+  if (info !== null && !overwrite) throw refused('a file is there; say overwrite: true (--force) to replace it', 'state_conflict');
+  return place;
 }
 
 /**

@@ -23,7 +23,8 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
 
   start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
   start [flags] -- <command> [args]                                    start a command job
-        --file <from>[=<to>]   pass a file or folder (repeatable)
+        --file <from>[=<to>]   pass a file or folder (repeatable); the last = splits, so a name
+                               with = in it ends in one: --file 'a=b=' is the file a=b
         --exclude <name|path>  leave it out of every folder passed (repeatable): .git, build/tmp
         --ref <json>           an input the worker fetches itself (repeatable):
                                {"kind":"git","url":...,"commit":...,"path":...} or {"kind":"url","url":...,"sha256":...,"path":...}
@@ -35,6 +36,8 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   logs <job>                          the last lines it printed
   result <job>                        its message and files
   get <job> <file> [--to <path>]      a file of the result; without --to, to stdout
+        --to is under this directory, or under an --allow-path <dir> (repeatable); never in --dir
+        --force                replace the file at --to; without it, one that is there is kept
   send <job> --instructions <file|->  more instructions for a finished agent job
   stop <job> [--reason <text>]        cancel it
   close <job>                         done with it: the node may delete its results
@@ -59,6 +62,7 @@ export interface CommandFlags {
   'request-id'?: string;
   'max-s'?: string;
   to?: string;
+  force?: boolean;
   reason?: string;
 }
 
@@ -68,6 +72,8 @@ export interface CommandIo {
   cwd: string;
   /** The bridge's directory and the file of the project's key: never passed to a job. */
   own?: string[];
+  /** Directories `get --to` may also write under, besides `cwd`. */
+  savePaths?: string[];
   out(data: string | Uint8Array): void;
   err(text: string): void;
   /** The text of a file, or of stdin for `-`. */
@@ -79,7 +85,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
   const [name, ...args] = words;
   const json = flags.json === true;
   try {
-    const list = tools(bridge, { cwd: io.cwd, ...(io.own === undefined ? {} : { own: io.own }) });
+    const list = tools(bridge, { cwd: io.cwd, ...(io.own === undefined ? {} : { own: io.own }), ...(io.savePaths === undefined ? {} : { savePaths: io.savePaths }) });
     const call = async <T>(tool: string, toolArgs: Record<string, unknown>): Promise<T> =>
       (await list.find((candidate) => candidate.name === tool)!.call(toolArgs)) as T;
     const show = <T>(value: T, words: (value: T) => string): number => {
@@ -124,7 +130,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
           io.out((await bridge.getFile(job_id, file)).bytes);
           return EXIT.ok;
         }
-        const saved = await call<{ saved_to?: string }>('get_file', { job_id, name: file, ...(flags.to === undefined ? {} : { save_to: flags.to }) });
+        const saved = await call<{ saved_to?: string }>('get_file', { job_id, name: file, ...(flags.to === undefined ? {} : { save_to: flags.to, overwrite: flags.force === true }) });
         return show(saved, (value) => `${value.saved_to}\n`);
       }
       case 'send': {
