@@ -17,10 +17,12 @@ import { newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 const MB = 1024 * 1024;
 const SIZE_MB = Number(process.env.NECTARY_LARGE_MB ?? 160);
 /** For everything in this process together, whatever the size. */
-const MEMORY_MB = 60;
+const MEMORY_MB = 20;
 
 // What is held is measured, not what the collector has yet to take: that depends on how busy the machine is.
+// V8 frees the buffers it collected on another thread, and counts them as held until then: here it frees them at once.
 setFlagsFromString('--expose-gc');
+setFlagsFromString('--no-concurrent-array-buffer-sweeping');
 const collect = runInNewContext('gc') as () => void;
 
 describe('a job with a large folder and a large result', () => {

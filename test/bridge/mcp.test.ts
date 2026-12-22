@@ -32,10 +32,10 @@ interface ToolResult {
 }
 
 /** An MCP client over a pair of streams: what the queen's side writes and reads. */
-function client(bridge: Bridge, cwd: string) {
+function client(bridge: Bridge, cwd: string, own?: string[]) {
   const input = new PassThrough();
   const output = new PassThrough();
-  const served = serveMcp(bridge, { cwd }, input, output);
+  const served = serveMcp(bridge, { cwd, ...(own === undefined ? {} : { own }) }, input, output);
   const lines: Reply[] = [];
   const waiting = new Map<unknown, (reply: Reply) => void>();
   createInterface({ input: output }).on('line', (line) => {
@@ -154,7 +154,7 @@ describe('bridge over MCP: the tools', () => {
     const code = sealInput(project.secrets, packed);
     expect(w.store.getBlob(project.id, code.ref.stored)).toEqual(code.sealed);
 
-    expect(await c.ok('start', args)).toEqual({ job_id });
+    expect(await c.ok('start', args)).toEqual({ job_id, sent: [{ to: 'notes.md', files: 1, bytes: 11 }, { to: 'code', files: 2, bytes: 2 }] });
     expect(w.store.listJobs(project.id)).toHaveLength(1);
     await c.end();
   });
@@ -171,7 +171,7 @@ describe('bridge over MCP: the tools', () => {
     writeFileSync(join(repo, 'build', 'keep', 'app.bin'), 'kept');
     const c = client(w.bridge, cwd);
     const answer = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'repo', exclude: ['.git', 'node_modules', 'build/tmp'] }] });
-    expect(answer).toEqual({ job_id: answer.job_id });
+    expect(answer).toEqual({ job_id: answer.job_id, sent: [{ to: 'repo', files: MAX_INPUTS + 44 + 3, bytes: expect.any(Number) }] });
     expect(w.jobOf(answer.job_id).inputs).toHaveLength(1);
     const entries = readArchive(folderOf(w, answer.job_id, 'repo'));
     const paths = entries.map((entry) => entry.path);
@@ -180,6 +180,78 @@ describe('bridge over MCP: the tools', () => {
     expect(entries.find((entry) => entry.path === 'gradlew')).toMatchObject({ kind: 'file', executable: true });
     expect(entries.find((entry) => entry.path === 'README.md')).toMatchObject({ kind: 'file', executable: false });
     expect(entries.find((entry) => entry.path === 'empty')).toEqual({ kind: 'folder', path: 'empty' });
+    await c.end();
+  });
+
+  it('start never sends the bridge\'s own folder nor the project\'s key, wherever they are in a folder, and says so', async () => {
+    const w = world();
+    const cwd = tempDir();
+    const repo = join(cwd, 'repo');
+    mkdirSync(join(repo, '.nectary', 'journal'), { recursive: true });
+    mkdirSync(join(repo, 'secrets'));
+    writeFileSync(join(repo, '.nectary', 'project.key'), 'the seed');
+    writeFileSync(join(repo, '.nectary', 'journal', 'state.json'), '{}');
+    writeFileSync(join(repo, 'secrets', 'other.key'), 'a key kept elsewhere');
+    writeFileSync(join(repo, 'secrets', 'notes.txt'), 'goes');
+    writeFileSync(join(repo, 'a.txt'), 'a');
+    // Named another way than the disk does: through a link to the folder above.
+    symlinkSync(cwd, join(cwd, 'again'));
+    const own = [join(cwd, 'again', 'repo', '.nectary'), join(repo, 'secrets', 'other.key')];
+    const c = client(w.bridge, cwd, own);
+    const answer = await c.ok<{ job_id: string; withheld: unknown; sent: unknown }>('start', { run: SUMMARISE, files: [{ from: 'repo' }] });
+    expect(answer.withheld).toEqual(['repo/.nectary', 'repo/secrets/other.key']);
+    expect(answer.sent).toEqual([{ to: 'repo', files: 2, bytes: 5 }]);
+    expect(readArchive(folderOf(w, answer.job_id, 'repo')).map((entry) => entry.path)).toEqual(['a.txt', 'secrets', 'secrets/notes.txt']);
+    // Without the bridge saying what is its own, all of it would go: the check is this one.
+    const open = client(w.bridge, cwd);
+    const all = await open.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'repo' }] });
+    expect(readArchive(folderOf(w, all.job_id, 'repo')).map((entry) => entry.path)).toContain('.nectary/project.key');
+    await c.end();
+    await open.end();
+  });
+
+  it('start refuses the bridge\'s own folder, anything in it, and the key, when one is what is passed, also through a link', async () => {
+    const w = world();
+    const cwd = tempDir();
+    mkdirSync(join(cwd, '.nectary', 'journal'), { recursive: true });
+    writeFileSync(join(cwd, '.nectary', 'project.key'), 'the seed');
+    writeFileSync(join(cwd, 'elsewhere.key'), 'a key kept elsewhere');
+    symlinkSync(join(cwd, 'elsewhere.key'), join(cwd, 'innocent.txt'));
+    symlinkSync(join(cwd, '.nectary'), join(cwd, 'cache'));
+    const c = client(w.bridge, cwd, [join(cwd, '.nectary'), join(cwd, 'elsewhere.key')]);
+    for (const from of ['.nectary', '.nectary/journal', '.nectary/project.key', 'elsewhere.key', 'innocent.txt', 'cache']) {
+      const refused = await c.call('start', { run: SUMMARISE, files: [{ from }] });
+      expect(refused.isError, from).toBe(true);
+      expect(refused.structuredContent, from).toMatchObject({ error: { code: 'bad_request', message: expect.stringContaining('never passed to a job') } });
+    }
+    expect(w.store.listJobs(project.id)).toHaveLength(0);
+    await c.end();
+  });
+
+  it('start says how many files and bytes went for each thing passed, and which exclude named nothing that was there', async () => {
+    const w = world();
+    const cwd = tempDir();
+    mkdirSync(join(cwd, 'repo', 'build'), { recursive: true });
+    mkdirSync(join(cwd, 'docs'));
+    writeFileSync(join(cwd, 'repo', 'a.txt'), 'four');
+    writeFileSync(join(cwd, 'repo', 'build', 'x.o'), 'left out');
+    writeFileSync(join(cwd, 'repo', 'cert.pem'), 'goes, whatever the pattern meant');
+    writeFileSync(join(cwd, 'docs', 'b.txt'), 'sixsix');
+    writeFileSync(join(cwd, 'notes.txt'), 'nine nine');
+    const c = client(w.bridge, cwd);
+    const answer = await c.ok<Record<string, unknown>>('start', {
+      run: SUMMARISE,
+      files: [{ from: 'repo', exclude: ['build', '*.pem', './build'] }, { from: 'docs', to: 'in/docs', exclude: ['build'] }, { from: 'notes.txt' }],
+    });
+    expect(answer.sent).toEqual([
+      { to: 'repo', files: 2, bytes: 4 + 32 },
+      { to: 'in/docs', files: 1, bytes: 6 },
+      { to: 'notes.txt', files: 1, bytes: 9 },
+    ]);
+    // `build` was there in one of the two folders: not said.
+    expect(answer.unmatched_exclude).toEqual(['*.pem', './build']);
+    expect(answer.skipped).toBeUndefined();
+    expect(answer.withheld).toBeUndefined();
     await c.end();
   });
 

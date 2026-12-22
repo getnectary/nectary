@@ -183,7 +183,8 @@ describe('commands: start to close', () => {
     for (const path of ['a/.git/config', 'a/build/tmp/x.o', 'a/build/app', 'b/.git/config', 'b/main.c', '.git-notes']) writeFileSync(join(dir, path), 'x');
     const w = world();
     const { code, out, err } = await shell(w, { cwd: dir })(['start'], { file: ['a', 'b=in/b', '.git-notes'], exclude: ['.git', 'build/tmp', '.git-notes'] }, ['make']);
-    expect([code, err]).toEqual([0, '']);
+    // Named in no folder: said, so that a name written wrong is not taken for one that left something out.
+    expect([code, err]).toEqual([0, '--exclude named what no folder has: .git-notes\n']);
     const paths = (at: string) => readArchive(folderOf(w, out.trim(), at)).map((entry) => entry.path);
     expect(paths('a')).toEqual(['build', 'build/app']);
     expect(paths('in/b')).toEqual(['main.c']);
@@ -213,7 +214,11 @@ describe('commands: start to close', () => {
     mkdirSync(join(dir, 'repo'));
     symlinkSync('nowhere', join(dir, 'repo', 'link'));
     const { out, err } = await shell(world(), { cwd: dir })(['start'], { json: true, file: ['repo'] }, ['make']);
-    expect(JSON.parse(out)).toEqual({ job_id: expect.stringMatching(/^[0-9a-f]{32}$/), skipped: { count: 1, first: ['repo/link'] } });
+    expect(JSON.parse(out)).toEqual({
+      job_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+      sent: [{ to: 'repo', files: 0, bytes: 0 }],
+      skipped: { count: 1, first: ['repo/link'] },
+    });
     expect(err).toBe('');
   });
 

@@ -66,6 +66,8 @@ export interface CommandIo {
   clock: Clock;
   /** Where relative paths start. */
   cwd: string;
+  /** The bridge's directory and the file of the project's key: never passed to a job. */
+  own?: string[];
   out(data: string | Uint8Array): void;
   err(text: string): void;
   /** The text of a file, or of stdin for `-`. */
@@ -77,7 +79,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
   const [name, ...args] = words;
   const json = flags.json === true;
   try {
-    const list = tools(bridge, { cwd: io.cwd });
+    const list = tools(bridge, { cwd: io.cwd, ...(io.own === undefined ? {} : { own: io.own }) });
     const call = async <T>(tool: string, toolArgs: Record<string, unknown>): Promise<T> =>
       (await list.find((candidate) => candidate.name === tool)!.call(toolArgs)) as T;
     const show = <T>(value: T, words: (value: T) => string): number => {
@@ -91,6 +93,10 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         const started = await call<Started>('start', await startArgs(flags, argv, io));
         // To stderr: stdout is the job id and nothing else, for a script to take.
         if (!json && started.skipped !== undefined) io.err(skippedWords(started.skipped));
+        if (!json && started.withheld !== undefined) io.err(`never sent, the bridge's own:\n${started.withheld.map((path) => `  ${printable(path)}\n`).join('')}`);
+        if (!json && started.unmatched_exclude !== undefined) {
+          io.err(`--exclude named what no folder has: ${started.unmatched_exclude.map((entry) => printable(entry)).join(', ')}\n`);
+        }
         return show(started, (value) => `${value.job_id}\n`);
       }
       case 'wait': {
@@ -279,7 +285,10 @@ function roundSecond(ms: number): number {
 
 interface Started {
   job_id: string;
+  sent?: Array<{ to: string; files: number; bytes: number }>;
   skipped?: { count: number; first: string[] };
+  withheld?: string[];
+  unmatched_exclude?: string[];
 }
 
 function skippedWords({ count, first }: NonNullable<Started['skipped']>): string {

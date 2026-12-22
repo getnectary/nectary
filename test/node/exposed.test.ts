@@ -33,7 +33,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
-async function setup(options: Partial<NodeOptions> = {}, store: Store = new MemoryStore(), limits: { maxCallsPerMinute?: number } = {}) {
+async function setup(options: Partial<NodeOptions> = {}, store: Store = new MemoryStore(), limits: { maxCallsPerMinute?: number; maxCallsAtOnce?: number; bodyMs?: number } = {}) {
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(7), options);
   const server = new NodeServer({ node, clock, random: new SeededRandom(8), admitted: { projects: [project.id], donors: [donor.id] }, ...limits });
@@ -113,6 +113,20 @@ describe('a caller with no session', () => {
     await closed;
     expect(sent).toBeLessThan(100_000_000);
   });
+
+  it('is cut off when the body of a call it was refused comes a byte at a time, for ever', async () => {
+    const w = await setup({}, undefined, { bodyMs: 200 });
+    const { hostname, port } = new URL(w.url);
+    const socket = connect(Number(port), hostname);
+    socket.on('error', () => undefined);
+    const closed = new Promise<'closed'>((resolve) => socket.on('close', () => resolve('closed')));
+    socket.write(`PUT /v1/blobs/${'0'.repeat(64)} HTTP/1.1\r\nhost: x\r\ncontent-length: 1000000\r\n\r\n`);
+    // Never silent for long: only the time the whole body takes can end it.
+    const drip = setInterval(() => void (socket.destroyed || socket.write('x')), 20);
+    const waited = new Promise<'still open'>((resolve) => setTimeout(() => resolve('still open'), 3_000));
+    expect(await Promise.race([closed, waited])).toBe('closed');
+    clearInterval(drip);
+  });
 });
 
 describe('an admitted key', () => {
@@ -134,6 +148,27 @@ describe('an admitted key', () => {
     expect((await w.worker.claim('c1', OFFER)).lease).toBeNull();
     w.clock.advance(40_000);
     await w.link.workers();
+  });
+
+  it('has so many calls under way at once and no more, and may again when one ends; no other key pays for it', async () => {
+    const w = await setup({}, undefined, { maxCallsAtOnce: 2 });
+    await w.link.workers();
+    const waits = [w.link.events(0, 20_000), w.link.events(0, 20_000)];
+    for (let tries = 0; w.server.parked < 2 && tries < 200; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(w.server.parked).toBe(2);
+    expect(await w.link.workers().catch((error: unknown) => error)).toMatchObject({ code: 'rate_limited', retryable: true });
+    expect((await w.worker.claim('c1', OFFER)).lease).toBeNull();
+    w.clock.advance(20_000);
+    await Promise.all(waits);
+    await w.link.workers();
+  });
+
+  it('a path that is not written as a URL is answered bad_request', async () => {
+    const w = await setup();
+    await w.link.workers();
+    const token = await answer(w.url, project, await challenge(w.url, project));
+    const response = await fetch(`${w.url}/v1/blobs/%zz`, { headers: { authorization: `Bearer ${String(token.json.token)}` } });
+    expect([response.status, ((await response.json()) as { error: { code: string } }).error.code]).toEqual([400, 'bad_request']);
   });
 
   it('starts no more jobs at once than the node takes, and may again when one ends', async () => {
@@ -167,6 +202,46 @@ describe.each([
     await w.worker.putBlob(project.id, sha256Hex(b), b);
     expect(await codeOf(w.worker.putBlob(project.id, sha256Hex(c), c))).toBe('quota_exceeded');
     expect(w.store.blobBytes(project.id)).toBe(120);
+  });
+
+  it('nothing is stored and nobody pays for bytes sent under the name of a blob that is there, by the project or by a donor', async () => {
+    const w = await setup({ maxProjectBytes: 100 }, make());
+    const [a, b] = [bytesOf(60, 1), bytesOf(30, 2)];
+    await w.link.putBlob(sha256Hex(a), a);
+    await w.link.submit(sealed('job', commandJob(project, keys), project));
+    expect((await w.worker.claim('c1', OFFER)).lease).not.toBeNull();
+    const mine = w.node.jobs.receiveBlob(project.id, sha256Hex(a));
+    const theirs = w.node.leases.receiveBlob(donor.id, project.id, sha256Hex(a));
+    // As long as the blob, with other bytes: not known to be wrong until the end, and it costs nothing meanwhile.
+    mine.write(bytesOf(60, 7));
+    theirs.write(bytesOf(60, 8));
+    await w.link.putBlob(sha256Hex(b), b);
+    // One byte more than the blob has cannot be the blob.
+    expect(() => mine.write(bytesOf(1, 7))).toThrow(expect.objectContaining({ code: 'hash_mismatch' }));
+    expect(() => theirs.finish()).toThrow(expect.objectContaining({ code: 'hash_mismatch' }));
+    mine.drop();
+    expect(w.store.blobBytes(project.id)).toBe(90);
+    expect(w.store.listUploads(project.id)).toEqual([]);
+    // The blob itself, sent again, is still a repeat that changes nothing.
+    await w.worker.putBlob(project.id, sha256Hex(a), a);
+    await w.link.putBlob(sha256Hex(a), a);
+    expect(w.store.blobBytes(project.id)).toBe(90);
+  });
+
+  it('a donor\'s uploads under way count together against what its jobs may bring back, and never against the project\'s own part', async () => {
+    const w = await setup({ maxProjectBytes: 100 }, make());
+    await w.link.submit(sealed('job', commandJob(project, keys, { needs: { max_out_bytes: 80 } }), project));
+    expect((await w.worker.claim('c1', OFFER)).lease).not.toBeNull();
+    const [x, y, input] = [bytesOf(50, 1), bytesOf(50, 2), bytesOf(90, 3)];
+    const first = w.node.leases.receiveBlob(donor.id, project.id, sha256Hex(x));
+    const second = w.node.leases.receiveBlob(donor.id, project.id, sha256Hex(y));
+    first.write(x);
+    expect(() => second.write(y)).toThrow(expect.objectContaining({ code: 'quota_exceeded' }));
+    second.drop();
+    // With the donor's 50 bytes still on their way, the project has all of its own 100.
+    await w.link.putBlob(sha256Hex(input), input);
+    first.finish();
+    expect(w.store.blobBytes(project.id)).toBe(140);
   });
 
   it('a donor stores no more than its jobs may bring back, and what no result names is not the project\'s to pay', async () => {

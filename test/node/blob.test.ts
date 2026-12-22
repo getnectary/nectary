@@ -211,6 +211,22 @@ describe('a blob over HTTP', () => {
     }
   });
 
+  it('sent without end under the name of a blob that is there is cut at the size of the blob, and not a piece of it is written', async () => {
+    const w = await served();
+    await w.link.putBlob(bigSha, big);
+    let read = 0;
+    const endless: Pieces = {
+      size: 512 * PIECE_BYTES,
+      *read() {
+        for (read = 0; read < 512 * PIECE_BYTES; read += PIECE_BYTES) yield new Uint8Array(PIECE_BYTES);
+      },
+    };
+    expect(await codeOfCall(w.link.putBlob(bigSha, endless))).toBe('hash_mismatch');
+    expect(read).toBeLessThan(200 * PIECE_BYTES);
+    expect(piecesIn(w.path)).toBe(3);
+    expect(Buffer.compare(await gather(await w.link.getBlob(bigSha)), big)).toBe(0);
+  });
+
   it('cut on its way to the node leaves nothing there', async () => {
     const w = await served();
     await w.link.workers();

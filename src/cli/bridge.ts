@@ -18,11 +18,11 @@ async function main(argv: string[]): Promise<void> {
     key: { type: 'string' },
     donor: { type: 'string', multiple: true, default: [] },
   });
-  const { bridge, project } = openBridge(values, true);
+  const { bridge, project, own } = openBridge(values, true);
   // stdout carries MCP messages only; anything for a person goes to stderr.
   process.stderr.write(`nectary bridge for project ${project}\n`);
   onSignal(() => undefined);
-  await serveMcp(bridge, { cwd: process.cwd() }, process.stdin, process.stdout);
+  await serveMcp(bridge, { cwd: process.cwd(), own }, process.stdin, process.stdout);
   process.exit(0);
 }
 

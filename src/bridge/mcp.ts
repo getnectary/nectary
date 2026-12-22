@@ -6,7 +6,7 @@
 // JSON-RPC error: the queen reads the reason and decides, as with any tool that failed.
 
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { asNectaryError, isSafeRelativePath, MAX_ARCHIVE_ENTRIES, MAX_INPUTS, NectaryError, type Input, type Run } from '../protocol/index.ts';
 import { DEFAULT_MAX_BLOB_BYTES, fileBody } from '../node/index.ts';
@@ -39,6 +39,11 @@ export interface McpOptions {
   cwd: string;
   /** Most bytes the files of one folder may add up to. Default `DEFAULT_MAX_FOLDER_BYTES`. */
   maxFolderBytes?: number;
+  /**
+   * The bridge's own: its directory and the file of the project's key. Never passed to a job, whatever
+   * `start` names: whoever has them is the project.
+   */
+  own?: string[];
 }
 
 interface Tool {
@@ -61,6 +66,7 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
         'Before asking an agent for commands, see in workers which ones (agent_tools) each donor lets it run: any other is refused. ' +
         'Files are read from this machine and copied into the job\'s clean workspace; the worker sees nothing else. ' +
         'A folder goes whole as one input, each file with its executable bit; links in it are not sent, and the answer names them under skipped. ' +
+        'The answer says under sent how many files and bytes went for each, under withheld what is never sent (the bridge\'s own folder and the project\'s key), and under unmatched_exclude what an exclude named that was not there. ' +
         'The worker puts its deliverable in ./out/. Returns the job id at once; use wait to know when it ends. ' +
         'Give a request_id to make the call safe to repeat: the same request_id always gets the same job.',
       inputSchema: {
@@ -128,15 +134,21 @@ export function tools(bridge: Bridge, options: McpOptions): Tool[] {
         required: ['run'],
       },
       call: async (args) => {
-        const read = await readFiles(args.files, local, options.maxFolderBytes ?? DEFAULT_MAX_FOLDER_BYTES);
+        const read = await readFiles(args.files, local, options.maxFolderBytes ?? DEFAULT_MAX_FOLDER_BYTES, await real(options.own ?? []));
         const spec: StartSpec = { run: args.run as Run, files: read.files };
         if (args.refs !== undefined) spec.refs = args.refs as Array<Extract<Input, { kind: 'git' | 'url' }>>;
         if (args.needs !== undefined) spec.needs = args.needs as StartSpec['needs'];
         if (args.attempts !== undefined) spec.attempts = Number(args.attempts);
         if (args.request_id !== undefined) spec.requestId = text(args, 'request_id');
         const started = await bridge.start(spec);
-        // Said, never dropped in silence: the queen must know the job does not have them.
-        return read.skipped.length === 0 ? started : { ...started, skipped: { count: read.skipped.length, first: read.skipped.slice(0, SKIPPED_SHOWN) } };
+        // Said, never dropped in silence: the queen must know what the job has and what it does not.
+        return {
+          ...started,
+          ...(read.sent.length === 0 ? {} : { sent: read.sent }),
+          ...(read.skipped.length === 0 ? {} : { skipped: { count: read.skipped.length, first: read.skipped.slice(0, SKIPPED_SHOWN) } }),
+          ...(read.withheld.length === 0 ? {} : { withheld: read.withheld }),
+          ...(read.unmatched.length === 0 ? {} : { unmatched_exclude: read.unmatched }),
+        };
       },
     },
     {
@@ -296,8 +308,25 @@ function text(args: Params, name: string): string {
 
 interface ReadFiles {
   files: NonNullable<StartSpec['files']>;
+  /** What went for each `from`, by its path in the workspace. */
+  sent: Array<{ to: string; files: number; bytes: number }>;
   /** What a folder holds that is neither a file nor a folder (a link, a socket), by its path in the workspace: not sent. */
   skipped: string[];
+  /** The bridge's own, found in a folder and left out, by its path in the workspace. */
+  withheld: string[];
+  /** What `exclude` named that no folder of this call had. */
+  unmatched: string[];
+}
+
+/** Each path as the disk names it, so that a link or another spelling of it is still it. One not there is kept as given. */
+async function real(paths: string[]): Promise<string[]> {
+  return Promise.all(paths.map((path) => realpath(path).catch(() => resolve(path))));
+}
+
+/** `path` is `under`, or inside it. */
+function within(path: string, under: string): boolean {
+  const rest = relative(under, path);
+  return rest === '' || (!rest.startsWith(`..${sep}`) && rest !== '..' && !isAbsolute(rest));
 }
 
 /**
@@ -305,9 +334,11 @@ interface ReadFiles {
  * whole as one archive, unpacked there, so it may hold any number of files and each keeps its
  * executable bit.
  */
-async function readFiles(raw: unknown, local: (path: string) => string, maxFolderBytes: number): Promise<ReadFiles> {
-  const read: ReadFiles = { files: [], skipped: [] };
+async function readFiles(raw: unknown, local: (path: string) => string, maxFolderBytes: number, own: string[]): Promise<ReadFiles> {
+  const read: ReadFiles = { files: [], sent: [], skipped: [], withheld: [], unmatched: [] };
   if (raw === undefined) return read;
+  const named = new Set<string>();
+  const matched = new Set<string>();
   if (!Array.isArray(raw)) throw new NectaryError('bad_request', 'files is a list of {from, to}');
   for (const item of raw as Array<{ from?: unknown; to?: unknown; exclude?: unknown }>) {
     if (typeof item?.from !== 'string' || item.from === '') throw new NectaryError('bad_request', 'each file needs from: a path on this machine');
@@ -324,30 +355,60 @@ async function readFiles(raw: unknown, local: (path: string) => string, maxFolde
     } catch (thrown) {
       throw new NectaryError('bad_request', `cannot read ${from}: ${(thrown as NodeJS.ErrnoException).code ?? String(thrown)}`, { details: { from } });
     }
+    const where = await realpath(from);
+    if (own.some((mine) => within(where, mine))) {
+      throw new NectaryError('bad_request', `${from} is the bridge's own (its folder, or the project's key) and is never passed to a job`, { details: { from } });
+    }
     if (info.isDirectory()) {
-      const entries = await readFolder(from, to, exclude as string[], maxFolderBytes, read.skipped);
-      read.files.push({ path: to, bytes: folderBody(from, entries), archive: true });
+      for (const entry of exclude as string[]) named.add(entry);
+      const entries = await readFolder(where, to, exclude as string[], maxFolderBytes, own, matched, read);
+      const files = entries.filter((entry) => entry.kind === 'file');
+      read.files.push({ path: to, bytes: folderBody(where, entries), archive: true });
+      read.sent.push({ to, files: files.length, bytes: files.reduce((sum, entry) => sum + entry.size, 0) });
     } else {
-      read.files.push({ path: to, bytes: fileBody(await realpath(from)) });
+      const bytes = fileBody(where);
+      read.files.push({ path: to, bytes });
+      read.sent.push({ to, files: 1, bytes: bytes.size });
     }
     if (read.files.length > MAX_INPUTS) {
       throw new NectaryError('too_large', `a job carries at most ${MAX_INPUTS} files and folders`, { details: { limit: MAX_INPUTS } });
     }
   }
+  read.unmatched = [...named].filter((entry) => !matched.has(entry));
   return read;
 }
 
-/** Everything under `from` but what `exclude` names. Links are not followed: each goes to `skipped`, as `to/<its path>`. */
-async function readFolder(from: string, to: string, exclude: string[], maxBytes: number, skipped: string[]): Promise<FolderEntry[]> {
-  const names = new Set(exclude.filter((entry) => !entry.includes('/')));
-  const paths = new Set(exclude.filter((entry) => entry.includes('/')).map((entry) => entry.replace(/^\/+|\/+$/g, '')));
+/**
+ * Everything under `from` (as the disk names it) but what `exclude` names and what is the bridge's own.
+ * Links are not followed: each goes to `skipped`, as `to/<its path>`.
+ */
+async function readFolder(
+  from: string,
+  to: string,
+  exclude: string[],
+  maxBytes: number,
+  own: string[],
+  matched: Set<string>,
+  { skipped, withheld }: Pick<ReadFiles, 'skipped' | 'withheld'>,
+): Promise<FolderEntry[]> {
+  const names = new Map(exclude.filter((entry) => !entry.includes('/')).map((entry) => [entry, entry]));
+  const paths = new Map(exclude.filter((entry) => entry.includes('/')).map((entry) => [entry.replace(/^\/+|\/+$/g, ''), entry]));
   const entries: FolderEntry[] = [];
   let bytes = 0;
   const folders = [''];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
     for (const entry of await readdir(join(from, folder), { withFileTypes: true })) {
       const path = folder === '' ? entry.name : `${folder}/${entry.name}`;
-      if (names.has(entry.name) || paths.has(path)) continue;
+      const left = names.get(entry.name) ?? paths.get(path);
+      if (left !== undefined) {
+        matched.add(left);
+        continue;
+      }
+      // Before anything of it is read. A link to it is not followed, so it is left out as any link is.
+      if (own.includes(join(from, path))) {
+        withheld.push(`${to}/${path}`);
+        continue;
+      }
       if (!entry.isFile() && !entry.isDirectory()) {
         skipped.push(`${to}/${path}`);
         continue;

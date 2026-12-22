@@ -3,7 +3,7 @@
 // through one is followed through the other.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Bridge, DirJournal, HttpProjectLink } from '../bridge/index.ts';
 import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
@@ -25,7 +25,7 @@ export interface ProjectFlags {
  * `keep`: these flags become the project's (a bridge that starts). The donors in the project's file are
  * then read again as it changes; those given to one command for itself are not.
  */
-export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge; project: KeyId } {
+export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge; project: KeyId; own: string[] } {
   const saved = readConfig(values.dir);
   const node = values.node ?? saved?.node;
   const donors = values.donor.length > 0 ? values.donor : (saved?.donors ?? []);
@@ -37,7 +37,8 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
   // The directory holds the project key: never let it reach the project's history.
   const ignore = join(values.dir, '.gitignore');
   if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
-  const { key, secrets } = loadIdentity(values.key ?? join(values.dir, 'project.key'), systemRandom);
+  const keyFile = values.key ?? join(values.dir, 'project.key');
+  const { key, secrets } = loadIdentity(keyFile, systemRandom);
   if (keep) saveConfig(values.dir, node, donors);
   const path = join(values.dir, CONFIG);
   const watched =
@@ -65,7 +66,7 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
     random: systemRandom,
     journal: new DirJournal(join(values.dir, 'journal')),
   });
-  return { bridge, project: key.id };
+  return { bridge, project: key.id, own: [resolve(values.dir), resolve(keyFile)] };
 }
 
 function saveConfig(dir: string, node: string, donors: string[]): void {

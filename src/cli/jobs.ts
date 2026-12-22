@@ -64,10 +64,11 @@ async function main(argv: string[]): Promise<void> {
     process.stdout.write(line, () => process.exit(0));
     return;
   }
-  const { bridge } = openBridge(values);
+  const { bridge, own } = openBridge(values);
   const code = await runCommand(bridge, positionals, values, at < 0 ? null : argv.slice(at + 1), {
     clock: systemClock,
     cwd: process.cwd(),
+    own,
     out: (data) => void process.stdout.write(data),
     err: (data) => void process.stderr.write(data),
     read: async (path) => {

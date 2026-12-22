@@ -50,6 +50,11 @@ export const MAX_SESSIONS_PER_KEY = 256;
 export const DEFAULT_MAX_CONNECTIONS = 2_000;
 /** Calls one key may make in a minute: far over a donor uploading a full result, under what hurts. */
 export const DEFAULT_MAX_CALLS_PER_MINUTE = 6_000;
+/**
+ * Calls of one key under way at once: an upload or a long poll is one for as long as it lasts. Without
+ * it one key could hold every connection of the node, each with a piece of a blob in memory.
+ */
+export const DEFAULT_MAX_CALLS_AT_ONCE = 200;
 const MINUTE_MS = 60_000;
 /** A connection that has not sent its headers by then is cut. */
 const HEADERS_MS = 10_000;
@@ -82,6 +87,9 @@ export interface NodeServerOptions {
   maxBlobBytes?: number;
   maxConnections?: number;
   maxCallsPerMinute?: number;
+  maxCallsAtOnce?: number;
+  /** The longest a body that is not a blob, or one that is refused, may take to come. Default a minute. */
+  bodyMs?: number;
   /**
    * URLs clients reach this node by, when they are not the address it listens on: behind a proxy, or
    * by a name. Never taken from what a request says, which its sender chooses.
@@ -142,6 +150,11 @@ export class NodeServer {
   private readonly maxCallsPerMinute: number;
   /** Calls of each key in the minute that began at `from_ms`. Admitted keys only, so it stays small. */
   private readonly calls = new Map<KeyId, { from_ms: number; count: number }>();
+  private readonly maxCallsAtOnce: number;
+  private readonly bodyMs: number;
+  /** Calls of each key not yet answered to the end, and the key of each such request. */
+  private readonly underWay = new Map<KeyId, number>();
+  private readonly callers = new WeakMap<IncomingMessage, KeyId>();
   private readonly tls: { cert: string; key: string } | null;
   /** The origins a session signature may name. */
   private readonly origins = new Set<string>();
@@ -166,6 +179,8 @@ export class NodeServer {
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
     this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
     this.maxCallsPerMinute = options.maxCallsPerMinute ?? DEFAULT_MAX_CALLS_PER_MINUTE;
+    this.maxCallsAtOnce = options.maxCallsAtOnce ?? DEFAULT_MAX_CALLS_AT_ONCE;
+    this.bodyMs = options.bodyMs ?? BODY_MS;
     this.tls = options.tls ?? null;
     for (const url of options.publicUrls ?? []) this.origins.add(new URL(url).origin);
     this.challengeKey = options.random.bytes(32);
@@ -224,6 +239,7 @@ export class NodeServer {
 
   /** One request. Never throws: every failure leaves as the error shape with its code's status. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    res.once('close', () => this.leave(req));
     try {
       const reply = await this.dispatch(req);
       if ('json' in reply) send(res, 200, 'application/json', utf8(JSON.stringify(reply.json ?? null)));
@@ -237,6 +253,11 @@ export class NodeServer {
     // what an honest upload could have on its way.
     if (!req.complete) {
       let left = MAX_DROPPED_BYTES;
+      // Not for as long as its sender likes: a byte now and then would hold the line with no session at all.
+      const late = AbortSignal.timeout(this.bodyMs);
+      const cut = (): void => void req.destroy();
+      late.addEventListener('abort', cut);
+      req.on('close', () => late.removeEventListener('abort', cut));
       req.on('data', (chunk: Buffer) => {
         left -= chunk.length;
         if (left < 0) req.destroy();
@@ -244,10 +265,29 @@ export class NodeServer {
     }
   }
 
+  /** One more call of this key is under way, until its answer has gone. */
+  private enter(req: IncomingMessage, key: KeyId): void {
+    const now = this.underWay.get(key) ?? 0;
+    if (now >= this.maxCallsAtOnce) {
+      throw new NectaryError('rate_limited', `this key has ${now} calls under way at once, the most it may`, { retryAfterS: 1 });
+    }
+    this.underWay.set(key, now + 1);
+    this.callers.set(req, key);
+  }
+
+  private leave(req: IncomingMessage): void {
+    const key = this.callers.get(req);
+    if (key === undefined) return;
+    this.callers.delete(req);
+    const left = (this.underWay.get(key) ?? 1) - 1;
+    if (left > 0) this.underWay.set(key, left);
+    else this.underWay.delete(key);
+  }
+
   private async dispatch(req: IncomingMessage): Promise<Reply> {
     const url = new URL(req.url ?? '/', 'http://node');
     const method = req.method ?? 'GET';
-    const body = (limit = MAX_JSON_BYTES) => readBody(req, limit).then((bytes) => parseJson(bytes));
+    const body = (limit = MAX_JSON_BYTES) => readBody(req, limit, this.bodyMs).then((bytes) => parseJson(bytes));
     if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body(MAX_AUTH_BYTES)) };
     if (method === 'POST' && url.pathname === '/v1/auth/session') return { json: this.session(await body(MAX_AUTH_BYTES)) };
 
@@ -259,9 +299,10 @@ export class NodeServer {
       if (route.role !== 'any' && session.role !== route.role) {
         throw new NectaryError('forbidden', `this call is for the ${route.role} role`);
       }
+      this.enter(req, session.key);
       return route.handle({
         session,
-        params: match.slice(1).map((part) => decodeURIComponent(part)),
+        params: match.slice(1).map(decoded),
         query: url.searchParams,
         body,
         into: (intake) => readInto(req, this.maxBlobBytes, intake),
@@ -524,12 +565,21 @@ function parseJson(bytes: Uint8Array): unknown {
   }
 }
 
-function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
+/** A part of a path as it was before it was written into a URL. */
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    throw new NectaryError('bad_request', 'the path is not written as a URL is');
+  }
+}
+
+function readBody(req: IncomingMessage, limit: number, withinMs: number): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     let over = false;
-    const late = AbortSignal.timeout(BODY_MS);
+    const late = AbortSignal.timeout(withinMs);
     const cut = (): void => void req.destroy(new Error('the body took too long'));
     late.addEventListener('abort', cut);
     req.on('close', () => late.removeEventListener('abort', cut));
