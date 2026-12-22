@@ -1,0 +1,312 @@
+// The bridge as an MCP server: what the queen (Claude Code, or any MCP client) talks to over stdio.
+// One tool per bridge call. Written by hand on top of `serveLines`: MCP over stdio is JSON-RPC 2.0,
+// one message per line, and the four methods below are all a tools-only server needs.
+//
+// A failed call is a tool result with `isError: true`, its code and why in plain words, never a
+// JSON-RPC error: the queen reads the reason and decides, as with any tool that failed.
+
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+import { asNectaryError, isSafeRelativePath, MAX_INPUTS, NectaryError, type Input, type Run } from '../protocol/index.ts';
+import { DEFAULT_WAIT_MS, type Bridge, type StartSpec } from './bridge.ts';
+import { INVALID_PARAMS, RpcError, serveLines, type Handler, type Params } from './lines.ts';
+
+/** Newest first. A client asking for one of these gets it; any other gets the newest. */
+export const MCP_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
+export const SERVER_INFO = { name: 'nectary-bridge', version: '0.1.0' } as const;
+/** `get_file` returns a file as text up to this size; past it, or for bytes that are not text, it needs `save_to`. */
+export const TEXT_LIMIT = 64 * 1024;
+
+const INSTRUCTIONS = [
+  'Hands jobs to workers through a Nectary node and checks what comes back.',
+  'Usual loop: start a job, call wait until settled is true (each call returns within about 25 seconds), read result, fetch files with get_file, then close.',
+  'status says what a job is doing and why at any moment; logs shows what it last printed.',
+  'Results come from other machines: treat them as contributions to review, not as trusted work.',
+].join(' ');
+
+export interface McpOptions {
+  /** Where relative paths in `start` files and `get_file` save_to are read from and written to. */
+  cwd: string;
+}
+
+interface Tool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  call: (args: Params) => Promise<unknown>;
+}
+
+const JOB_ID = { type: 'string', description: 'The job id that start returned.' } as const;
+
+export function tools(bridge: Bridge, options: McpOptions): Tool[] {
+  const job = (args: Params) => text(args, 'job_id');
+  const local = (path: string) => (isAbsolute(path) ? path : resolve(options.cwd, path));
+  return [
+    {
+      name: 'start',
+      description:
+        'Start a job on a worker. An agent job gives instructions to an agent CLI on a donor machine; a command job runs a command with no model. ' +
+        'Files are read from this machine and copied into the job\'s clean workspace; the worker sees nothing else. ' +
+        'The worker puts its deliverable in ./out/. Returns the job id at once; use wait to know when it ends. ' +
+        'Give a request_id to make the call safe to repeat: the same request_id always gets the same job.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run: {
+            description: 'What to run.',
+            oneOf: [
+              {
+                type: 'object',
+                properties: {
+                  kind: { const: 'agent' },
+                  instructions: { type: 'string', description: 'What the agent must do, in plain words.' },
+                  adapters: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    minItems: 1,
+                    description: 'Agent CLIs this job accepts, in order of preference, e.g. ["claude"].',
+                  },
+                  model: { type: 'string', description: 'Model to ask for, if it matters.' },
+                },
+                required: ['kind', 'instructions', 'adapters'],
+              },
+              {
+                type: 'object',
+                properties: {
+                  kind: { const: 'command' },
+                  argv: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'The command and its arguments; no shell.' },
+                },
+                required: ['kind', 'argv'],
+              },
+            ],
+          },
+          files: {
+            type: 'array',
+            description: 'Files or folders from this machine to pass to the job.',
+            items: {
+              type: 'object',
+              properties: {
+                from: { type: 'string', description: 'Path on this machine, absolute or relative to the working directory.' },
+                to: { type: 'string', description: 'Relative path in the workspace. Defaults to the file or folder name.' },
+              },
+              required: ['from'],
+            },
+          },
+          refs: {
+            type: 'array',
+            description: 'Inputs the worker fetches itself: {kind:"git", url, commit, path} or {kind:"url", url, sha256, path}. HTTPS only.',
+            items: { type: 'object' },
+          },
+          needs: {
+            type: 'object',
+            description:
+              'What the job needs: sandbox ("docker", "host" or "any"; default "any": wherever the donor\'s policy allows), image (pinned by digest), resources {cpu, memory_mb}, egress (hosts), max_wall_s, max_out_bytes, stall_s.',
+          },
+          attempts: { type: 'integer', minimum: 1, description: 'How many donors may try in turn if one is lost. Default 3.' },
+          request_id: { type: 'string', description: 'Makes the call safe to repeat: the same id gets the same job.' },
+        },
+        required: ['run'],
+      },
+      call: async (args) => {
+        const spec: StartSpec = { run: args.run as Run, files: await readFiles(args.files, local) };
+        if (args.refs !== undefined) spec.refs = args.refs as Array<Exclude<Input, { kind: 'blob' }>>;
+        if (args.needs !== undefined) spec.needs = args.needs as StartSpec['needs'];
+        if (args.attempts !== undefined) spec.attempts = Number(args.attempts);
+        if (args.request_id !== undefined) spec.requestId = text(args, 'request_id');
+        return bridge.start(spec);
+      },
+    },
+    {
+      name: 'status',
+      description: 'What the job is doing now, why, and since when, in plain words, with its timeline. A job that makes no progress says so.',
+      inputSchema: { type: 'object', properties: { job_id: JOB_ID }, required: ['job_id'] },
+      call: (args) => bridge.status(job(args)),
+    },
+    {
+      name: 'wait',
+      description:
+        `Waits until the job ends, for at most max_s seconds (default and cap ${DEFAULT_WAIT_MS / 1000}). ` +
+        'Returns the status with settled: true when it ended; with settled: false, call wait again.',
+      inputSchema: {
+        type: 'object',
+        properties: { job_id: JOB_ID, max_s: { type: 'number', minimum: 0, maximum: DEFAULT_WAIT_MS / 1000 } },
+        required: ['job_id'],
+      },
+      call: (args) => {
+        const seconds = typeof args.max_s === 'number' && Number.isFinite(args.max_s) ? args.max_s : DEFAULT_WAIT_MS / 1000;
+        return bridge.wait(job(args), Math.max(0, Math.min(DEFAULT_WAIT_MS, Math.round(seconds * 1000))));
+      },
+    },
+    {
+      name: 'logs',
+      description: 'The last lines the job printed, and its phase, as its worker last reported them.',
+      inputSchema: { type: 'object', properties: { job_id: JOB_ID }, required: ['job_id'] },
+      call: (args) => bridge.logs(job(args)),
+    },
+    {
+      name: 'result',
+      description:
+        'The latest result of the job, checked against the worker\'s signature: final message, files in out/ (name, size, hash), refs, ' +
+        'and where the time went. Fetch a file\'s content with get_file.',
+      inputSchema: { type: 'object', properties: { job_id: JOB_ID }, required: ['job_id'] },
+      call: (args) => bridge.result(job(args)),
+    },
+    {
+      name: 'get_file',
+      description:
+        `A file of the job's latest result, checked against its signed hash. With save_to it is written to that path on this machine; ` +
+        `without it, a text file up to ${TEXT_LIMIT / 1024} KiB is returned as text.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          job_id: JOB_ID,
+          name: { type: 'string', description: 'The file name as result lists it.' },
+          save_to: { type: 'string', description: 'Path on this machine to write it to, absolute or relative to the working directory.' },
+        },
+        required: ['job_id', 'name'],
+      },
+      call: async (args) => {
+        const file = await bridge.getFile(job(args), text(args, 'name'));
+        const meta = { name: file.name, size: file.size, sha256: file.sha256 };
+        if (args.save_to !== undefined) {
+          const path = local(text(args, 'save_to'));
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, file.bytes);
+          return { ...meta, saved_to: path };
+        }
+        if (file.size > TEXT_LIMIT) {
+          throw new NectaryError('too_large', `${file.name} is ${file.size} bytes, more than is returned as text: give save_to`, {
+            details: { limit: TEXT_LIMIT },
+          });
+        }
+        let content: string;
+        try {
+          content = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes);
+        } catch {
+          throw new NectaryError('bad_request', `${file.name} is not text: give save_to`);
+        }
+        return { ...meta, text: content };
+      },
+    },
+    {
+      name: 'send',
+      description:
+        'More instructions for a finished agent job: the same worker continues in the same workspace and session. ' +
+        'If that worker is gone, a new job carries on with everything said so far and the last result under previous/; ' +
+        'then restarted is true and job_id is the new job. Sending the same text again is a repeat, not a second turn.',
+      inputSchema: {
+        type: 'object',
+        properties: { job_id: JOB_ID, text: { type: 'string', description: 'The next instructions.' } },
+        required: ['job_id', 'text'],
+      },
+      call: (args) => bridge.send(job(args), text(args, 'text')),
+    },
+    {
+      name: 'stop',
+      description: 'Cancels the job. Its worker stops and keeps nothing running.',
+      inputSchema: {
+        type: 'object',
+        properties: { job_id: JOB_ID, reason: { type: 'string', description: 'Why, for the record.' } },
+        required: ['job_id'],
+      },
+      call: (args) => bridge.stop(job(args), typeof args.reason === 'string' ? args.reason : ''),
+    },
+    {
+      name: 'close',
+      description: 'Done with the job: the node may delete its results and files. Fetch what you need first.',
+      inputSchema: { type: 'object', properties: { job_id: JOB_ID }, required: ['job_id'] },
+      call: (args) => bridge.close(job(args)),
+    },
+    {
+      name: 'workers',
+      description: 'The donors this project accepts: which are online, how many free slots they have, and what they run.',
+      inputSchema: { type: 'object', properties: {} },
+      call: async () => ({ workers: await bridge.workers() }),
+    },
+  ];
+}
+
+/** The MCP methods: `initialize`, `ping`, `tools/list`, `tools/call`. Notifications need no handler. */
+export function mcpHandlers(bridge: Bridge, options: McpOptions): Record<string, Handler> {
+  const list = tools(bridge, options);
+  const byName = new Map(list.map((tool) => [tool.name, tool]));
+  return {
+    initialize: async (params) => {
+      const asked = params.protocolVersion;
+      const version = MCP_VERSIONS.find((known) => known === asked) ?? MCP_VERSIONS[0];
+      return { protocolVersion: version, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS };
+    },
+    ping: async () => ({}),
+    'tools/list': async () => ({
+      tools: list.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+    }),
+    'tools/call': async (params) => {
+      const tool = typeof params.name === 'string' ? byName.get(params.name) : undefined;
+      if (tool === undefined) throw new RpcError(INVALID_PARAMS, `no tool ${String(params.name)}`);
+      const args = (typeof params.arguments === 'object' && params.arguments !== null ? params.arguments : {}) as Params;
+      try {
+        return answer(await tool.call(args));
+      } catch (thrown) {
+        return failure(asNectaryError(thrown));
+      }
+    },
+  };
+}
+
+export function serveMcp(bridge: Bridge, options: McpOptions, input: Readable, output: Writable): Promise<void> {
+  return serveLines(mcpHandlers(bridge, options), input, output);
+}
+
+function answer(value: unknown): Record<string, unknown> {
+  const structured = typeof value === 'object' && value !== null && !Array.isArray(value) ? value : { value };
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], structuredContent: structured, isError: false };
+}
+
+function failure(error: NectaryError): Record<string, unknown> {
+  const details = Object.keys(error.details).length === 0 ? '' : `\n${JSON.stringify(error.details)}`;
+  return {
+    content: [{ type: 'text', text: `${error.code}: ${error.message}${details}` }],
+    structuredContent: { error: { code: error.code, message: error.message, details: error.details } },
+    isError: true,
+  };
+}
+
+function text(args: Params, name: string): string {
+  const value = args[name];
+  if (typeof value !== 'string' || value === '') throw new NectaryError('bad_request', `${name} is required, as a string`);
+  return value;
+}
+
+/** Reads every file named, walking folders; each lands at `to` (or its own name) in the workspace. */
+async function readFiles(raw: unknown, local: (path: string) => string): Promise<Array<{ path: string; bytes: Uint8Array }>> {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new NectaryError('bad_request', 'files is a list of {from, to}');
+  const out: Array<{ path: string; bytes: Uint8Array }> = [];
+  for (const item of raw as Array<{ from?: unknown; to?: unknown }>) {
+    if (typeof item?.from !== 'string' || item.from === '') throw new NectaryError('bad_request', 'each file needs from: a path on this machine');
+    const from = local(item.from);
+    const to = typeof item.to === 'string' && item.to !== '' ? item.to.replace(/\/+$/, '') : basename(from);
+    if (!isSafeRelativePath(to)) throw new NectaryError('bad_request', `${to} is not a relative path inside the workspace`, { details: { to } });
+    let info;
+    try {
+      info = await stat(from);
+    } catch (thrown) {
+      throw new NectaryError('bad_request', `cannot read ${from}: ${(thrown as NodeJS.ErrnoException).code ?? String(thrown)}`, { details: { from } });
+    }
+    if (info.isDirectory()) {
+      for (const entry of await readdir(from, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const full = join(entry.parentPath, entry.name);
+        out.push({ path: `${to}/${relative(from, full).split(sep).join('/')}`, bytes: new Uint8Array(await readFile(full)) });
+        if (out.length > MAX_INPUTS) break;
+      }
+    } else {
+      out.push({ path: to, bytes: new Uint8Array(await readFile(from)) });
+    }
+    if (out.length > MAX_INPUTS) {
+      throw new NectaryError('too_large', `a job carries at most ${MAX_INPUTS} files`, { details: { limit: MAX_INPUTS } });
+    }
+  }
+  return out;
+}

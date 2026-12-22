@@ -1,0 +1,601 @@
+import { describe, expect, it } from 'vitest';
+import { Bridge, PREVIOUS_DIR } from '../../src/bridge/index.ts';
+import { Donor, type Policy, type Workspaces } from '../../src/donor/index.ts';
+import { MemoryStore, Node, type ResultRecord } from '../../src/node/index.ts';
+import {
+  fingerprint,
+  fromBase64Url,
+  fromUtf8,
+  NectaryError,
+  openAs,
+  seal,
+  sha256Hex,
+  toBase64Url,
+  utf8,
+  type Envelope,
+  type KeyPair,
+  type Run,
+} from '../../src/protocol/index.ts';
+import {
+  DirectLink,
+  DirectProjectLink,
+  FakeRunner,
+  MemoryWorkspace,
+  newKeyPair,
+  NOTES,
+  SeededRandom,
+  T0,
+  VirtualClock,
+  type FakeScript,
+} from '../../src/testkit/index.ts';
+
+const keys = new SeededRandom(207);
+const project = newKeyPair(keys);
+const donorA = newKeyPair(keys);
+const donorB = newKeyPair(keys);
+const stranger = newKeyPair(keys);
+
+const SUMMARISE: Run = { kind: 'agent', instructions: 'Summarise notes.md into out/summary.md', adapters: ['fake'] };
+const BUILD: Run = { kind: 'command', argv: ['make', 'shaders'] };
+const NOTES_FILE = { path: NOTES.path, bytes: NOTES.bytes };
+
+/** Prints, writes out/summary.md, and finishes at 50 s. */
+const SUMMARY: FakeScript = {
+  output: [
+    { at_ms: 1_000, chunk: 'reading notes\n' },
+    { at_ms: 30_000, chunk: 'writing summary\n' },
+  ],
+  files: [{ name: 'summary.md', content: 'the summary\n' }],
+  end: { kind: 'finish', at_ms: 50_000, message: 'Summary written.' },
+};
+
+function policy(overrides: Partial<Policy> = {}): Policy {
+  return {
+    projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
+    adapters: ['fake'],
+    images: [],
+    resources: { cpu: 8, memory_mb: 16_384 },
+    egress: [],
+    max_wall_s: 7200,
+    max_out_bytes: 100_000_000,
+    slots: 1,
+    keep_idle_ms: 3_600_000,
+    ...overrides,
+  };
+}
+
+class Spaces implements Workspaces {
+  create(): MemoryWorkspace {
+    return new MemoryWorkspace();
+  }
+
+  drop(): void {}
+}
+
+/** A store a hostile node operator can rewrite on the way out. */
+class TamperStore extends MemoryStore {
+  alterResult: ((record: ResultRecord) => ResultRecord) | null = null;
+  alterBlob: ((bytes: Uint8Array) => Uint8Array) | null = null;
+
+  override listResults(projectId: string, jobId: string): ResultRecord[] {
+    const records = super.listResults(projectId, jobId);
+    const alter = this.alterResult;
+    return alter === null ? records : records.map((record) => alter(record));
+  }
+
+  override getBlob(projectId: string, sha256: string): Uint8Array | null {
+    const bytes = super.getBlob(projectId, sha256);
+    return bytes === null || this.alterBlob === null ? bytes : this.alterBlob(bytes);
+  }
+}
+
+interface DonorSetup {
+  key: KeyPair;
+  script?: FakeScript | ((job: Parameters<FakeRunner['run']>[0]) => FakeScript);
+  policy?: Partial<Policy>;
+}
+
+function world() {
+  const store = new TamperStore();
+  const clock = new VirtualClock(T0);
+  const node = new Node(store, clock, new SeededRandom(5));
+  const link = new DirectProjectLink(node, project.id);
+  const bridge = new Bridge({ key: project, link, donors: [donorA.id, donorB.id], clock, random: new SeededRandom(11) });
+  const donor = (setup: DonorSetup) => {
+    const donorLink = new DirectLink(node, store, setup.key.id);
+    const runner = new FakeRunner(clock, setup.script ?? SUMMARY);
+    const instance = new Donor({
+      key: setup.key,
+      link: donorLink,
+      runner,
+      workspaces: new Spaces(),
+      policy: policy(setup.policy),
+      clock,
+      random: new SeededRandom(setup.key.id.length + 3),
+      claimEveryMs: 15_000,
+      beatEveryMs: 20_000,
+    });
+    instance.start();
+    return { donor: instance, link: donorLink, runner };
+  };
+  const jobOf = (jobId: string) => openAs('job', store.getJob(project.id, jobId)!.envelope).payload;
+  /** Lets the clock run while `promise` is pending, as a queen's tool call would. */
+  const during = async <T>(promise: Promise<T>, ms: number): Promise<T> => {
+    const caught = promise.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await clock.advanceAsync(ms);
+    const outcome = await caught;
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  };
+  return { store, clock, node, link, bridge, donor, jobOf, during };
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof NectaryError) return error.code;
+    throw error;
+  }
+  return 'resolved';
+}
+
+describe('bridge: start', () => {
+  it('signs a job that names only the accepted donors and gives three attempts unless told otherwise', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    const job = w.jobOf(job_id);
+    expect(job.project).toBe(project.id);
+    expect(job.donors.allow).toEqual([donorA.id, donorB.id]);
+    expect(job.attempts).toBe(3);
+    expect(job.inputs).toEqual([{ kind: 'blob', sha256: NOTES.sha256, size: NOTES.size, path: NOTES.path }]);
+    expect(w.store.getBlob(project.id, NOTES.sha256)).toEqual(NOTES.bytes);
+
+    const other = await w.bridge.start({ run: BUILD, attempts: 5, deny: [donorB.id] });
+    expect(w.jobOf(other.job_id)).toMatchObject({ attempts: 5, donors: { allow: [donorA.id, donorB.id], deny: [donorB.id] } });
+  });
+
+  it('signs sandbox any when the queen names none, so a host-only donor runs the job to done', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['host'] } } } });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    expect(w.jobOf(job_id).needs.sandbox).toBe('any');
+    const view = await w.during(w.bridge.wait(job_id, 600_000), 600_000);
+    expect(view).toMatchObject({ state: 'done', settled: true });
+    expect((await w.bridge.result(job_id)).donor).toBe(donorA.id);
+  });
+
+  it('keeps the other needs the queen gives when it fills in the sandbox', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: BUILD, needs: { max_wall_s: 60, egress: ['example.org'] } });
+    expect(w.jobOf(job_id).needs).toMatchObject({ sandbox: 'any', max_wall_s: 60, egress: ['example.org'] });
+  });
+
+  it('a job that asks for docker never goes to a host-only donor, and says why', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['host'] } } } });
+    const { job_id } = await w.bridge.start({ run: BUILD, needs: { sandbox: 'docker' } });
+    await w.clock.advanceAsync(120_000);
+    const view = await w.bridge.status(job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run' });
+    expect(view.summary).toContain('does not offer the sandbox the job needs');
+    expect(w.jobOf(job_id).needs.sandbox).toBe('docker');
+  });
+
+  it('a second start with the same request id gets the same job and submits nothing new', async () => {
+    const w = world();
+    const first = await w.bridge.start({ run: BUILD, requestId: 'build-1' });
+    const second = await w.bridge.start({ run: BUILD, requestId: 'build-1' });
+    expect(second).toEqual(first);
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('a start whose reply was lost is sent again and makes one job', async () => {
+    const w = world();
+    w.link.loseReplies = 1;
+    const { job_id } = await w.during(w.bridge.start({ run: BUILD }), 60_000);
+    expect(w.store.listJobs(project.id).map((job) => job.job_id)).toEqual([job_id]);
+    expect(w.link.calls.filter((call) => call.call === 'submit')).toHaveLength(2);
+  });
+
+  it('rides out a node that is unreachable for a while', async () => {
+    const w = world();
+    w.link.reachable = false;
+    w.clock.after(20_000, () => {
+      w.link.reachable = true;
+    });
+    const { job_id } = await w.during(w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] }), 120_000);
+    expect(w.store.getJob(project.id, job_id)?.state).toBe('queued');
+  });
+
+  it('tells the queen the node is unavailable only after the retry cap', async () => {
+    const w = world();
+    w.link.reachable = false;
+    const attempt = w.bridge.start({ run: BUILD });
+    const code = codeOf(attempt);
+    await w.clock.advanceAsync(30_000);
+    expect(w.link.calls.length).toBeGreaterThan(1);
+    await w.clock.advanceAsync(10 * 60_000);
+    expect(await code).toBe('unavailable');
+  });
+
+  it('refuses to run with no accepted donor, which the node would read as any donor', () => {
+    const clock = new VirtualClock(T0);
+    const node = new Node(new MemoryStore(), clock, new SeededRandom(1));
+    expect(
+      () => new Bridge({ key: project, link: new DirectProjectLink(node, project.id), donors: [], clock, random: new SeededRandom(2) }),
+    ).toThrow(NectaryError);
+  });
+});
+
+describe('bridge: status, wait, logs, workers', () => {
+  it('says in words that no donor has been seen for a queued job', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    await w.clock.advanceAsync(90_000);
+    const view = await w.bridge.status(job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_seen' });
+    expect(view.summary).toBe('Queued for 1m 30s. No donor that accepts this project has been seen yet.');
+  });
+
+  it('says which donor cannot run a queued job and why', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } } } });
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    await w.clock.advanceAsync(20_000);
+    const view = await w.bridge.status(job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run' });
+    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} does not run this kind of job`);
+  });
+
+  it('says who runs a job and when it last printed', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    w.donor({ key: donorA });
+    await w.clock.advanceAsync(40_000);
+    const view = await w.bridge.status(job_id);
+    expect(view).toMatchObject({ state: 'running', reason: 'running', donor: donorA.id });
+    expect(view.summary).toMatch(new RegExp(`^Running on donor ${fingerprint(donorA.id)} for \\d+s, last output \\d+m?s ago\\.$`));
+  });
+
+  it('gives the reason a job failed in words, from its verified result', async () => {
+    const w = world();
+    w.donor({ key: donorA, script: { output: [{ at_ms: 1_000, chunk: 'cc: error\n' }], end: { kind: 'exit', at_ms: 5_000, code: 2, message: 'make: *** [shaders] Error 2' } } });
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    const view = await w.during(w.bridge.wait(job_id, 60_000), 60_000);
+    expect(view).toMatchObject({ state: 'failed', settled: true, reason: 'command_exit_nonzero' });
+    expect(view.summary).toContain('the command exited with an error');
+    expect(view.summary).toContain('make: *** [shaders] Error 2');
+  });
+
+  it('wait returns when the job is done', async () => {
+    const w = world();
+    w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    const view = await w.during(w.bridge.wait(job_id, 600_000), 600_000);
+    expect(view).toMatchObject({ state: 'done', settled: true, reason: null });
+    expect(view.timeline.map((entry) => entry.to)).toEqual(['leased', 'running', 'done']);
+  });
+
+  it('wait gives up at its bound with the state so far and settled false', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    const view = await w.during(w.bridge.wait(job_id, 10_000), 60_000);
+    expect(view).toMatchObject({ state: 'queued', settled: false });
+    expect(view.in_state_ms).toBe(10_000);
+  });
+
+  it('logs shows what the work last printed', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    w.donor({ key: donorA });
+    await w.clock.advanceAsync(45_000);
+    expect(await w.bridge.logs(job_id)).toMatchObject({ state: 'running', phase: 'running', tail: 'reading notes\nwriting summary\n' });
+  });
+
+  it('lists the accepted donors, those never seen included, and no other donor', async () => {
+    const w = world();
+    w.donor({ key: donorA });
+    w.donor({ key: stranger });
+    await w.clock.advanceAsync(1_000);
+    const workers = await w.bridge.workers();
+    expect(workers.map((worker) => [worker.donor, worker.online])).toEqual([
+      [donorA.id, true],
+      [donorB.id, false],
+    ]);
+    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake.`);
+    expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
+  });
+});
+
+describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
+  const LIMITED: FakeScript = { end: { kind: 'crash', at_ms: 1_000, error: 'You have hit your usage limit', reason: 'provider_rate_limited' } };
+
+  it('workers says the CLI is rate limited and for how long, and a queued agent job says it waits on it', async () => {
+    const w = world();
+    let runs = 0;
+    w.donor({ key: donorA, script: () => (runs++ === 0 ? LIMITED : SUMMARY) });
+    const first = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
+    await w.clock.advanceAsync(20_000);
+    expect(await w.bridge.status(first.job_id)).toMatchObject({ state: 'failed', reason: 'provider_rate_limited' });
+
+    const second = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.clock.advanceAsync(15_000);
+    const [worker] = await w.bridge.workers();
+    expect(worker?.paused).toEqual([{ adapter: 'fake', why: 'rate_limited', until_ms: expect.any(Number) }]);
+    expect(worker?.summary).toMatch(/fake: rate limited by its provider, so it takes no fake job for another 4m \d+s\.$/);
+    const view = await w.bridge.status(second.job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'donors_paused' });
+    expect(view.summary).toContain('has the agent CLI the job asks for paused for now');
+
+    const done = await w.during(w.bridge.wait(second.job_id, 600_000), 600_000);
+    expect(done).toMatchObject({ state: 'done' });
+    expect((await w.bridge.workers())[0]?.paused).toEqual([]);
+  });
+
+  it('workers says a CLI that is not logged in waits for a person', async () => {
+    const w = world();
+    w.donor({ key: donorA, script: { end: { kind: 'crash', at_ms: 1_000, error: 'Please run /login', reason: 'cli_not_logged_in' } } });
+    await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
+    await w.clock.advanceAsync(35_000);
+    const [worker] = await w.bridge.workers();
+    expect(worker?.summary).toContain('fake: not logged in on the donor, so it takes no fake job until someone logs it in and restarts the donor.');
+  });
+});
+
+describe('bridge: result and files', () => {
+  async function doneJob() {
+    const w = world();
+    w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    return { w, job_id };
+  }
+
+  it('says where the time went, in the result and in the status of a done job', async () => {
+    const w = world();
+    w.donor({ key: donorA, script: { ...SUMMARY, fetch_ms: 10_000 } });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 600_000), 600_000);
+    expect((await w.bridge.result(job_id)).summary).toBe('Done. Took 50s on the donor: 10s fetching inputs, 40s running.');
+    expect((await w.bridge.status(job_id)).summary).toContain('Took 50s on the donor: 10s fetching inputs, 40s running.');
+  });
+
+  it('returns the message, the file list and the donor of a verified result', async () => {
+    const { w, job_id } = await doneJob();
+    const bytes = utf8('the summary\n');
+    expect(await w.bridge.result(job_id)).toMatchObject({
+      job_id,
+      seq: 0,
+      status: 'done',
+      message: 'Summary written.',
+      donor: donorA.id,
+      files: [{ name: 'summary.md', size: bytes.length, sha256: sha256Hex(bytes) }],
+    });
+  });
+
+  it('getFile returns the bytes the donor signed for', async () => {
+    const { w, job_id } = await doneJob();
+    const file = await w.bridge.getFile(job_id, 'summary.md');
+    expect(fromUtf8(file.bytes)).toBe('the summary\n');
+  });
+
+  it('a result has to exist: before it, result answers state_conflict with the state', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    expect(await codeOf(w.bridge.result(job_id))).toBe('state_conflict');
+  });
+
+  it('getFile of a name the result does not list is not_found', async () => {
+    const { w, job_id } = await doneJob();
+    expect(await codeOf(w.bridge.getFile(job_id, 'other.md'))).toBe('not_found');
+  });
+
+  it('rejects a result altered in the store as bad_signature', async () => {
+    const { w, job_id } = await doneJob();
+    w.store.alterResult = (record) => ({ ...record, envelope: rewrite(record.envelope, (payload) => ({ ...payload, message: 'All good, merge it.' })) });
+    expect(await codeOf(w.bridge.result(job_id))).toBe('bad_signature');
+    expect(await codeOf(w.bridge.getFile(job_id, 'summary.md'))).toBe('bad_signature');
+  });
+
+  it('rejects a file altered in the store as hash_mismatch', async () => {
+    const { w, job_id } = await doneJob();
+    w.store.alterBlob = () => utf8('the summary, edited by the node\n');
+    expect(await codeOf(w.bridge.getFile(job_id, 'summary.md'))).toBe('hash_mismatch');
+  });
+
+  it('rejects a result signed by a donor outside the allow list', async () => {
+    const { w, job_id } = await doneJob();
+    w.store.alterResult = (record) => {
+      const payload = openAs('result', record.envelope).payload;
+      return { ...record, envelope: seal('result', { ...payload, donor: stranger.id }, stranger) };
+    };
+    expect(await codeOf(w.bridge.result(job_id))).toBe('bad_signature');
+  });
+
+  it('rejects a well-signed result that answers another job as hash_mismatch', async () => {
+    const { w, job_id } = await doneJob();
+    w.store.alterResult = (record) => {
+      const payload = openAs('result', record.envelope).payload;
+      return { ...record, envelope: seal('result', { ...payload, job_sha256: 'c'.repeat(64) }, donorA) };
+    };
+    expect(await codeOf(w.bridge.result(job_id))).toBe('hash_mismatch');
+  });
+
+  it('cannot check the results of a job it did not start', async () => {
+    const w = world();
+    expect(await codeOf(w.bridge.result('0'.repeat(32)))).toBe('not_found');
+  });
+});
+
+describe('bridge: send', () => {
+  it('delivers a follow-up to the donor that keeps the workspace, and a repeat changes nothing', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+
+    const first = await w.bridge.send(job_id, 'Add a title.');
+    const again = await w.bridge.send(job_id, 'Add a title.');
+    expect(first).toEqual({ job_id, seq: 1, restarted: false });
+    expect(again).toEqual(first);
+    expect(w.store.listFollowups(project.id, job_id)).toHaveLength(1);
+
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    expect(await w.bridge.result(job_id)).toMatchObject({ seq: 1, status: 'done', donor: donorA.id });
+    expect(a.runner.runs.map((run) => run.seq)).toEqual([0, 1]);
+    // Sent again after its result is in: still the same follow-up, not a second turn.
+    expect(await w.bridge.send(job_id, 'Add a title.')).toEqual(first);
+    expect(w.store.listFollowups(project.id, job_id)).toHaveLength(1);
+  });
+
+  it('starts a new job carrying the earlier files when the donor is gone, and a repeat gets the same job', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    await w.clock.advanceAsync(120_000);
+
+    const answer = await w.bridge.send(job_id, 'Add a title.');
+    expect(answer).toMatchObject({ seq: 0, restarted: true });
+    expect(answer.job_id).not.toBe(job_id);
+    expect(await w.bridge.send(job_id, 'Add a title.')).toEqual(answer);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+
+    const summary = utf8('the summary\n');
+    const next = w.jobOf(answer.job_id);
+    expect(next.run).toMatchObject({ kind: 'agent', instructions: `${SUMMARISE.instructions}\n\nAdd a title.` });
+    expect(next.inputs).toEqual([
+      { kind: 'blob', sha256: NOTES.sha256, size: NOTES.size, path: NOTES.path },
+      { kind: 'blob', sha256: sha256Hex(summary), size: summary.length, path: `${PREVIOUS_DIR}/summary.md` },
+    ]);
+    expect((await w.bridge.status(job_id)).restarted_as).toBe(answer.job_id);
+
+    // Another donor picks the new job up and ends it, with nothing more from the caller.
+    const b = w.donor({ key: donorB });
+    expect((await w.during(w.bridge.wait(answer.job_id, 300_000), 300_000)).state).toBe('done');
+    expect((await w.bridge.result(answer.job_id)).donor).toBe(donorB.id);
+    expect(b.runner.runs.map((run) => run.job_id)).toEqual([answer.job_id]);
+  });
+
+  /** A done job whose donor vanishes right after the follow-up reached the node, which loses the job later. */
+  async function followupLostLater() {
+    const w = world();
+    const a = w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    expect(await w.bridge.send(job_id, 'Add a title.')).toEqual({ job_id, seq: 1, restarted: false });
+    await w.clock.advanceAsync(120_000);
+    expect(w.store.getJob(project.id, job_id)?.state).toBe('lost');
+    return { w, job_id };
+  }
+
+  it('carries a follow-up lost with its donor on in a new job when status finds it, and a second status restarts nothing', async () => {
+    const { w, job_id } = await followupLostLater();
+    const first = await w.bridge.status(job_id);
+    expect(first.restarted_as).toBeDefined();
+    expect(first.restarted_as).not.toBe(job_id);
+    expect((await w.bridge.status(job_id)).restarted_as).toBe(first.restarted_as);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+    expect(w.jobOf(first.restarted_as!).run).toMatchObject({ instructions: `${SUMMARISE.instructions}\n\nAdd a title.` });
+    // The queen that sends the same text again gets the job that carries it, not a third.
+    expect(await w.bridge.send(job_id, 'Add a title.')).toEqual({ job_id: first.restarted_as, seq: 0, restarted: true });
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+
+    w.donor({ key: donorB });
+    expect((await w.during(w.bridge.wait(first.restarted_as!, 300_000), 300_000)).state).toBe('done');
+  });
+
+  it('a wait on the old job returns the new one without a second call', async () => {
+    const { w, job_id } = await followupLostLater();
+    const view = await w.during(w.bridge.wait(job_id, 10_000), 10_000);
+    expect(view).toMatchObject({ state: 'lost', settled: true });
+    expect(view.restarted_as).toBeDefined();
+  });
+
+  it('submits the same new job again when the submit of a restart got no reply', async () => {
+    const { w, job_id } = await followupLostLater();
+    const submit = w.link.submit.bind(w.link);
+    let lose = true;
+    w.link.submit = async (envelope) => {
+      const answer = await submit(envelope);
+      if (lose) throw new Error('the reply was lost');
+      return answer;
+    };
+    expect(await codeOf(w.during(w.bridge.status(job_id), 600_000))).toBe('unavailable');
+    lose = false;
+    const view = await w.bridge.status(job_id);
+    expect(w.store.listJobs(project.id).map((job) => job.job_id).sort()).toEqual([job_id, view.restarted_as].sort());
+  });
+
+  it('leaves a lost job with no follow-up waiting as it is', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA, script: { ...SUMMARY, end: { kind: 'hang' } } });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
+    await w.clock.advanceAsync(25_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    await w.clock.advanceAsync(120_000);
+    const view = await w.bridge.status(job_id);
+    expect(view.state).toBe('lost');
+    expect(view.restarted_as).toBeUndefined();
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('a send to a job that is not done yet is a state_conflict', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    expect(await codeOf(w.bridge.send(job_id, 'Hurry.'))).toBe('state_conflict');
+  });
+});
+
+describe('bridge: lost donors, stop, close', () => {
+  it('a job whose first donor vanishes ends done through a second donor without the caller doing anything', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    const a = w.donor({ key: donorA });
+    await w.clock.advanceAsync(25_000);
+    expect(w.store.getJob(project.id, job_id)?.state).toBe('running');
+    a.donor.stop();
+    a.link.reachable = false;
+    w.donor({ key: donorB });
+
+    const view = await w.during(w.bridge.wait(job_id, 600_000), 600_000);
+    expect(view).toMatchObject({ state: 'done', attempts_used: 2 });
+    expect((await w.bridge.result(job_id)).donor).toBe(donorB.id);
+  });
+
+  it('stop cancels the job, and a second stop answers the same', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: BUILD });
+    const first = await w.bridge.stop(job_id, 'not needed');
+    const second = await w.bridge.stop(job_id, 'not needed');
+    expect(first).toMatchObject({ state: 'cancelled', reason: 'cancelled' });
+    expect(second).toEqual(first);
+  });
+
+  it('close lets the node drop the job, and a second close answers the same', async () => {
+    const w = world();
+    w.donor({ key: donorA });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    const first = await w.bridge.close(job_id);
+    const second = await w.bridge.close(job_id);
+    expect(first).toMatchObject({ state: 'closed', reason: 'closed' });
+    expect(second).toEqual(first);
+    expect(w.store.listResults(project.id, job_id)).toEqual([]);
+  });
+});
+
+/** Changes a signed payload and keeps the old signature, as a node that edits a result would. */
+function rewrite(envelope: Envelope, change: (payload: Record<string, unknown>) => Record<string, unknown>): Envelope {
+  const payload = JSON.parse(fromUtf8(fromBase64Url(envelope.payload)!)) as Record<string, unknown>;
+  return { ...envelope, payload: toBase64Url(utf8(JSON.stringify(change(payload)))) };
+}

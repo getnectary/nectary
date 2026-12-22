@@ -1,0 +1,43 @@
+// What the host runner needs to drive one agent CLI: the command for a turn, the environment it
+// must see, and a reader that turns its output into lines a person can follow and, at the end,
+// into an outcome. Adapters are tested against recorded output: no CLI runs in `pnpm check`.
+
+import type { RunOutcome } from '../runner.ts';
+
+export interface AgentTurn {
+  /** On stdin where the CLI reads it there: text from anyone must never become a flag. */
+  instructions: string;
+  /** The CLI's own session to continue, for a follow-up; null for a job's first turn. */
+  session: string | null;
+  model?: string;
+  /** What the donor lets the agent run for this job's project, in the CLI's rule syntax. */
+  tools?: string[];
+}
+
+export interface AgentAdapter {
+  /** As jobs name it in `run.adapters`. */
+  readonly name: string;
+  /** argv for one turn, run in the job's `work` folder. Throws when it cannot honour the turn's `tools`. */
+  command(turn: AgentTurn): string[];
+  /** What the CLI gets on stdin. Default: the instructions as they are. */
+  stdin?(turn: AgentTurn): string;
+  /**
+   * What the CLI must see on top of PATH and the job's TMPDIR. The adapter decides HOME: a CLI that
+   * finds its login there gets the donor's own, read in place and never copied into the job.
+   */
+  env(): Record<string, string>;
+  reader(): AgentReader;
+  /** Deletes what the CLI kept of a session run in `cwd`, once its job is dropped. */
+  forget?(session: string, cwd: string): void;
+}
+
+export interface AgentReader {
+  /** A piece of stdout; returns what to show in the heartbeat tail (may be ''). */
+  stdout(text: string): string;
+  /** A piece of stderr; returns what to show. */
+  stderr(text: string): string;
+  /** The session the CLI reported, to continue it in a follow-up. */
+  readonly session: string | null;
+  /** How the turn ended, from the exit code and everything read. */
+  end(code: number): RunOutcome;
+}

@@ -1,0 +1,349 @@
+// The bridge as plain commands: what the owner types, and what a queen with a shell runs in the
+// background. Another front on the same tools the MCP server offers, so `--json` prints exactly
+// what the tool of that name answers.
+//
+// `wait` is the reason it exists: it has no cap, survives a node that is away, shows the work as
+// it goes, and ends with an exit code that says how the job ended.
+
+import { asNectaryError, NectaryError, type JobState } from '../protocol/index.ts';
+import type { Clock } from '../ports.ts';
+import type { Bridge, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
+import { tools } from './mcp.ts';
+import { duration, printable } from './words.ts';
+
+/** How `wait` says the job ended. 2 is also what every command answers for an error. */
+export const EXIT = { ok: 0, failed: 1, error: 2, lost: 3, expired: 4, cancelled: 5, closed: 6, unsettled: 7 } as const;
+
+/** How long `wait` goes between looks at the work's output. State changes show sooner. */
+export const FOLLOW_EVERY_MS = 5_000;
+/** With nothing new for this long, `wait` says that the job is still there, and how it is. */
+export const STILL_EVERY_MS = 60_000;
+
+export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
+
+  start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
+  start [flags] -- <command> [args]                                    start a command job
+        --file <from>[=<to>]   pass a file or folder (repeatable)
+        --needs <json>         sandbox, resources, egress, max_wall_s, stall_s...
+        --attempts <n>  --request-id <id>
+  wait <job> [--max-s <n>]            follow the job until it ends
+  status <job>                        what it is doing, why, since when
+  logs <job>                          the last lines it printed
+  result <job>                        its message and files
+  get <job> <file> [--to <path>]      a file of the result; without --to, to stdout
+  send <job> --instructions <file|->  more instructions for a finished agent job
+  stop <job> [--reason <text>]        cancel it
+  close <job>                         done with it: the node may delete its results
+  workers                             the donors and what they offer
+  open                                every job that waits or runs, and its last line
+  line                                the same for a status line: nothing when none is open
+
+Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --donor <id>, --key <file>
+wait exits 0 done, 1 failed, 3 lost, 4 expired, 5 cancelled, 6 closed, 7 still going after --max-s; 2 is an error
+`;
+
+export interface CommandFlags {
+  json?: boolean;
+  agent?: string;
+  instructions?: string;
+  model?: string;
+  file?: string[];
+  needs?: string;
+  attempts?: string;
+  'request-id'?: string;
+  'max-s'?: string;
+  to?: string;
+  reason?: string;
+}
+
+export interface CommandIo {
+  clock: Clock;
+  /** Where relative paths start. */
+  cwd: string;
+  out(data: string | Uint8Array): void;
+  err(text: string): void;
+  /** The text of a file, or of stdin for `-`. */
+  read(path: string): Promise<string>;
+}
+
+/** Runs one command and returns its exit code. `argv`: the words after `--`, for `start`. */
+export async function runCommand(bridge: Bridge, words: string[], flags: CommandFlags, argv: string[] | null, io: CommandIo): Promise<number> {
+  const [name, ...args] = words;
+  const json = flags.json === true;
+  try {
+    const list = tools(bridge, { cwd: io.cwd });
+    const call = async <T>(tool: string, toolArgs: Record<string, unknown>): Promise<T> =>
+      (await list.find((candidate) => candidate.name === tool)!.call(toolArgs)) as T;
+    const show = <T>(value: T, words: (value: T) => string): number => {
+      io.out(json ? `${JSON.stringify(value, null, 2)}\n` : words(value));
+      return EXIT.ok;
+    };
+    if (name !== 'start' && argv !== null) throw usage('only start takes a command after --');
+    switch (name) {
+      case 'start': {
+        expect(args, []);
+        return show(await call<{ job_id: string }>('start', await startArgs(flags, argv, io)), (value) => `${value.job_id}\n`);
+      }
+      case 'wait': {
+        expect(args, ['job']);
+        return await follow(bridge, args[0]!, seconds(flags['max-s']), json, io);
+      }
+      case 'status': {
+        expect(args, ['job']);
+        return show(await call<JobView>('status', { job_id: args[0] }), viewWords);
+      }
+      case 'logs': {
+        expect(args, ['job']);
+        return show(await call<LogsAnswer>('logs', { job_id: args[0] }), (value) =>
+          value.tail === '' ? `(nothing printed; the job is ${value.state})\n` : endLine(value.tail),
+        );
+      }
+      case 'result': {
+        expect(args, ['job']);
+        return show(await call<ResultView>('result', { job_id: args[0] }), resultWords);
+      }
+      case 'get': {
+        expect(args, ['job', 'file']);
+        const [job_id, file] = args as [string, string];
+        if (flags.to === undefined && !json) {
+          io.out((await bridge.getFile(job_id, file)).bytes);
+          return EXIT.ok;
+        }
+        const saved = await call<{ saved_to?: string }>('get_file', { job_id, name: file, ...(flags.to === undefined ? {} : { save_to: flags.to }) });
+        return show(saved, (value) => `${value.saved_to}\n`);
+      }
+      case 'send': {
+        expect(args, ['job']);
+        const answer = await call<SendAnswer>('send', { job_id: args[0], text: await instructions(flags, io) });
+        return show(answer, (value) => `${value.job_id}${value.restarted ? '  (its donor was gone: a new job carries on)' : ''}\n`);
+      }
+      case 'stop': {
+        expect(args, ['job']);
+        return show(await call<JobView>('stop', { job_id: args[0], ...(flags.reason === undefined ? {} : { reason: flags.reason }) }), viewWords);
+      }
+      case 'close': {
+        expect(args, ['job']);
+        return show(await call<JobView>('close', { job_id: args[0] }), viewWords);
+      }
+      case 'workers': {
+        expect(args, []);
+        return show(await call<{ workers: WorkerView[] }>('workers', {}), (value) => value.workers.map((worker) => `${worker.summary}\n`).join(''));
+      }
+      case 'open': {
+        expect(args, []);
+        return show({ jobs: (await bridge.open()).jobs }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : openWords(value.jobs)));
+      }
+      default:
+        throw usage(name === undefined ? 'a command is required' : `no command ${name}`);
+    }
+  } catch (thrown) {
+    const error = asNectaryError(thrown);
+    if (json) io.out(`${JSON.stringify({ error: { code: error.code, message: error.message, details: error.details } }, null, 2)}\n`);
+    io.err(`${error.code}: ${error.message}\n`);
+    return EXIT.error;
+  }
+}
+
+// ---- wait ----------------------------------------------------------------------------------------
+
+/**
+ * Follows the job until it ends, printing each change of state and each new line of the work.
+ * With `--json` that goes to stderr and stdout gets one answer at the end. A node that does not
+ * answer is waited for: the job goes on without it, and so does this. A job carried on by a new
+ * one (its donor vanished) is followed there.
+ */
+async function follow(bridge: Bridge, first: string, maxMs: number | null, json: boolean, io: CommandIo): Promise<number> {
+  const from = io.clock.nowMs();
+  const say = (text: string): void => (json ? io.err(text) : io.out(text));
+  const left = (): number => (maxMs === null ? Infinity : maxMs - (io.clock.nowMs() - from));
+  let saidAt = from;
+  const note = (text: string): void => {
+    saidAt = io.clock.nowMs();
+    say(`[+${duration(roundSecond(saidAt - from))}] ${text}\n`);
+  };
+
+  let jobId = first;
+  let shown = '';
+  let holder = '';
+  let output = new OutputLines();
+  let away = false;
+  let wait = 0;
+  for (;;) {
+    let view: WaitAnswer;
+    let logs: LogsAnswer | null = null;
+    try {
+      view = await bridge.wait(jobId, Math.max(0, Math.min(wait, left())));
+      if (!view.settled) logs = await bridge.logs(jobId);
+    } catch (thrown) {
+      const error = asNectaryError(thrown);
+      if (!error.retryable) throw error;
+      if (!away) note(`the node does not answer (${error.message}); still trying`);
+      away = true;
+      if (left() <= 0) return EXIT.unsettled;
+      await new Promise<void>((resolve) => io.clock.after(Math.min(FOLLOW_EVERY_MS, left()), resolve));
+      continue;
+    }
+    if (away) note('the node answers again');
+    away = false;
+
+    // Another run prints from the start: its output is not a continuation of the last one's.
+    const run = `${jobId} ${view.attempts_used} ${view.donor ?? ''}`;
+    if (run !== holder) output = new OutputLines();
+    holder = run;
+    const lines = logs === null ? output.rest() : output.next(logs.tail);
+    if (lines.length > 0) {
+      saidAt = io.clock.nowMs();
+      say(lines.map((line) => `  | ${line}\n`).join(''));
+    }
+
+    const state = `${run} ${view.state} ${view.reason ?? ''}`;
+    if (state !== shown || io.clock.nowMs() - saidAt >= STILL_EVERY_MS) note(`${view.state}: ${view.summary}`);
+    shown = state;
+
+    if (view.settled && view.restarted_as !== undefined) {
+      note(`carried on as job ${view.restarted_as}`);
+      jobId = view.restarted_as;
+      wait = 0;
+      continue;
+    }
+    if (view.settled || left() <= 0) {
+      if (json) io.out(`${JSON.stringify(view, null, 2)}\n`);
+      return view.settled ? exitFor(view.state) : EXIT.unsettled;
+    }
+    wait = FOLLOW_EVERY_MS;
+  }
+}
+
+function exitFor(state: JobState): number {
+  switch (state) {
+    case 'done':
+      return EXIT.ok;
+    case 'lost':
+      return EXIT.lost;
+    case 'expired':
+      return EXIT.expired;
+    case 'cancelled':
+      return EXIT.cancelled;
+    case 'closed':
+      return EXIT.closed;
+    default:
+      return EXIT.failed;
+  }
+}
+
+/**
+ * Turns the tails a donor reports (the end of the output, cut at the front) into the lines not
+ * seen yet. Two tails are joined at their longest overlap; with none, output was missed between
+ * them, and that is said rather than hidden.
+ */
+export class OutputLines {
+  private tail = '';
+  private partial = '';
+
+  next(tail: string): string[] {
+    if (tail === '' || tail === this.tail) return [];
+    let overlap = Math.min(tail.length, this.tail.length);
+    while (overlap > 0 && !this.tail.endsWith(tail.slice(0, overlap))) overlap -= 1;
+    const lines: string[] = [];
+    if (overlap === 0 && this.tail !== '') {
+      lines.push(...this.rest(), '(some output was not shown)');
+    }
+    this.tail = tail;
+    const parts = (this.partial + tail.slice(overlap)).split('\n');
+    this.partial = parts.pop()!;
+    return [...lines, ...parts.map(printable)];
+  }
+
+  /** A last line that never got its line end. */
+  rest(): string[] {
+    const line = this.partial;
+    this.partial = '';
+    return line === '' ? [] : [printable(line)];
+  }
+}
+
+function roundSecond(ms: number): number {
+  return Math.round(ms / 1000) * 1000;
+}
+
+// ---- arguments -----------------------------------------------------------------------------------
+
+async function startArgs(flags: CommandFlags, argv: string[] | null, io: CommandIo): Promise<Record<string, unknown>> {
+  if ((argv === null) === (flags.agent === undefined)) throw usage('start takes either --agent <cli> or -- <command>');
+  let run: Record<string, unknown>;
+  if (argv !== null) {
+    if (argv.length === 0) throw usage('no command after --');
+    run = { kind: 'command', argv };
+  } else {
+    const adapters = flags.agent!.split(',').filter((name) => name !== '');
+    run = { kind: 'agent', adapters, instructions: await instructions(flags, io), ...(flags.model === undefined ? {} : { model: flags.model }) };
+  }
+  const args: Record<string, unknown> = { run };
+  if (flags.file !== undefined) {
+    args.files = flags.file.map((value) => {
+      const at = value.lastIndexOf('=');
+      return at < 0 ? { from: value } : { from: value.slice(0, at), to: value.slice(at + 1) };
+    });
+  }
+  if (flags.needs !== undefined) {
+    try {
+      args.needs = JSON.parse(flags.needs);
+    } catch {
+      throw usage('--needs is not JSON');
+    }
+  }
+  if (flags.attempts !== undefined) args.attempts = Number(flags.attempts);
+  if (flags['request-id'] !== undefined) args.request_id = flags['request-id'];
+  return args;
+}
+
+async function instructions(flags: CommandFlags, io: CommandIo): Promise<string> {
+  if (flags.instructions === undefined) throw usage('--instructions <file> is required (- for stdin)');
+  const text = await io.read(flags.instructions);
+  if (text.trim() === '') throw usage('the instructions are empty');
+  return text;
+}
+
+function expect(args: string[], names: string[]): void {
+  if (args.length === names.length) return;
+  throw usage(names.length === 0 ? `unexpected ${args.join(' ')}` : `needs ${names.map((name) => `<${name}>`).join(' ')}`);
+}
+
+function seconds(value: string | undefined): number | null {
+  if (value === undefined) return null;
+  const parsed = Number(value);
+  if (value.trim() === '' || !Number.isFinite(parsed) || parsed < 0) throw usage('--max-s takes a number of seconds');
+  return Math.round(parsed * 1000);
+}
+
+function usage(message: string): NectaryError {
+  return new NectaryError('bad_request', `${message}; run with --help for the commands`);
+}
+
+// ---- words ---------------------------------------------------------------------------------------
+
+function viewWords(view: JobView): string {
+  const next = view.restarted_as === undefined ? '' : `carried on as job ${view.restarted_as}\n`;
+  return `${view.state}: ${view.summary}\n${next}`;
+}
+
+/** One line per job: which, how it is, and the last thing it printed. */
+export function openWords(jobs: OpenJob[]): string {
+  return jobs.map((job) => `${job.job_id.slice(0, 8)} ${job.summary}${job.last_line === '' ? '' : ` | ${job.last_line.trim().slice(0, 120)}`}\n`).join('');
+}
+
+function resultWords(result: ResultView): string {
+  const files = result.files.map((file) => `  ${file.name}  ${file.size} bytes  ${file.sha256.slice(0, 12)}\n`).join('');
+  const refs = result.refs.map((ref) => `  ${JSON.stringify(ref)}\n`).join('');
+  return [
+    `${result.summary}\n`,
+    result.message.trim() === '' ? '' : `\n${endLine(result.message)}`,
+    files === '' ? '' : `\nFiles:\n${files}`,
+    refs === '' ? '' : `\nRefs:\n${refs}`,
+  ].join('');
+}
+
+function endLine(text: string): string {
+  const safe = text.split('\n').map(printable).join('\n');
+  return safe.endsWith('\n') ? safe : `${safe}\n`;
+}

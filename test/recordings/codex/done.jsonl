@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a29ca4-da92-7652-860e-ac440af585a6"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `fake` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.","severity":"warning"}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'mkdir -p out && echo \"Six minutes on the big machine.\" > out/summary.md'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'mkdir -p out && echo \"Six minutes on the big machine.\" > out/summary.md'","aggregated_output":"","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"Summary written to out/summary.md."}}
+{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":80,"cache_write_input_tokens":0,"output_tokens":40,"reasoning_output_tokens":10}}

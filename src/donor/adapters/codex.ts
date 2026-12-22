@@ -1,0 +1,158 @@
+// OpenAI's Codex CLI as a worker: `codex exec --json` in the job's folder, instructions on stdin,
+// one JSON event per line, follow-ups through `resume` on the thread the first turn reported.
+// Checked against codex-cli 0.179.0.
+//
+// It runs any command without asking, inside its own sandbox: writes only in the job's folder and
+// the temporary folders, no network. Reads are not confined, and it cannot be limited to some
+// commands: only for projects whose policy allows any command.
+//
+// The donor's config.toml, rules, hooks and MCP servers stay out, and so does an AGENTS.md among
+// the inputs. The donor's own ~/.codex/AGENTS.md stays in: it lives where the login does and no
+// flag leaves it out.
+
+import { readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Claimed, RunOutcome } from '../runner.ts';
+import type { AgentAdapter, AgentTurn } from './adapter.ts';
+import { failureReason, hint, JsonLinesReader, mustAllowAnyCommand, text, withNote, type FailureWords } from './json-lines.ts';
+
+export interface CodexAdapterOptions {
+  /** The CLI to run. Default `codex`, found on PATH. */
+  bin?: string;
+  /** The donor's HOME, where the CLI keeps its login and sessions (`.codex`). */
+  home: string;
+  /** Variables the donor adds, e.g. `CODEX_API_KEY`. */
+  env?: Record<string, string>;
+}
+
+const FLAGS = [
+  '--json',
+  '--skip-git-repo-check',
+  '--ignore-user-config',
+  '--ignore-rules',
+  '--sandbox', 'workspace-write',
+  '-c', 'approval_policy="never"',
+  '-c', 'features.hooks=false',
+  '-c', 'project_doc_max_bytes=0',
+  '-c', 'skills.include_instructions=false',
+] as const;
+
+/**
+ * Why the CLI that printed `version` cannot be driven, or null. The 2025 JavaScript CLI of the
+ * same name has no `exec`: it would take the word as its prompt.
+ */
+export function codexVersionProblem(version: string): string | null {
+  if (/^codex-cli \d/.test(version.trim())) return null;
+  return `codex says it is version "${hint(version)}", which has no "codex exec --json": update it`;
+}
+
+export class CodexAdapter implements AgentAdapter {
+  readonly name = 'codex';
+  private readonly bin: string;
+  private readonly home: string;
+  private readonly extraEnv: Record<string, string>;
+
+  constructor(options: CodexAdapterOptions) {
+    this.bin = options.bin ?? 'codex';
+    this.home = options.home;
+    this.extraEnv = { ...options.env };
+  }
+
+  command(turn: AgentTurn): string[] {
+    mustAllowAnyCommand('codex', turn.tools);
+    // `resume` takes no --sandbox: every flag goes before it.
+    const argv = [this.bin, 'exec', ...FLAGS];
+    if (turn.model !== undefined) argv.push(`--model=${turn.model}`);
+    if (turn.session !== null) argv.push('resume', turn.session);
+    return [...argv, '-'];
+  }
+
+  stdin(turn: AgentTurn): string {
+    return withNote(turn);
+  }
+
+  env(): Record<string, string> {
+    return { ...this.extraEnv, HOME: this.home };
+  }
+
+  reader(): CodexReader {
+    return new CodexReader();
+  }
+
+  /** Threads are `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`. */
+  forget(session: string): void {
+    if (!/^[0-9a-f-]{36}$/.test(session)) return;
+    const root = join(this.home, '.codex', 'sessions');
+    let names: string[];
+    try {
+      names = readdirSync(root, { recursive: true, encoding: 'utf8' });
+    } catch {
+      return;
+    }
+    for (const name of names) if (name.endsWith(`-${session}.jsonl`)) rmSync(join(root, name), { force: true });
+  }
+}
+
+interface CodexEvent {
+  type?: string;
+  thread_id?: string;
+  message?: string;
+  error?: { message?: string };
+  usage?: Record<string, unknown>;
+  item?: { type?: string; text?: string; command?: string; message?: string; changes?: Array<{ path?: string }> };
+}
+
+const WORDS: FailureWords = {
+  notLoggedIn: /not logged in|401 unauthorized|run `codex login`/i,
+  rateLimited: /usage limit|rate[ _-]?limit|too many requests|quota exceeded|out of credits|spend (cap|limit)|to use codex with your chatgpt plan/i,
+};
+
+export class CodexReader extends JsonLinesReader<CodexEvent> {
+  private lastText = '';
+  private completed = false;
+  private usage: Record<string, number> = {};
+
+  protected event(event: CodexEvent): string {
+    const item = event.item ?? {};
+    switch (event.type) {
+      case 'thread.started':
+        this.session = event.thread_id ?? null;
+        return 'codex started\n';
+      case 'item.started':
+        return item.type === 'command_execution' ? `> ${hint(item.command ?? 'command')}\n` : '';
+      case 'item.completed':
+        if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim() !== '') {
+          this.lastText = item.text.trim();
+          return `${this.lastText}\n`;
+        }
+        if (item.type === 'file_change') return (item.changes ?? []).map((change) => `> edit ${change.path ?? 'a file'}\n`).join('');
+        // A warning, as a rule: what ends the turn comes as an event of its own.
+        return item.type === 'error' ? `codex: ${item.message ?? 'error'}\n` : '';
+      case 'turn.completed':
+        this.completed = true;
+        for (const [name, value] of Object.entries(event.usage ?? {})) {
+          if (typeof value === 'number' && Number.isFinite(value) && value >= 0) this.usage[name] = value;
+        }
+        return '';
+      case 'error':
+      case 'turn.failed': {
+        const message = event.message ?? event.error?.message ?? 'error';
+        // The same words come twice, as the error and as the end of the turn.
+        if (this.errors.endsWith(`${message}\n`)) return '';
+        this.said(`${message}\n`);
+        return `codex: ${message}\n`;
+      }
+      default:
+        return '';
+    }
+  }
+
+  end(code: number): RunOutcome {
+    this.flush();
+    // The stream names neither the model nor the version; the usage is the whole thread's so far.
+    const claimed: Claimed = { adapter: 'codex', ...(Object.keys(this.usage).length === 0 ? {} : { usage: this.usage }) };
+    if (code === 0 && this.completed) return { kind: 'exited', code, message: text(this.lastText), claimed };
+    const error = this.errors.trim() === '' ? `codex ended with code ${code} and no finished turn` : this.errors.trim();
+    return { kind: 'crashed', error: text(error), reason: failureReason(error, WORDS), claimed };
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "nectary",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "core:check": "node scripts/core-lock.mjs check",
+    "core:lock": "node scripts/core-lock.mjs update",
+    "check": "pnpm typecheck && pnpm test"
+  },
+  "dependencies": {
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

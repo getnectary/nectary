@@ -1,0 +1,32 @@
+{
+  "files": {
+    ".claude/settings.json": "c8ed1472d80391e7048bcf71cbaa91a3dc112a0cd91642a7804d631cbb3b08e6",
+    ".githooks/pre-commit": "34f7cdf6a9a13a34ca14cabd1e44920ca1b6ee8e577eb231b6662382ffcc9b41",
+    "package.json": "42544b157c360f9807194591233d90c71787896687d1ff233eee302cff8db4e0",
+    "pnpm-workspace.yaml": "ad8d9fe6ab5a7908c3c8e31af3c5119c566fc47c68d3ddc310a6dfd330fcf335",
+    "scripts/core-lock.mjs": "2cbf4022132969bf3555346e04f90429e64095a46a96ce58f0e0c646291e96c5",
+    "src/ports.ts": "d5e5c66d4d2e8beba1430816dfae780d006547fa3999bfc9a50c6691530678e1",
+    "src/protocol/bytes.ts": "2f80fe1e02f7bcbc65c5474b4b39e04ad3bc1f0d0cac40f2c74cd888f44ed2c8",
+    "src/protocol/envelope.ts": "4ab5a7d7186f6404e874647c4968b4f086a06d4f715d2920c06047aac8fbc92a",
+    "src/protocol/errors.ts": "390e140dd93da988e878e86c685c218df601836465eaf9af14b5c4ecb10e4d4f",
+    "src/protocol/index.ts": "cf5b02f62974d265b288e38e4bae813e9ccfc7833f7995f19f7ce978cab86830",
+    "src/protocol/keys.ts": "1439f490be674d196adbab1a109cb26b368f51efe26b76794efde7f90eb9d00b",
+    "src/protocol/limits.ts": "20edf1061e6fe781860ef0c3914bd528ad046de0a2b98a77a22fba1c82f540d6",
+    "src/protocol/messages.ts": "1775eb5b50e5c057722ceb7c9509126658f539694d9ab6bab021848393d00abd",
+    "src/protocol/retry.ts": "e41e19b6380a4002550adaed3da53c0855f2d7fd8da19b2a2afdeb612e9af231",
+    "src/protocol/states.ts": "231737caf5b5a792e6db274db9d51c7434432d2990033bd916243b43a197fc48",
+    "src/runtime/index.ts": "2393195f369409cf71536269cacd23fc01cb048c183b71c6887699b057b203ea",
+    "src/runtime/system.ts": "c0e38a4c580bc2de0cf2afa3cde345dff124fde000a0f8bed07ef6c317748915",
+    "test/architecture.test.ts": "753957476594ff22a3cf43a828c2f1f829194220d5a395597144d20ec5fe672b",
+    "test/core-lock.test.ts": "2aa9506eb1df53e3ca2af8ef769757535c20e0257455c61b6293dee65cc66e3e",
+    "test/protocol/envelope.test.ts": "8c40e9f49dc86e55664165b9722766591210fd8265e656e1a1978175baadb60c",
+    "test/protocol/errors.test.ts": "1c2571c30ac34a269f09f31d16d6b9fae9fae1581889fdb5f945f143cfca4c23",
+    "test/protocol/fuzz.test.ts": "c4d82f639c78bcf8a90de12b9df27ce9be25355553888f746a1809b5791f8f14",
+    "test/protocol/keys.test.ts": "0419c54352c05a5db2fde16a7f566e1e18c73f2027b166b5b3300348e3335c1e",
+    "test/protocol/messages.test.ts": "fcb5e42dd9307c13cbf1ec3bed4cf48fc55337f587807cd249e6f126d693167b",
+    "test/protocol/retry.test.ts": "a9cc3b71b696447e9275f6ca1cbaa718a5ef1e9da3cb31a53a2e9c7c348c15d5",
+    "test/protocol/states.test.ts": "63016f275249bb6e48f3da8a03cd35591109dc6f9d048c8443f6c6bc9ad43f54",
+    "tsconfig.json": "7af0bbcf2b826b7dbb22c126ab9814e496e4e3db7af9c9953242bdad94183d77",
+    "vitest.config.ts": "7188ae4acb6a02f5cbdb2474e8201c732b05919632870f860bd8624833bac468"
+  }
+}

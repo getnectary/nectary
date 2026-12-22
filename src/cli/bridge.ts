@@ -1,0 +1,29 @@
+// `node src/cli/bridge.ts --node <url> --donor <key id> ... [--dir .nectary] [--key <dir>/project.key]`
+// Starts a bridge for one project as an MCP server on stdin and stdout: the real clock and random
+// source, an HTTP link to the node, and a journal in --dir so a restarted bridge still checks the
+// results of the jobs it started. Ends when stdin ends. Leaves the node and donors in --dir, where
+// `src/cli/jobs.ts` (the same bridge as plain commands) finds them.
+
+import { serveMcp } from '../bridge/index.ts';
+import { fail, flags, isMain, onSignal } from './common.ts';
+import { DEFAULT_DIR, openBridge, saveConfig } from './project.ts';
+
+async function main(argv: string[]): Promise<void> {
+  const values = flags(argv, {
+    node: { type: 'string' },
+    dir: { type: 'string', default: DEFAULT_DIR },
+    key: { type: 'string' },
+    donor: { type: 'string', multiple: true, default: [] },
+  });
+  if (values.node === undefined) fail('--node <url> is required');
+  if (values.donor.length === 0) fail('--donor <key id> is required: the donors this project accepts');
+  const { bridge, project } = openBridge(values);
+  saveConfig(values.dir, values.node, values.donor);
+  // stdout carries MCP messages only; anything for a person goes to stderr.
+  process.stderr.write(`nectary bridge for project ${project}\n`);
+  onSignal(() => undefined);
+  await serveMcp(bridge, { cwd: process.cwd() }, process.stdin, process.stdout);
+  process.exit(0);
+}
+
+if (isMain(import.meta.url)) await main(process.argv.slice(2));

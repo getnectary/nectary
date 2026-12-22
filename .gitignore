@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# What the start commands make where they run.
+*.db
+*.db-shm
+*.db-wal
+nectary-work/
+.nectary/
+*.key
+
+# Machine-specific: written by scripts/local.ts with this machine's donor key id.
+.mcp.json

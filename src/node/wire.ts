@@ -1,0 +1,84 @@
+// What a donor sends that carries no signature: the offer of a claim and the heartbeat. Anyone
+// with a donor session can put anything here, so every field is checked and bounded before the
+// node acts on it.
+
+import { z } from 'zod';
+import { isKeyId, NectaryError, SANDBOX_MECHANISMS, type KeyId } from '../protocol/index.ts';
+
+const MAX_TAIL_CHARS = 8_000;
+const MAX_LIST = 1024;
+
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+const hostname = z
+  .string()
+  .max(253)
+  .regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/);
+
+export const ClaimIdSchema = z.string().min(1).max(128);
+
+/** What a donor can run right now. The node matches jobs against it; the donor's policy still decides. */
+export const OfferSchema = z.object({
+  kinds: z.array(z.enum(['agent', 'command'])).max(8),
+  adapters: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).max(64),
+  sandboxes: z.array(z.enum(SANDBOX_MECHANISMS)).max(8),
+  /** Pinned images the donor has or will pull. */
+  images: z.array(z.string().max(512)).max(MAX_LIST),
+  resources: z.object({
+    cpu: z.number().int().positive().optional(),
+    memory_mb: z.number().int().positive().optional(),
+    gpu: z.boolean().optional(),
+  }),
+  /** Projects the donor accepted. A donor works for no one it has not accepted. */
+  projects: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST),
+  free_slots: z.number().int().min(0).max(MAX_LIST),
+  /**
+   * Jobs whose work the donor still has although its lease ran out. It gets such a job back
+   * before any other and without a free slot: the work is already on that machine.
+   */
+  holding: z.array(z.string().regex(/^[0-9a-f]{32}$/)).max(64).default([]),
+  /**
+   * Agent CLIs the donor has but leaves out of `adapters` for now: rate limited until `until_ms`,
+   * or not logged in (null: until a person fixes it). Only so a project can be told why.
+   */
+  paused: z
+    .array(
+      z.object({
+        adapter: z.string().regex(/^[a-z0-9-]{1,32}$/),
+        why: z.enum(['rate_limited', 'not_logged_in']),
+        until_ms: z.number().int().nonnegative().nullable(),
+      }),
+    )
+    .max(64)
+    .optional(),
+  /** Hosts the donor lets a job reach, or `any`. A job needing a host outside it does not fit. */
+  egress: z.union([z.literal('any'), z.array(hostname).max(MAX_LIST)]).default([]),
+});
+/** What a donor sends: fields with defaults may be left out. */
+export type Offer = z.input<typeof OfferSchema>;
+export type CheckedOffer = z.infer<typeof OfferSchema>;
+
+export const ProgressSchema = z.object({
+  /** `idle`: the work is delivered and the donor only keeps the workspace, for a follow-up. */
+  phase: z.enum(['fetching', 'starting', 'running', 'collecting', 'idle']),
+  /** The last lines the work printed. */
+  tail: z.string().max(MAX_TAIL_CHARS).optional(),
+});
+export type Progress = z.infer<typeof ProgressSchema>;
+
+export const BeatSchema = z.object({
+  /** Starts at 1 and grows with every heartbeat the donor sends; an older or repeated one changes nothing. */
+  counter: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  progress: ProgressSchema,
+  /** SHA-256 of delivered envelopes the donor has received. */
+  acks: z.array(sha256).max(64).optional(),
+});
+export type Beat = z.infer<typeof BeatSchema>;
+
+/** Checks an unsigned body. Throws `bad_request` naming the first field that is wrong. */
+export function parseWire<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, what: string, raw: unknown): T {
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const where = issue === undefined || issue.path.length === 0 ? what : `${what}.${issue.path.join('.')}`;
+  throw new NectaryError('bad_request', `invalid ${where}: ${issue?.message ?? 'wrong shape'}`);
+}

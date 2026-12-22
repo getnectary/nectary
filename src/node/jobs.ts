@@ -1,0 +1,355 @@
+// The project side of the node: submit, status, follow-up, cancel, close, results, blobs, workers.
+
+import {
+  assertNotExpired,
+  NectaryError,
+  openAs,
+  transition,
+  type Envelope,
+  type Job,
+  type JobState,
+  type KeyId,
+} from '../protocol/index.ts';
+import type { Clock } from '../ports.ts';
+import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
+import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
+import { waiting, type Waiting } from './matching.ts';
+import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
+import type { Progress } from './wire.ts';
+
+export interface SubmitAnswer {
+  job_id: string;
+  sha256: string;
+}
+
+export interface StateAnswer {
+  job_id: string;
+  state: JobState;
+}
+
+export interface FollowupAnswer {
+  job_id: string;
+  seq: number;
+  sha256: string;
+}
+
+export interface JobStatus {
+  job_id: string;
+  state: JobState;
+  /** When the job entered its current state. */
+  since_ms: number;
+  in_state_ms: number;
+  attempts_used: number;
+  timeline: TimelineEntry[];
+  /** Queued only: why each known donor has not taken it. */
+  waiting?: Waiting;
+  /** Leased or running only: who has it and what it last said. */
+  worker?: Worker;
+}
+
+export interface Worker {
+  donor: KeyId;
+  /** Null until the donor's first heartbeat on this lease. */
+  last_beat_ms: number | null;
+  progress: Progress | null;
+  /** Running and printed nothing for the job's `stall_s`. The job keeps running: the project decides. */
+  stalled: boolean;
+  /** How long since the work last printed something; absent before it started. */
+  quiet_ms?: number;
+  /** The latest the work may run: past it the node ends the lease and the job is lost. */
+  hold_until_ms: number | null;
+}
+
+/** A donor that accepted the project, as the project may see it. */
+export interface WorkerInfo {
+  donor: KeyId;
+  /** Heard from within a lease period. */
+  online: boolean;
+  last_seen_ms: number;
+  free_slots: number;
+  kinds: Array<Job['run']['kind']>;
+  adapters: string[];
+  /** Agent CLIs it has but leaves out for now, and why. */
+  paused: Array<{ adapter: string; why: 'rate_limited' | 'not_logged_in'; until_ms: number | null }>;
+}
+
+export class Jobs {
+  private readonly leaseMs: number;
+
+  private readonly store: Store;
+  private readonly clock: Clock;
+  private readonly deadlines: Deadlines;
+
+  constructor(
+    store: Store,
+    clock: Clock,
+    deadlines: Deadlines = new Deadlines(store, clock),
+    options: Partial<LeaseOptions> = {},
+  ) {
+    this.store = store;
+    this.clock = clock;
+    this.deadlines = deadlines;
+    this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+  }
+
+  submit(raw: unknown): SubmitAnswer {
+    const { payload, sha256 } = openAs('job', raw);
+    // Only the four checked fields are kept. Anything else on the object was never verified and
+    // would otherwise be stored and handed on to donors.
+    const { type, payload: body, key, sig } = raw as Envelope;
+    const envelope: Envelope = { type, payload: body, key, sig };
+    const answer = { job_id: payload.job_id, sha256 };
+
+    // Looked up before the expiry check, so repeating an accepted submit gets the first answer
+    // even after the envelope has expired.
+    const existing = this.store.getJob(payload.project, payload.job_id);
+    if (existing !== null) {
+      if (existing.sha256 === sha256) return answer;
+      throw new NectaryError('state_conflict', 'a different job with this job_id was already submitted', {
+        details: { state: existing.state },
+      });
+    }
+
+    assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
+    // Refused here rather than on a donor, where it would fail anyway and use up an attempt.
+    const missing = payload.inputs.flatMap((input) =>
+      input.kind === 'blob' && this.store.getBlob(payload.project, input.sha256) === null ? [input.sha256] : [],
+    );
+    if (missing.length > 0) {
+      throw new NectaryError('missing_blobs', 'upload these blobs before the job', { details: { sha256: missing } });
+    }
+    const job: JobRecord = {
+      project: payload.project,
+      job_id: payload.job_id,
+      envelope,
+      sha256,
+      state: 'queued',
+      submitted_at_ms: this.clock.nowMs(),
+      attempts_used: 0,
+      timeline: [],
+    };
+    this.store.transaction(() => {
+      this.store.putJob(job);
+      this.store.appendEvent(job.project, { at_ms: job.submitted_at_ms, job_id: job.job_id, kind: 'submitted' });
+    });
+    this.armQueueDeadline(job);
+    return answer;
+  }
+
+  /**
+   * Makes the job expire at its own `expires_at_ms` if it is still queued then. Whoever puts a job
+   * back in the queue must call this again: the timer set at submit may have fired while the job
+   * was leased, and a queued job without a deadline could wait forever.
+   */
+  armQueueDeadline(job: JobRecord): void {
+    this.deadlines.armQueue(job);
+  }
+
+  status(project: KeyId, jobId: string): JobStatus {
+    const job = this.mustGet(project, jobId);
+    const since_ms = job.timeline.at(-1)?.at_ms ?? job.submitted_at_ms;
+    const status: JobStatus = {
+      job_id: job.job_id,
+      state: job.state,
+      since_ms,
+      in_state_ms: this.clock.nowMs() - since_ms,
+      attempts_used: job.attempts_used,
+      timeline: job.timeline,
+    };
+    if (job.state === 'queued') {
+      // A donor silent for a lease period would have lost a lease too: the same yardstick.
+      status.waiting = waiting(this.store, job, jobPayload(job), this.clock.nowMs(), this.leaseMs);
+    }
+    if (job.state === 'leased' || job.state === 'running') {
+      const lease = this.store.listLeases(project, jobId).find((candidate) => candidate.status === 'active');
+      if (lease !== undefined) status.worker = this.worker(job, lease);
+    }
+    return status;
+  }
+
+  /**
+   * More instructions for a done agent job, for the donor that still keeps its workspace. The
+   * checks run in a fixed order and none of them writes, so a refused follow-up leaves no trace.
+   */
+  followup(raw: unknown): FollowupAnswer {
+    const { payload, sha256 } = openAs('followup', raw);
+    const job = this.mustGet(payload.project, payload.job_id);
+    const answer = { job_id: job.job_id, seq: payload.seq, sha256 };
+
+    const earlier = this.store.listFollowups(job.project, job.job_id).find((followup) => followup.seq === payload.seq);
+    if (earlier !== undefined) {
+      if (earlier.sha256 === sha256) return answer;
+      throw new NectaryError('state_conflict', 'another follow-up was already accepted with this seq', {
+        details: { state: job.state },
+      });
+    }
+
+    assertNotExpired(payload.expires_at_ms, this.clock.nowMs());
+    if (jobPayload(job).run.kind !== 'agent') {
+      throw new NectaryError('state_conflict', 'only an agent job can take a follow-up', { details: { state: job.state } });
+    }
+    const allowed = transition(job.state, 'followup');
+    if (!allowed.ok) {
+      throw new NectaryError(allowed.code, `a follow-up is not allowed while the job is ${job.state}`, {
+        details: { state: job.state },
+      });
+    }
+
+    const last = this.store
+      .listResults(job.project, job.job_id)
+      .filter((result) => result.status === 'done')
+      .reduce<{ seq: number; sha256: string } | null>((best, result) => (best === null || result.seq > best.seq ? result : best), null);
+    if (last === null || payload.seq !== last.seq + 1 || payload.prev_result !== last.sha256) {
+      throw new NectaryError('state_conflict', 'the follow-up does not continue from the latest result', {
+        details: { state: job.state, seq: last === null ? null : last.seq + 1, prev_result: last?.sha256 ?? null },
+      });
+    }
+
+    const lease = this.store.listLeases(job.project, job.job_id).find((candidate) => candidate.status === 'idle');
+    if (lease === undefined) {
+      throw new NectaryError('donor_lost', 'no donor keeps this job\'s workspace any more; start a new job', {
+        details: { state: job.state },
+      });
+    }
+
+    const { type, payload: body, key, sig } = raw as Envelope;
+    const envelope: Envelope = { type, payload: body, key, sig };
+    const renewed = {
+      ...lease,
+      status: 'active' as const,
+      deadline_ms: this.clock.nowMs() + this.leaseMs,
+      hold_until_ms: holdUntil(job, this.clock.nowMs(), this.leaseMs),
+      pending: [...lease.pending, { sha256, envelope }],
+    };
+    this.store.transaction(() => {
+      applyEvent(this.store, this.clock, job, 'followup');
+      this.store.putLease(renewed);
+      this.store.putFollowup({ project: job.project, job_id: job.job_id, seq: payload.seq, envelope, sha256 });
+    });
+    this.deadlines.armLease(renewed);
+    this.deadlines.armHold(renewed);
+    return answer;
+  }
+
+  /**
+   * A held job's lease ends at once, so no timer is left for a cancelled job. The signed cancel
+   * stays pending on that lease: the donor gets it on its next heartbeats until it acknowledges
+   * it, and can check for itself that the project asked.
+   */
+  cancel(raw: unknown): StateAnswer {
+    const { payload, sha256 } = openAs('cancel', raw);
+    const { type, payload: body, key, sig } = raw as Envelope;
+    const before = this.mustGet(payload.project, payload.job_id);
+    const ended: string[] = [];
+    const job = this.store.transaction(() => {
+      const next = applyEvent(this.store, this.clock, before, 'cancel');
+      if (next.state === before.state) return next;
+      for (const lease of this.store.listLeases(next.project, next.job_id)) {
+        if (lease.status === 'ended') continue;
+        const delivery = { sha256, envelope: { type, payload: body, key, sig } };
+        this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null, pending: [...lease.pending, delivery] });
+        ended.push(lease.lease_id);
+      }
+      return next;
+    });
+    this.deadlines.disarmQueue(job);
+    for (const leaseId of ended) this.deadlines.disarmLease(leaseId);
+    return { job_id: job.job_id, state: job.state };
+  }
+
+  /**
+   * Ends the lease of a donor that still keeps the workspace: its next heartbeat is answered
+   * `lease_expired`, which tells it to drop the workspace. Nothing still waiting for a donor is
+   * delivered any more: a closed job asks for no work. Deletes the job's results and the blobs
+   * only it names; the job record stays, so `status` still answers.
+   */
+  close(project: KeyId, jobId: string): StateAnswer {
+    const before = this.mustGet(project, jobId);
+    const ended: string[] = [];
+    const job = this.store.transaction(() => {
+      const next = applyEvent(this.store, this.clock, before, 'close');
+      if (next.state === before.state) return next;
+      for (const lease of this.store.listLeases(next.project, next.job_id)) {
+        if (lease.status === 'ended' && lease.pending.length === 0) continue;
+        this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null, pending: [] });
+        ended.push(lease.lease_id);
+      }
+      const stillNamed = new Set(
+        this.store
+          .listJobs(project)
+          .filter((other) => other.job_id !== jobId && other.state !== 'closed')
+          .flatMap((other) => this.blobsNamedBy(other)),
+      );
+      const ours = this.blobsNamedBy(next);
+      this.store.deleteResults(project, jobId);
+      for (const hash of ours) if (!stillNamed.has(hash)) this.store.deleteBlob(project, hash);
+      return next;
+    });
+    for (const leaseId of ended) this.deadlines.disarmLease(leaseId);
+    return { job_id: job.job_id, state: job.state };
+  }
+
+  /** The job's stored results, signed by their donors, in the order they arrived. */
+  results(project: KeyId, jobId: string): Envelope[] {
+    this.mustGet(project, jobId);
+    return this.store.listResults(project, jobId).map((result) => result.envelope);
+  }
+
+  /** Content-addressed, so a repeat is a no-op. Throws `hash_mismatch` when the bytes are not `sha256`. */
+  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
+    this.store.putBlob(project, sha256, bytes);
+  }
+
+  getBlob(project: KeyId, sha256: string): Uint8Array {
+    const bytes = this.store.getBlob(project, sha256);
+    if (bytes === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
+    return bytes;
+  }
+
+  /** Donors that accepted the project. Other donors of the node, and what they run, are not its business. */
+  workers(project: KeyId): WorkerInfo[] {
+    const now = this.clock.nowMs();
+    return this.store
+      .listDonors()
+      .filter((known) => known.offer.projects.includes(project))
+      .map((known) => ({
+        donor: known.donor,
+        online: now - known.seen_ms <= this.leaseMs,
+        last_seen_ms: known.seen_ms,
+        free_slots: known.offer.free_slots,
+        kinds: [...known.offer.kinds],
+        adapters: [...known.offer.adapters],
+        paused: (known.offer.paused ?? []).map((pause) => ({ ...pause })),
+      }));
+  }
+
+  private worker(job: JobRecord, lease: LeaseRecord): Worker {
+    const worker: Worker = {
+      donor: lease.donor,
+      last_beat_ms: lease.beat_at_ms,
+      progress: lease.progress,
+      stalled: false,
+      hold_until_ms: lease.hold_until_ms,
+    };
+    if (lease.output_at_ms === null) return worker;
+    worker.quiet_ms = this.clock.nowMs() - lease.output_at_ms;
+    worker.stalled = job.state === 'running' && worker.quiet_ms >= stallMs(job);
+    return worker;
+  }
+
+  /** Blob inputs of the job and the files of its stored results. */
+  private blobsNamedBy(job: JobRecord): string[] {
+    const inputs = jobPayload(job).inputs.flatMap((input) => (input.kind === 'blob' ? [input.sha256] : []));
+    const files = this.store
+      .listResults(job.project, job.job_id)
+      .flatMap((result) => openAs('result', result.envelope).payload.files.map((file) => file.sha256));
+    return [...inputs, ...files];
+  }
+
+  /** Another project's job is answered exactly like a job that does not exist. */
+  private mustGet(project: KeyId, jobId: string): JobRecord {
+    const job = this.store.getJob(project, jobId);
+    if (job === null) throw new NectaryError('not_found', 'no such job', { details: { job_id: jobId } });
+    return job;
+  }
+}

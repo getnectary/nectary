@@ -1,0 +1,54 @@
+// The port between the donor and whatever does the work: an agent CLI, a command in an image, or a
+// scripted fake in tests. The donor loop only sees this, so it never knows which one it drives.
+
+import type { Followup, Job, REASONS_BY_STATUS, ResultDraft } from '../protocol/index.ts';
+
+/**
+ * The job's own folder on the donor. The runner reads its inputs from it and leaves the
+ * deliverable in `out/`; nothing outside it is the job's.
+ */
+export interface Workspace {
+  /** Writes `bytes` to `out/<name>`, replacing a file of that name. `name` is a safe relative path. */
+  writeOut(name: string, bytes: Uint8Array): void;
+  /** Names of the files in `out/`, relative to it, sorted. */
+  listOut(): string[];
+  /** Content of `out/<name>`, or null when there is no such file. */
+  readOut(name: string): Uint8Array | null;
+}
+
+/**
+ * How the work ended. `exited`: the process ended by itself, with its exit code and its final
+ * message (an agent's last answer, a command's output tail). `crashed`: the runner could not run
+ * or follow it. `stopped`: the donor stopped it (wall time, cancel). What each means for the
+ * result is the donor's call, not the runner's.
+ */
+export type RunOutcome = (
+  | { kind: 'exited'; code: number; message: string; claimed?: Claimed }
+  | { kind: 'crashed'; error: string; reason?: FailedReason; claimed?: Claimed }
+  | { kind: 'stopped' }
+) & {
+  /** Time spent putting the inputs in place before the work began, when the runner fetched any. */
+  fetch_ms?: number;
+};
+
+/** Why a run that ended `crashed` failed, when the runner knows better than "it crashed". */
+export type FailedReason = (typeof REASONS_BY_STATUS)['failed'][number];
+
+/** What the work says about itself (CLI, model, usage): reported as the donor's claim, not checked. */
+export type Claimed = NonNullable<ResultDraft['claimed']>;
+
+export interface RunHandle {
+  /** Settles once, when the work ends. A run that hangs never settles until `stop()`. */
+  readonly outcome: Promise<RunOutcome>;
+  /** Ends the work now. The outcome becomes `stopped` unless it had already settled; safe to repeat. */
+  stop(): void;
+}
+
+export interface Runner {
+  /**
+   * Starts the work and returns at once. `onOutput` gets each piece of output as it is printed,
+   * in order: what the donor shows in its heartbeats. With `followup`, the work continues the
+   * job's earlier run in the same workspace and, for an agent, the same session.
+   */
+  run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle;
+}

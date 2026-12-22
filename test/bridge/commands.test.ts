@@ -1,0 +1,216 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { EXIT, MemoryJournal, OutputLines, runCommand, type Bridge, type CommandFlags } from '../../src/bridge/index.ts';
+import type { FakeScript } from '../../src/testkit/index.ts';
+import { donorA, donorB, project, SUMMARISE, world } from './world.ts';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function folder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nectary-commands-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function shell(w: ReturnType<typeof world>, options: { cwd?: string; stdin?: string; bridge?: Bridge } = {}) {
+  const run = async (words: string[], flags: CommandFlags = {}, argv: string[] | null = null, ms = 0) => {
+    let out = '';
+    let err = '';
+    const code = await w.during(
+      runCommand(options.bridge ?? w.bridge, words, flags, argv, {
+        clock: w.clock,
+        cwd: options.cwd ?? '/',
+        out: (data) => (out += typeof data === 'string' ? data : Buffer.from(data).toString('utf8')),
+        err: (text) => (err += text),
+        read: async (path) => (path === '-' ? (options.stdin ?? '') : readFileSync(path, 'utf8')),
+      }),
+      ms,
+    );
+    return { code, out, err };
+  };
+  return run;
+}
+
+const ending = (end: FakeScript['end'], output: FakeScript['output'] = []): FakeScript => ({ output, end });
+
+describe('commands: wait', () => {
+  it('prints state changes and each new line of the work once, and exits 0 when the job is done', async () => {
+    const w = world();
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const { code, out } = await shell(w)(['wait', job_id], {}, null, 120_000);
+    expect(code).toBe(EXIT.ok);
+    expect(out.match(/\| reading notes/g)).toHaveLength(1);
+    expect(out.match(/\| writing summary/g)).toHaveLength(1);
+    const states = out.split('\n').flatMap((line) => /^\[\+[^\]]+\] (\w+):/.exec(line)?.[1] ?? []);
+    expect(states[0]).toBe('queued');
+    expect(states.at(-1)).toBe('done');
+    expect(states.filter((state) => state === 'done')).toHaveLength(1);
+  });
+
+  it('says how the job ended by its exit code', async () => {
+    const failed = world({ script: ending({ kind: 'exit', at_ms: 1_000, code: 3 }) });
+    failed.donor(donorA);
+    const a = await failed.bridge.start({ run: { kind: 'command', argv: ['make'] } });
+    expect((await shell(failed)(['wait', a.job_id], {}, null, 60_000)).code).toBe(EXIT.failed);
+
+    const w = world();
+    const expired = await w.bridge.start({ run: SUMMARISE, expiresInMs: 30_000 });
+    expect((await shell(w)(['wait', expired.job_id], {}, null, 60_000)).code).toBe(EXIT.expired);
+    const stopped = await w.bridge.start({ run: SUMMARISE });
+    await w.bridge.stop(stopped.job_id);
+    expect((await shell(w)(['wait', stopped.job_id])).code).toBe(EXIT.cancelled);
+    await w.bridge.close(stopped.job_id);
+    expect((await shell(w)(['wait', stopped.job_id])).code).toBe(EXIT.closed);
+  });
+
+  it('exits 7 when --max-s passes first, leaving the job as it is', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    expect((await shell(w)(['wait', job_id], { 'max-s': '12' }, null, 12_000)).code).toBe(EXIT.unsettled);
+    expect((await w.bridge.status(job_id)).state).toBe('queued');
+  });
+
+  it('says every minute that a silent job is still there', async () => {
+    const w = world({ script: ending({ kind: 'finish', at_ms: 200_000, message: 'ok' }) });
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const { out } = await shell(w)(['wait', job_id], {}, null, 300_000);
+    expect(out.match(/\] running: /g)!.length).toBeGreaterThanOrEqual(3);
+    expect(out.match(/\] running: /g)!.length).toBeLessThanOrEqual(5);
+  });
+
+  it('waits for a node that is away far past the retries, says so once, and ends with the job', async () => {
+    const w = world();
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    w.link.reachable = false;
+    w.clock.after(600_000, () => (w.link.reachable = true));
+    const { code, out } = await shell(w)(['wait', job_id], {}, null, 900_000);
+    expect(code).toBe(EXIT.ok);
+    expect(out.match(/does not answer/g)).toHaveLength(1);
+    expect(out.match(/answers again/g)).toHaveLength(1);
+  });
+
+  it('follows the job that carries on a lost one', async () => {
+    const w = world({ journal: new MemoryJournal() });
+    const a = w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    await w.bridge.send(job_id, 'Add a title.');
+    w.clock.after(200_000, () => w.donor(donorB));
+    // Another process on the same journal: it learns of the follow-up from there.
+    const { code, out } = await shell(w, { bridge: w.bridgeOver() })(['wait', job_id], {}, null, 600_000);
+    expect(code).toBe(EXIT.ok);
+    const next = /carried on as job ([0-9a-f]{32})/.exec(out)![1]!;
+    expect((await w.bridge.status(job_id)).restarted_as).toBe(next);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+  });
+
+  it('with --json prints only the answer of the MCP tool to stdout, and the progress to stderr', async () => {
+    const w = world();
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const { out, err } = await shell(w)(['wait', job_id], { json: true }, null, 120_000);
+    expect(JSON.parse(out)).toEqual(await w.bridge.wait(job_id, 0).then((view) => ({ ...view, in_state_ms: expect.any(Number), summary: expect.any(String) })));
+    expect(err).toContain('| reading notes');
+  });
+});
+
+describe('two bridges on one journal', () => {
+  it('that find the same job lost at the same time carry it on in one new job', async () => {
+    const w = world({ journal: new MemoryJournal() });
+    const a = w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    await w.bridge.send(job_id, 'Add a title.');
+    const other = w.bridgeOver();
+    await w.clock.advanceAsync(120_000);
+    const views = await Promise.all([w.bridge.status(job_id), other.status(job_id)]);
+    expect(views[0]!.state).toBe('lost');
+    expect(views[0]!.restarted_as).toBeDefined();
+    expect(views[1]!.restarted_as).toBe(views[0]!.restarted_as);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+  });
+});
+
+describe('commands: start to close', () => {
+  it('starts an agent job with instructions from stdin and a file put where asked', async () => {
+    const dir = folder();
+    writeFileSync(join(dir, 'notes.md'), 'some notes\n');
+    const w = world();
+    const run = shell(w, { cwd: dir, stdin: '--not a flag\nSummarise it' });
+    const { code, out } = await run(['start'], { agent: 'fake,other', instructions: '-', file: ['notes.md=in/notes.md'], needs: '{"stall_s":60}' });
+    expect(code).toBe(0);
+    const job = w.jobOf(out.trim());
+    expect(job.run).toEqual({ kind: 'agent', adapters: ['fake', 'other'], instructions: '--not a flag\nSummarise it' });
+    expect(job.inputs).toMatchObject([{ kind: 'blob', path: 'in/notes.md' }]);
+    expect(job.needs.stall_s).toBe(60);
+  });
+
+  it('starts a command job from the words after --, and the same request id gets the same job', async () => {
+    const w = world();
+    const first = await shell(w)(['start'], { 'request-id': 'b1' }, ['make', '--json', 'all']);
+    const second = await shell(w)(['start'], { 'request-id': 'b1' }, ['make', '--json', 'all']);
+    expect(second.out).toBe(first.out);
+    expect(w.jobOf(first.out.trim()).run).toEqual({ kind: 'command', argv: ['make', '--json', 'all'] });
+  });
+
+  it('reads status, logs, result and files, sends more, and closes', async () => {
+    const dir = folder();
+    const w = world();
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const run = shell(w, { cwd: dir, stdin: 'Add a title.' });
+    await w.clock.advanceAsync(45_000);
+    expect((await run(['status', job_id])).out).toMatch(/^running: Running on donor /);
+    expect((await run(['logs', job_id])).out).toBe('reading notes\n');
+    await w.clock.advanceAsync(60_000);
+    expect((await run(['result', job_id])).out).toMatch(/Summary written\.\n[\s\S]*summary\.md {2}12 bytes/);
+    expect((await run(['get', job_id, 'summary.md'])).out).toBe('the summary\n');
+    expect((await run(['get', job_id, 'blob.bin'], { to: 'got/blob.bin' })).out).toBe(`${join(dir, 'got/blob.bin')}\n`);
+    expect([...readFileSync(join(dir, 'got/blob.bin'))]).toEqual([0xff, 0xfe, 0x00]);
+    expect((await run(['send', job_id], { instructions: '-' })).out).toBe(`${job_id}\n`);
+    expect((await run(['workers'])).out).toMatch(/is online with[\s\S]*has never reached the node/);
+    expect((await run(['stop', job_id], { reason: 'enough' })).out).toMatch(/^cancelled/);
+    expect((await run(['close', job_id])).out).toMatch(/^closed/);
+  });
+
+  it('answers a wrong call or an unknown job with exit code 2 and why, as JSON too when asked', async () => {
+    const w = world();
+    const run = shell(w);
+    expect(await run([])).toMatchObject({ code: 2, err: expect.stringContaining('a command is required') });
+    expect(await run(['fly'])).toMatchObject({ code: 2, err: expect.stringContaining('no command fly') });
+    expect(await run(['wait'])).toMatchObject({ code: 2, err: expect.stringContaining('<job>') });
+    expect(await run(['start'])).toMatchObject({ code: 2, err: expect.stringContaining('either --agent') });
+    expect(await run(['wait', 'f'.repeat(32)], { 'max-s': 'soon' })).toMatchObject({ code: 2 });
+    const missing = await run(['status', 'f'.repeat(32)], { json: true });
+    expect(missing.code).toBe(2);
+    expect(JSON.parse(missing.out).error.code).toBe('not_found');
+  });
+});
+
+describe('the output lines of a job', () => {
+  it('joins tails that overlap, holds a line until it is whole, and says when output was missed', () => {
+    const lines = new OutputLines();
+    expect(lines.next('one\ntw')).toEqual(['one']);
+    expect(lines.next('one\ntwo\nthree\n')).toEqual(['two', 'three']);
+    expect(lines.next('three\nfour')).toEqual([]);
+    expect(lines.next('three\nfour')).toEqual([]);
+    expect(lines.next('nothing in common\n')).toEqual(['four', '(some output was not shown)', 'nothing in common']);
+    expect(lines.rest()).toEqual([]);
+  });
+
+  it('lets no control sequence of the worker reach the terminal', () => {
+    expect(new OutputLines().next('\x1b[2J\x1b[31mred\x1b[0m\x07\r\n')).toEqual(['red']);
+  });
+});

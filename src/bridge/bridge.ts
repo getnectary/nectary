@@ -1,0 +1,851 @@
+// The project's side, next to the queen: it holds the project key, signs what goes to the node and
+// checks what comes back. The node is not trusted: a result or a file that does not verify is
+// reported, never handed on.
+//
+// Using workers must feel like using subagents: the queen asks and the work comes back. So the
+// bridge absorbs what it can by itself (a node that drops calls, a donor that vanishes, a follow-up
+// whose donor is gone) and tells the queen only what it cannot fix, in plain words.
+
+import {
+  DEFAULT_RETRY,
+  isSettled,
+  MAX_INPUTS,
+  NectaryError,
+  NO_REPLY,
+  openAs,
+  retryDelayMs,
+  seal,
+  sha256Hex,
+  toHex,
+  type Envelope,
+  type Input,
+  type Job,
+  type JobDraft,
+  type JobState,
+  type KeyId,
+  type KeyPair,
+  type Reason,
+  type Result,
+  type ResultStatus,
+  type RetryPolicy,
+  type Run,
+} from '../protocol/index.ts';
+import type { Clock, Random } from '../ports.ts';
+import type { JobStatus, NodeEvent, TimelineEntry, WorkerInfo } from '../node/index.ts';
+import { MAX_FORGOTTEN, type Journal, type SavedJob, type SavedState } from './journal.ts';
+import type { ProjectLink } from './link.ts';
+import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
+
+export interface BridgeOptions {
+  key: KeyPair;
+  link: ProjectLink;
+  /** The donors this project accepts. Every job names them, so no other donor gets its work. */
+  donors: KeyId[];
+  clock: Clock;
+  random: Random;
+  retry?: RetryPolicy;
+  /** How long a job may wait in the queue, and a follow-up be pending, before it expires. */
+  expiresInMs?: number;
+  /**
+   * Where the bridge keeps what it started, so a bridge rebuilt over the same journal still checks
+   * the results of its jobs and carries them on. Without one it forgets them when it stops.
+   */
+  journal?: Journal;
+}
+
+/** A lost donor must not end a job the queen never hears about again: two more donors may try. */
+export const DEFAULT_ATTEMPTS = 3;
+export const DEFAULT_EXPIRES_IN_MS = 24 * 3_600_000;
+/** What one `wait` call waits at most unless told otherwise: under MCP tool-call limits. */
+export const DEFAULT_WAIT_MS = 25_000;
+/** Where the files of the result a restarted job continues from are put. */
+export const PREVIOUS_DIR = 'previous';
+
+export interface StartSpec {
+  run: Run;
+  /** Files to pass, uploaded as blobs. */
+  files?: Array<{ path: string; bytes: Uint8Array }>;
+  /** Inputs that already live somewhere the donor fetches them from. */
+  refs?: Array<Exclude<Input, { kind: 'blob' }>>;
+  needs?: JobDraft['needs'];
+  attempts?: number;
+  /** Accepted donors this job must not go to. */
+  deny?: KeyId[];
+  expiresInMs?: number;
+  /** A start repeated with the same id gets the same job, whatever else it says. */
+  requestId?: string;
+}
+
+export interface StartAnswer {
+  job_id: string;
+}
+
+export interface JobView {
+  job_id: string;
+  state: JobState;
+  /** The state and why, in plain words. */
+  summary: string;
+  /** Short and stable, for code that branches; the summary says the same for a reader. */
+  reason: string | null;
+  since_ms: number;
+  in_state_ms: number;
+  attempts_used: number;
+  timeline: TimelineEntry[];
+  donor?: KeyId;
+  /** The job a `send` restarted this one as, when its donor was gone. */
+  restarted_as?: string;
+}
+
+export interface WaitAnswer extends JobView {
+  /** False when the wait ran out before the job settled: call `wait` again. */
+  settled: boolean;
+}
+
+export interface ResultView {
+  job_id: string;
+  seq: number;
+  status: ResultStatus;
+  reason?: Reason;
+  /** Why it did not end `done`, in plain words. */
+  summary: string;
+  message: string;
+  exit_code?: number;
+  files: Array<{ name: string; size: number; sha256: string }>;
+  refs: Result['refs'];
+  donor: KeyId;
+  claimed: Result['claimed'];
+  timings: Result['timings'];
+  started_at_ms: number;
+  finished_at_ms: number;
+}
+
+export interface FileAnswer {
+  name: string;
+  size: number;
+  sha256: string;
+  bytes: Uint8Array;
+}
+
+export interface SendAnswer {
+  job_id: string;
+  seq: number;
+  /** True when the donor was gone and a new job carries on: the worker starts without its session. */
+  restarted: boolean;
+}
+
+export interface LogsAnswer {
+  job_id: string;
+  state: JobState;
+  phase: string | null;
+  /** The last lines the work printed, as its donor last reported them. */
+  tail: string;
+  last_beat_ms: number | null;
+}
+
+export interface WorkerView {
+  donor: KeyId;
+  name: string;
+  online: boolean;
+  last_seen_ms: number | null;
+  free_slots: number;
+  kinds: string[];
+  adapters: string[];
+  /** Agent CLIs the donor has but left out for now, and why. */
+  paused: WorkerInfo['paused'];
+  summary: string;
+}
+
+/** A job that waits or runs, in one glance. */
+export interface OpenJob {
+  job_id: string;
+  state: JobState;
+  summary: string;
+  reason: string | null;
+  /** The last line the work printed; '' when there is none. */
+  last_line: string;
+}
+
+/** Which of the project's jobs were open at an event cursor: given back, only newer events are read. */
+export interface OpenMark {
+  cursor: number;
+  open: string[];
+}
+
+/** A job this bridge started: what it needs to check its results and to carry it on. */
+interface Started {
+  job: Job;
+  envelope: Envelope;
+  sha256: string;
+  /** Bytes of the blob inputs, for a node that lost them. */
+  blobs: Map<string, Uint8Array>;
+  /** Follow-ups sent, by seq. */
+  followups: Map<number, { text: string; envelope: Envelope }>;
+  /** Restarts made by `send` or `status`, by seq and text, so a repeat gets the same new job. */
+  restarts: Map<string, SendAnswer>;
+  /**
+   * The new job of a restart, made once per seq and text before it is submitted: a submit that
+   * failed, or whose reply was lost, is repeated with the same job, never a second one.
+   */
+  successors: Map<string, Started>;
+  restartedAs?: string;
+}
+
+interface Verified {
+  payload: Result;
+  sha256: string;
+}
+
+export class Bridge {
+  private readonly key: KeyPair;
+  private readonly link: ProjectLink;
+  private readonly donors: KeyId[];
+  private readonly clock: Clock;
+  private readonly random: Random;
+  private readonly retry: RetryPolicy;
+  private readonly expiresInMs: number;
+  private readonly journal: Journal | null;
+
+  private readonly started = new Map<string, Started>();
+  private readonly requests = new Map<string, Started>();
+  /** Jobs closed here or by another bridge on the journal, newest last. */
+  private forgotten: string[] = [];
+  /** The project's event cursor, as far as any call has read it. */
+  private cursor = 0;
+
+  constructor(options: BridgeOptions) {
+    if (options.donors.length === 0) {
+      // An empty allow list means "any donor" to the node: never what trust by default wants.
+      throw new NectaryError('bad_request', 'the bridge needs at least one accepted donor');
+    }
+    this.key = options.key;
+    this.link = options.link;
+    this.donors = [...options.donors];
+    this.clock = options.clock;
+    this.random = options.random;
+    this.retry = options.retry ?? DEFAULT_RETRY;
+    this.expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRES_IN_MS;
+    this.journal = options.journal ?? null;
+    const saved = this.journal?.read() ?? null;
+    if (saved !== null) this.absorb(saved);
+  }
+
+  // ---- start -------------------------------------------------------------------------------------
+
+  async start(spec: StartSpec): Promise<StartAnswer> {
+    // A request id unknown here may be one another bridge on the same journal already started.
+    if (spec.requestId !== undefined && !this.requests.has(spec.requestId)) this.reload();
+    const known = spec.requestId === undefined ? undefined : this.requests.get(spec.requestId);
+    const entry = known ?? this.prepare(spec);
+    if (spec.requestId !== undefined) this.requests.set(spec.requestId, entry);
+    this.started.set(entry.job.job_id, entry);
+    if (known === undefined) {
+      // Under the lock, so a bridge closing another job never drops these bytes in between.
+      this.journal?.locked(() => {
+        for (const [sha256, bytes] of entry.blobs) this.journal?.putBlob(sha256, bytes);
+        this.persist();
+      });
+    }
+    await this.submit(entry);
+    return { job_id: entry.job.job_id };
+  }
+
+  private prepare(spec: StartSpec): Started {
+    const blobs = new Map<string, Uint8Array>();
+    const inputs: Input[] = [...(spec.refs ?? [])];
+    for (const file of spec.files ?? []) {
+      const sha256 = sha256Hex(file.bytes);
+      blobs.set(sha256, file.bytes);
+      inputs.push({ kind: 'blob', sha256, size: file.bytes.length, path: file.path });
+    }
+    const now = this.clock.nowMs();
+    const draft: JobDraft = {
+      job_id: toHex(this.random.bytes(16)),
+      project: this.key.id,
+      created_at_ms: now,
+      expires_at_ms: now + (spec.expiresInMs ?? this.expiresInMs),
+      run: spec.run,
+      inputs,
+      // The protocol's default is docker; the project already chose its donors, so each donor's
+      // policy decides where the job runs unless the queen asks for one sandbox.
+      needs: { ...spec.needs, sandbox: spec.needs?.sandbox ?? 'any' },
+      donors: { allow: this.donors, deny: spec.deny ?? [] },
+      attempts: spec.attempts ?? DEFAULT_ATTEMPTS,
+    };
+    const envelope = seal('job', draft, this.key);
+    const { payload, sha256 } = openAs('job', envelope);
+    return { job: payload, envelope, sha256, blobs, ...fresh() };
+  }
+
+  /** Uploads first, so the node never sees a job naming blobs it lacks; then the job itself. */
+  private async submit(entry: Started): Promise<void> {
+    for (const [sha256, bytes] of entry.blobs) await this.call('upload an input', () => this.link.putBlob(sha256, bytes));
+    try {
+      await this.call('submit the job', () => this.link.submit(entry.envelope));
+    } catch (thrown) {
+      // A node that lost an input since (a restart with a store that did not keep it) asks again.
+      if (!(thrown instanceof NectaryError) || thrown.code !== 'missing_blobs') throw thrown;
+      const missing = asHashes(thrown.details.sha256);
+      const unknown = missing.filter((hash) => !entry.blobs.has(hash));
+      if (unknown.length > 0) throw thrown;
+      for (const hash of missing) await this.call('upload an input', () => this.link.putBlob(hash, entry.blobs.get(hash)!));
+      await this.call('submit the job', () => this.link.submit(entry.envelope));
+    }
+  }
+
+  // ---- status, wait, logs ------------------------------------------------------------------------
+
+  async status(jobId: string): Promise<JobView> {
+    const status = await this.call('read the job status', () => this.link.status(jobId));
+    if (status.state === 'lost') await this.carryOn(status.job_id);
+    return this.view(status);
+  }
+
+  /**
+   * A job lost while a follow-up this bridge sent had no result: its donor vanished before the
+   * node noticed, and only that donor had the workspace. The turn goes on in a new job, as `send`
+   * does when the node says so at once, and the view names it.
+   */
+  private async carryOn(jobId: string): Promise<void> {
+    // The follow-up may have been sent, or carried on already, by another bridge on this journal.
+    this.reload();
+    const entry = this.started.get(jobId);
+    if (entry === undefined || entry.followups.size === 0) return;
+    let latest: Verified | null;
+    try {
+      latest = await this.latest(entry);
+    } catch (thrown) {
+      // A node that alters results is reported by `result`; it gets no new job from here.
+      if (thrown instanceof NectaryError && (thrown.code === 'bad_signature' || thrown.code === 'hash_mismatch')) return;
+      throw thrown;
+    }
+    if (latest === null || latest.payload.status !== 'done') return;
+    const seq = latest.payload.seq + 1;
+    const pending = entry.followups.get(seq);
+    if (pending === undefined) return;
+    await this.restart(entry, latest.payload, seq, pending.text);
+  }
+
+  /**
+   * Returns once the job is settled, or after `maxMs` with `settled: false`. Each node call is
+   * bounded, so a long wait is a loop of short ones; the state always comes from `status`, and
+   * events only say when to read it again.
+   */
+  async wait(jobId: string, maxMs = DEFAULT_WAIT_MS): Promise<WaitAnswer> {
+    const until = this.clock.nowMs() + maxMs;
+    for (;;) {
+      const cursor = this.cursor;
+      const view = await this.status(jobId);
+      const left = until - this.clock.nowMs();
+      if (isSettled(view.state) || left <= 0) return { ...view, settled: isSettled(view.state) };
+      const events = await this.call('wait for events', () => this.link.events(cursor, left));
+      this.advance(events);
+    }
+  }
+
+  async logs(jobId: string): Promise<LogsAnswer> {
+    const status = await this.call('read the job status', () => this.link.status(jobId));
+    return {
+      job_id: jobId,
+      state: status.state,
+      phase: status.worker?.progress?.phase ?? null,
+      tail: status.worker?.progress?.tail ?? '',
+      last_beat_ms: status.worker?.last_beat_ms ?? null,
+    };
+  }
+
+  /**
+   * The project's jobs that wait or run, whoever started them, oldest first. One call for the
+   * events since `mark` and one for each open job, none retried: for a view that is drawn again
+   * soon and must not hold anyone up.
+   */
+  async open(mark: OpenMark = { cursor: 0, open: [] }): Promise<{ jobs: OpenJob[]; mark: OpenMark }> {
+    let cursor = mark.cursor;
+    const open = new Set(mark.open);
+    for (;;) {
+      const events = await this.link.events(cursor, 0);
+      if (events.length === 0) break;
+      for (const event of events) {
+        cursor = Math.max(cursor, event.cursor);
+        if (event.kind === 'submitted' || (event.kind === 'state' && !isSettled(event.to))) open.add(event.job_id);
+        else if (event.kind === 'state') open.delete(event.job_id);
+      }
+    }
+    const statuses = await Promise.all(
+      [...open].map((jobId) =>
+        this.link.status(jobId).catch((thrown: unknown) => {
+          // Closed and pruned since: not open.
+          if (thrown instanceof NectaryError && thrown.code === 'not_found') return null;
+          throw thrown;
+        }),
+      ),
+    );
+    const jobs = statuses.flatMap((status) => {
+      if (status === null || isSettled(status.state)) return [];
+      const { summary, reason } = explain(status, null, null);
+      const lines = (status.worker?.progress?.tail ?? '').split('\n').map(printable);
+      return [{ job_id: status.job_id, state: status.state, summary, reason, last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
+    });
+    return { jobs, mark: { cursor, open: jobs.map((job) => job.job_id) } };
+  }
+
+  private async view(status: JobStatus): Promise<JobView> {
+    let last: Result | null = null;
+    let bad: string | null = null;
+    const entry = this.started.get(status.job_id);
+    // A failed job's result says why; a done one's says where the time went.
+    if ((status.state === 'failed' || status.state === 'done') && entry !== undefined) {
+      try {
+        last = (await this.latest(entry))?.payload ?? null;
+      } catch (thrown) {
+        if (!(thrown instanceof NectaryError) || (thrown.code !== 'bad_signature' && thrown.code !== 'hash_mismatch')) throw thrown;
+        bad = thrown.code;
+      }
+    }
+    const { summary, reason } = explain(status, last, bad);
+    const view: JobView = {
+      job_id: status.job_id,
+      state: status.state,
+      summary,
+      reason,
+      since_ms: status.since_ms,
+      in_state_ms: status.in_state_ms,
+      attempts_used: status.attempts_used,
+      timeline: status.timeline,
+    };
+    if (status.worker !== undefined) view.donor = status.worker.donor;
+    if (entry?.restartedAs !== undefined) view.restarted_as = entry.restartedAs;
+    return view;
+  }
+
+  private advance(events: NodeEvent[]): void {
+    for (const event of events) this.cursor = Math.max(this.cursor, event.cursor);
+  }
+
+  // ---- result and files --------------------------------------------------------------------------
+
+  async result(jobId: string): Promise<ResultView> {
+    const entry = this.mustKnow(jobId);
+    const latest = await this.latest(entry);
+    if (latest === null) {
+      const status = await this.call('read the job status', () => this.link.status(jobId));
+      throw new NectaryError('state_conflict', `no result yet: the job is ${status.state}`, { details: { state: status.state } });
+    }
+    const result = latest.payload;
+    const view: ResultView = {
+      job_id: result.job_id,
+      seq: result.seq,
+      status: result.status,
+      summary: [result.reason === undefined ? 'Done.' : `${result.status}: ${reasonWords(result.reason)}.`, timeWords(result)].filter((part) => part !== '').join(' '),
+      message: result.message,
+      files: result.files,
+      refs: result.refs,
+      donor: result.donor,
+      claimed: result.claimed,
+      timings: result.timings,
+      started_at_ms: result.started_at_ms,
+      finished_at_ms: result.finished_at_ms,
+    };
+    if (result.reason !== undefined) view.reason = result.reason;
+    if (result.exit_code !== undefined) view.exit_code = result.exit_code;
+    return view;
+  }
+
+  /** A file of the job's latest result. Its bytes are checked against the hash the donor signed. */
+  async getFile(jobId: string, name: string): Promise<FileAnswer> {
+    const entry = this.mustKnow(jobId);
+    const latest = await this.latest(entry);
+    const file = latest?.payload.files.find((candidate) => candidate.name === name);
+    if (file === undefined) throw new NectaryError('not_found', `the latest result has no file ${name}`, { details: { name } });
+    const bytes = await this.call('download a file', () => this.link.getBlob(file.sha256));
+    if (sha256Hex(bytes) !== file.sha256 || bytes.length !== file.size) {
+      throw new NectaryError('hash_mismatch', `the node's copy of ${name} is not what the donor signed`, {
+        details: { name, sha256: file.sha256 },
+      });
+    }
+    return { ...file, bytes };
+  }
+
+  /**
+   * The highest-seq result, the last to arrive among equals. Every stored result is checked, not
+   * only that one: a node that alters any of them is a node not to believe.
+   */
+  private async latest(entry: Started): Promise<Verified | null> {
+    const envelopes = await this.call('read the results', () => this.link.results(entry.job.job_id));
+    let best: Verified | null = null;
+    for (const envelope of envelopes) {
+      const verified = this.verify(entry, envelope);
+      if (best === null || verified.payload.seq >= best.payload.seq) best = verified;
+    }
+    return best;
+  }
+
+  private verify(entry: Started, envelope: Envelope): Verified {
+    let opened;
+    try {
+      opened = openAs('result', envelope);
+    } catch (thrown) {
+      const why = thrown instanceof Error ? thrown.message : String(thrown);
+      throw new NectaryError('bad_signature', `a result of the job does not verify: ${why}`);
+    }
+    const { payload, sha256 } = opened;
+    if (payload.job_id !== entry.job.job_id || payload.job_sha256 !== entry.sha256) {
+      throw new NectaryError('hash_mismatch', 'a result of the job answers another job');
+    }
+    if (!this.donors.includes(payload.donor) || entry.job.donors.deny.includes(payload.donor)) {
+      throw new NectaryError('bad_signature', `a result is signed by ${donorName(payload.donor)}, which this project does not accept`, {
+        details: { donor: payload.donor },
+      });
+    }
+    return { payload, sha256 };
+  }
+
+  // ---- send --------------------------------------------------------------------------------------
+
+  /**
+   * More instructions for a done agent job, to the donor that keeps its workspace. When that donor
+   * is gone, a new job carries on with the same inputs, the last result's files under
+   * `previous/`, and every instruction so far: the queen gets an answer either way.
+   */
+  async send(jobId: string, text: string): Promise<SendAnswer> {
+    const entry = this.mustKnow(jobId);
+    const latest = await this.latest(entry);
+    if (latest === null || latest.payload.status !== 'done') {
+      const status = await this.call('read the job status', () => this.link.status(jobId));
+      throw new NectaryError('state_conflict', `a follow-up continues a done result; the job is ${status.state}`, {
+        details: { state: status.state },
+      });
+    }
+    // The same text as the follow-up sent last is a repeat of that call, even once its result
+    // is in: a queen that lost the answer must not start a second turn by asking again.
+    const lastSent = [...entry.followups.entries()].sort(([a], [b]) => b - a)[0];
+    if (lastSent !== undefined && lastSent[1].text === text && lastSent[0] <= latest.payload.seq) {
+      return { job_id: jobId, seq: lastSent[0], restarted: false };
+    }
+    const seq = latest.payload.seq + 1;
+    const restartKey = `${seq}\u0000${text}`;
+    const restarted = entry.restarts.get(restartKey);
+    if (restarted !== undefined) return restarted;
+
+    const earlier = entry.followups.get(seq);
+    const envelope =
+      earlier !== undefined && earlier.text === text
+        ? earlier.envelope
+        : seal(
+            'followup',
+            {
+              job_id: jobId,
+              project: this.key.id,
+              seq,
+              prev_result: latest.sha256,
+              instructions: text,
+              expires_at_ms: this.clock.nowMs() + this.expiresInMs,
+            },
+            this.key,
+          );
+    entry.followups.set(seq, { text, envelope });
+    if (earlier?.envelope !== envelope) this.persist();
+    try {
+      await this.call('send the follow-up', () => this.link.followup(envelope));
+      return { job_id: jobId, seq, restarted: false };
+    } catch (thrown) {
+      if (!(thrown instanceof NectaryError) || thrown.code !== 'donor_lost') throw thrown;
+    }
+    return this.restart(entry, latest.payload, seq, text);
+  }
+
+  /**
+   * A new job that carries on from `last` with every instruction so far and `text`, the follow-up
+   * at `seq` that the old donor will never answer. Once it is submitted the follow-up is dropped
+   * from the old job, so it is neither restarted again nor counted twice.
+   */
+  private async restart(entry: Started, last: Result, seq: number, text: string): Promise<SendAnswer> {
+    const key = `${seq}\u0000${text}`;
+    const done = entry.restarts.get(key);
+    if (done !== undefined) return done;
+    // Made under the journal's lock, over what is on disk: two bridges that find the job lost at
+    // the same time submit the same new job, never one each.
+    const make = (): Started => {
+      this.reload();
+      const known = entry.successors.get(key);
+      if (known !== undefined) return known;
+      const made = this.successor(entry, last, seq, text);
+      entry.successors.set(key, made);
+      this.started.set(made.job.job_id, made);
+      this.persist();
+      return made;
+    };
+    const next = this.journal === null ? make() : this.journal.locked(make);
+    await this.call('submit the job', () => this.link.submit(next.envelope));
+    const answer: SendAnswer = { job_id: next.job.job_id, seq: 0, restarted: true };
+    entry.restarts.set(key, answer);
+    entry.followups.delete(seq);
+    entry.restartedAs = answer.job_id;
+    this.persist();
+    return answer;
+  }
+
+  private successor(entry: Started, last: Result, seq: number, text: string): Started {
+    const run = entry.job.run;
+    if (run.kind !== 'agent') throw new NectaryError('state_conflict', 'only an agent job takes a follow-up');
+    const said = [...entry.followups.entries()]
+      .filter(([earlier]) => earlier < seq)
+      .sort(([a], [b]) => a - b)
+      .map(([, followup]) => followup.text);
+    const instructions = [run.instructions, ...said, text].join('\n\n');
+    const kept = entry.job.inputs.filter((input) => input.path !== PREVIOUS_DIR && !input.path.startsWith(`${PREVIOUS_DIR}/`));
+    const previous: Input[] = last.files.map((file) => ({
+      kind: 'blob',
+      sha256: file.sha256,
+      size: file.size,
+      path: `${PREVIOUS_DIR}/${file.name}`,
+    }));
+    if (kept.length + previous.length > MAX_INPUTS) {
+      throw new NectaryError('too_large', 'the job and its last result have more files than a job may carry', {
+        details: { limit: MAX_INPUTS },
+      });
+    }
+    const { job } = entry;
+    const draft: JobDraft = {
+      job_id: toHex(this.random.bytes(16)),
+      project: this.key.id,
+      created_at_ms: this.clock.nowMs(),
+      expires_at_ms: this.clock.nowMs() + this.expiresInMs,
+      run: { ...run, instructions },
+      inputs: [...kept, ...previous],
+      needs: job.needs,
+      donors: job.donors,
+      attempts: job.attempts,
+    };
+    const envelope = seal('job', draft, this.key);
+    const { payload, sha256 } = openAs('job', envelope);
+    // The new job's blobs are the old job's and the result's: the node has them, unless closed.
+    return { job: payload, envelope, sha256, blobs: entry.blobs, ...fresh() };
+  }
+
+  // ---- stop, close, workers ----------------------------------------------------------------------
+
+  async stop(jobId: string, reason = ''): Promise<JobView> {
+    const envelope = seal('cancel', { job_id: jobId, project: this.key.id, reason }, this.key);
+    await this.call('cancel the job', () => this.link.cancel(envelope));
+    return this.status(jobId);
+  }
+
+  /**
+   * The node may delete the job's results and files. The bridge forgets the job: its envelope,
+   * request ids and the input bytes no other job uses. Nothing of it can be read afterwards.
+   */
+  async close(jobId: string): Promise<JobView> {
+    await this.call('close the job', () => this.link.close(jobId));
+    const view = await this.status(jobId);
+    if (this.started.has(jobId)) {
+      this.forget(jobId);
+      const journal = this.journal;
+      if (journal !== null) {
+        journal.locked(() => {
+          // After the merge every bridge's jobs are known here, so bytes another one uses stay.
+          this.persist();
+          const kept = new Set<string>();
+          for (const other of this.started.values()) for (const sha256 of other.blobs.keys()) kept.add(sha256);
+          journal.dropBlobs(kept);
+        });
+      }
+    }
+    return view;
+  }
+
+  private forget(jobId: string): void {
+    this.drop(jobId);
+    if (!this.forgotten.includes(jobId)) this.forgotten.push(jobId);
+    this.forgotten = this.forgotten.slice(-MAX_FORGOTTEN);
+  }
+
+  private drop(jobId: string): void {
+    this.started.delete(jobId);
+    for (const [requestId, entry] of this.requests) if (entry.job.job_id === jobId) this.requests.delete(requestId);
+    for (const entry of this.started.values()) {
+      for (const [key, next] of entry.successors) if (next.job.job_id === jobId) entry.successors.delete(key);
+    }
+  }
+
+  /** The accepted donors and what each offers now, including those the node has never seen. */
+  async workers(): Promise<WorkerView[]> {
+    const seen = await this.call('list the workers', () => this.link.workers());
+    return this.donors.map((donor) => {
+      const known = seen.find((worker) => worker.donor === donor);
+      const name = donorName(donor);
+      if (known === undefined) {
+        return {
+          donor,
+          name,
+          online: false,
+          last_seen_ms: null,
+          free_slots: 0,
+          kinds: [],
+          adapters: [],
+          paused: [],
+          summary: `${name} has never reached the node.`,
+        };
+      }
+      const ago = duration(this.clock.nowMs() - known.last_seen_ms);
+      const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}`)].join(', ') || 'nothing';
+      const paused = known.paused ?? [];
+      const pauses = paused.map((pause) => ` ${this.pauseWords(pause)}.`).join('');
+      const summary = known.online
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${pauses}`
+        : `${name} is offline, last seen ${ago} ago.`;
+      return { ...known, paused, name, summary };
+    });
+  }
+
+  private pauseWords(pause: WorkerInfo['paused'][number]): string {
+    if (pause.why === 'not_logged_in') {
+      return `${pause.adapter}: not logged in on the donor, so it takes no ${pause.adapter} job until someone logs it in and restarts the donor`;
+    }
+    const left = pause.until_ms === null ? '' : ` for another ${duration(Math.max(0, pause.until_ms - this.clock.nowMs()))}`;
+    return `${pause.adapter}: rate limited by its provider, so it takes no ${pause.adapter} job${left}`;
+  }
+
+  // ---- journal -----------------------------------------------------------------------------------
+
+  /**
+   * Writes what this bridge knows over what is on disk now: first it takes in what another bridge
+   * on the same journal wrote since, so the write drops nothing of theirs.
+   */
+  private persist(): void {
+    const journal = this.journal;
+    if (journal === null) return;
+    journal.locked(() => {
+      const disk = journal.read();
+      if (disk !== null) this.absorb(disk);
+      journal.write(this.snapshot());
+    });
+  }
+
+  private snapshot(): SavedState {
+    const jobs: SavedJob[] = [...this.started.values()].map((entry) => {
+      const job: SavedJob = {
+        envelope: entry.envelope,
+        blobs: [...entry.blobs.keys()],
+        followups: [...entry.followups.entries()].map(([seq, followup]) => ({ seq, text: followup.text, envelope: followup.envelope })),
+        restarts: [...entry.restarts.entries()].map(([key, answer]) => ({ key, answer })),
+        successors: [...entry.successors.entries()].map(([key, next]) => ({ key, job_id: next.job.job_id })),
+      };
+      if (entry.restartedAs !== undefined) job.restarted_as = entry.restartedAs;
+      return job;
+    });
+    const requests = [...this.requests.entries()].map(([request_id, entry]) => ({ request_id, job_id: entry.job.job_id }));
+    return { version: 1, jobs, requests, forgotten: [...this.forgotten] };
+  }
+
+  /**
+   * Takes in a saved state: at start, and before each write, what another bridge on the same
+   * journal wrote. A job is never dropped, only added to: restarts, successors and requests are
+   * a union (this bridge's own win a clash); a follow-up comes back unless a restart has taken
+   * it over; a job either closed is forgotten by both. Every saved envelope is checked again: a
+   * journal is a file anyone with access could edit.
+   */
+  private absorb(saved: SavedState): void {
+    const closedThere = saved.jobs.filter((job) => job.closed === true).map((job) => openAs('job', job.envelope).payload.job_id);
+    // What the other bridge forgot and this one did not goes before this one's own, which are newer.
+    const theirs = [...new Set([...(saved.forgotten ?? []), ...closedThere])].filter((jobId) => !this.forgotten.includes(jobId));
+    for (const jobId of theirs) this.drop(jobId);
+    this.forgotten = [...theirs, ...this.forgotten].slice(-MAX_FORGOTTEN);
+    const gone = new Set(this.forgotten);
+    for (const job of saved.jobs) {
+      const { payload, sha256 } = openAs('job', job.envelope);
+      if (gone.has(payload.job_id)) continue;
+      if (payload.project !== this.key.id || job.envelope.key !== this.key.id) {
+        throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another project`, {
+          details: { job_id: payload.job_id, project: payload.project },
+        });
+      }
+      let entry = this.started.get(payload.job_id);
+      if (entry === undefined) {
+        const blobs = new Map<string, Uint8Array>();
+        for (const hash of job.blobs) {
+          const bytes = this.journal!.getBlob(hash);
+          if (bytes !== null && sha256Hex(bytes) === hash) blobs.set(hash, bytes);
+        }
+        entry = { job: payload, envelope: job.envelope, sha256, blobs, ...fresh() };
+        this.started.set(payload.job_id, entry);
+      }
+      for (const restart of job.restarts) if (!entry.restarts.has(restart.key)) entry.restarts.set(restart.key, restart.answer);
+      for (const followup of job.followups) {
+        openAs('followup', followup.envelope);
+        const taken = entry.restarts.has(`${followup.seq}\u0000${followup.text}`);
+        if (!taken && !entry.followups.has(followup.seq)) entry.followups.set(followup.seq, { text: followup.text, envelope: followup.envelope });
+      }
+      for (const [key] of entry.restarts) {
+        const seq = Number(key.slice(0, key.indexOf('\u0000')));
+        if (entry.followups.get(seq)?.text === key.slice(key.indexOf('\u0000') + 1)) entry.followups.delete(seq);
+      }
+      if (entry.restartedAs === undefined && job.restarted_as !== undefined) entry.restartedAs = job.restarted_as;
+    }
+    for (const job of saved.jobs) {
+      const entry = this.started.get(openAs('job', job.envelope).payload.job_id);
+      if (entry === undefined) continue;
+      for (const successor of job.successors) {
+        const next = this.started.get(successor.job_id);
+        if (next !== undefined && !entry.successors.has(successor.key)) entry.successors.set(successor.key, next);
+      }
+    }
+    for (const request of saved.requests) {
+      const entry = this.started.get(request.job_id);
+      if (entry !== undefined && !this.requests.has(request.request_id)) this.requests.set(request.request_id, entry);
+    }
+  }
+
+  /** What another bridge on the same journal started since this one last looked. */
+  private reload(): void {
+    const saved = this.journal?.read() ?? null;
+    if (saved !== null) this.absorb(saved);
+  }
+
+  // ---- plumbing ----------------------------------------------------------------------------------
+
+  private mustKnow(jobId: string): Started {
+    let entry = this.started.get(jobId);
+    if (entry === undefined) {
+      this.reload();
+      entry = this.started.get(jobId);
+    }
+    if (entry === undefined && this.forgotten.includes(jobId)) {
+      throw new NectaryError('not_found', 'the job was closed: its results and files are gone', { details: { job_id: jobId } });
+    }
+    if (entry === undefined) {
+      throw new NectaryError('not_found', 'this bridge did not start the job, so it cannot check its results', {
+        details: { job_id: jobId },
+      });
+    }
+    return entry;
+  }
+
+  /**
+   * Calls the node, again and again while the retry rule allows. Every call the bridge makes is
+   * safe to repeat. The queen sees an error only after the cap: the node's own, or `unavailable`
+   * when it never answered.
+   */
+  private async call<T>(what: string, fn: () => Promise<T>): Promise<T> {
+    for (let retry = 1; ; retry += 1) {
+      try {
+        return await fn();
+      } catch (thrown) {
+        const failure = thrown instanceof NectaryError ? thrown : NO_REPLY;
+        const delay = retryDelayMs(retry, failure, this.random.float(), this.retry);
+        if (delay === null) {
+          if (failure !== NO_REPLY) throw failure;
+          throw new NectaryError('unavailable', `the node did not answer when the bridge tried to ${what}`);
+        }
+        await new Promise<void>((resolve) => this.clock.after(delay, resolve));
+      }
+    }
+  }
+}
+
+function fresh(): Pick<Started, 'followups' | 'restarts' | 'successors'> {
+  return { followups: new Map(), restarts: new Map(), successors: new Map() };
+}
+
+function asHashes(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}

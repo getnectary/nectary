@@ -1,0 +1,145 @@
+// One node: the project side and the donor side over one store, sharing the timers.
+
+import type { JobState } from '../protocol/index.ts';
+import type { Clock, Random } from '../ports.ts';
+import { EventFeed } from './events.ts';
+import { Jobs } from './jobs.ts';
+import { DEFAULT_LEASE_MS, Leases, type LeaseOptions } from './leases.ts';
+import { Deadlines } from './lifecycle.ts';
+import type { JobRecord, Store } from './store.ts';
+
+/** How long a closed job stays before it is deleted for good. */
+export const DEFAULT_RETENTION_MS = 7 * 24 * 3_600_000;
+export const DEFAULT_PRUNE_EVERY_MS = 3_600_000;
+/** How long a finished job may sit unchanged before the node closes it for a queen that never did. */
+export const DEFAULT_IDLE_CLOSE_MS = 30 * 24 * 3_600_000;
+/** States a job ends in that only a follow-up or a close moves on from. */
+const FINISHED: readonly JobState[] = ['done', 'failed', 'lost', 'expired', 'cancelled'];
+
+export interface NodeOptions extends LeaseOptions {
+  retentionMs: number;
+  pruneEveryMs: number;
+  idleCloseMs: number;
+}
+
+export class Node {
+  readonly jobs: Jobs;
+  readonly leases: Leases;
+  readonly feed: EventFeed;
+  private readonly deadlines: Deadlines;
+  private readonly leaseMs: number;
+  private readonly retentionMs: number;
+  private readonly pruneEveryMs: number;
+  private readonly idleCloseMs: number;
+  private stopPruning: (() => void) | null = null;
+
+  private readonly store: Store;
+  private readonly clock: Clock;
+
+  constructor(
+    store: Store,
+    clock: Clock,
+    random: Random,
+    options: Partial<NodeOptions> = {},
+  ) {
+    this.store = store;
+    this.clock = clock;
+    this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+    this.retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
+    this.pruneEveryMs = options.pruneEveryMs ?? DEFAULT_PRUNE_EVERY_MS;
+    this.idleCloseMs = options.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
+    this.deadlines = new Deadlines(store, clock);
+    this.jobs = new Jobs(store, clock, this.deadlines, options);
+    this.leases = new Leases(store, clock, random, this.deadlines, options);
+    this.feed = new EventFeed(store, clock);
+  }
+
+  /**
+   * For a node started over a store that already has jobs. Timers live in memory only, so without
+   * this a restart would leave jobs waiting forever.
+   *
+   * A queued job's expiry is the project's own date: one that passed while the node was down
+   * applies at once. A lease starts a full period again: its donor could not heartbeat a node that
+   * was not there, and work must not be thrown away because the node restarted. A lease's hold
+   * keeps its stored instant: a restart is no reason to let work run longer.
+   */
+  recover(): void {
+    for (const project of this.store.listProjects()) {
+      for (const job of this.store.listJobs(project)) {
+        if (job.state === 'queued') this.deadlines.armQueue(job);
+        for (const lease of this.store.listLeases(project, job.job_id)) {
+          if (lease.status === 'ended') continue;
+          const renewed = { ...lease, deadline_ms: this.clock.nowMs() + this.leaseMs };
+          this.store.putLease(renewed);
+          this.deadlines.armLease(renewed);
+          // Silence is measured from the last output, not from the restart: the flag stays right.
+          this.deadlines.armStall(renewed);
+          // Last: a hold that ran out while the node was down ends the lease and its other timers.
+          this.deadlines.armHold(renewed);
+        }
+      }
+    }
+  }
+
+  /**
+   * Deletes the jobs closed more than the retention ago, one transaction each, so a pass cut short
+   * leaves every job whole or gone. Their results and blobs went at close; this takes the rest.
+   * Returns how many went.
+   */
+  prune(): number {
+    this.closeIdle();
+    const before = this.clock.nowMs() - this.retentionMs;
+    let gone = 0;
+    for (const project of this.store.listProjects()) {
+      for (const job of this.store.listJobs(project)) {
+        if (job.state !== 'closed' || closedAt(job) > before) continue;
+        this.store.transaction(() => {
+          // Read again inside: a pass must never delete a job that changed since the list.
+          const now = this.store.getJob(project, job.job_id);
+          if (now !== null && now.state === 'closed' && closedAt(now) <= before) this.store.deleteJob(project, job.job_id);
+        });
+        gone += 1;
+      }
+    }
+    return gone;
+  }
+
+  /**
+   * Closes, as its queen would, every finished job unchanged for `idleCloseMs`: its results and
+   * blobs go now, the rest at the prune `retentionMs` later. Returns the ids closed.
+   */
+  closeIdle(): string[] {
+    const before = this.clock.nowMs() - this.idleCloseMs;
+    const closed: string[] = [];
+    for (const project of this.store.listProjects()) {
+      for (const job of this.store.listJobs(project)) {
+        if (!FINISHED.includes(job.state) || closedAt(job) > before) continue;
+        // Through the same path as the queen's close: transition, leases ended, results dropped.
+        this.jobs.close(project, job.job_id);
+        closed.push(job.job_id);
+      }
+    }
+    return closed;
+  }
+
+  /** A prune pass now and then every period, until `stop`. Safe to call twice. */
+  startPruning(): () => void {
+    if (this.stopPruning !== null) return this.stopPruning;
+    let cancel: () => void = () => undefined;
+    const tick = () => {
+      this.prune();
+      cancel = this.clock.after(this.pruneEveryMs, tick);
+    };
+    tick();
+    this.stopPruning = () => {
+      cancel();
+      this.stopPruning = null;
+    };
+    return this.stopPruning;
+  }
+}
+
+/** When the job last changed state: for a closed one, when it was closed. */
+function closedAt(job: JobRecord): number {
+  return job.timeline.at(-1)?.at_ms ?? job.submitted_at_ms;
+}

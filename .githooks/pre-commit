@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks commits that touch core files unless the owner says so (NECTARY_OWNER=1).
+exec node "$(git rev-parse --show-toplevel)/scripts/core-lock.mjs" staged

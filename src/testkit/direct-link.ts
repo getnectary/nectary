@@ -1,0 +1,68 @@
+// A donor's link to a node in the same process: no network, and a switch to cut it, for tests of a
+// donor that loses the node and finds it again.
+
+import { NectaryError, sha256Hex, type Envelope, type KeyId } from '../protocol/index.ts';
+import { NoReply, type NodeLink } from '../donor/index.ts';
+import type { Beat, ClaimReply, HeartbeatAnswer, Node, Offer, ResultAnswer, Store } from '../node/index.ts';
+
+export interface LinkCall {
+  call: 'claim' | 'heartbeat' | 'putBlob' | 'getBlob' | 'result';
+  /** False when the link was cut and the node never saw it. */
+  reached: boolean;
+}
+
+export class DirectLink implements NodeLink {
+  /** While false, every call fails with `NoReply` and the node sees nothing. */
+  reachable = true;
+  /** The next this many calls reach the node, are applied, and their reply is lost. */
+  loseReplies = 0;
+  readonly calls: LinkCall[] = [];
+
+  private readonly node: Node;
+  private readonly store: Store;
+  private readonly donor: KeyId;
+
+  constructor(node: Node, store: Store, donor: KeyId) {
+    this.node = node;
+    this.store = store;
+    this.donor = donor;
+  }
+
+  claim(claimId: string, offer: Offer): Promise<ClaimReply> {
+    return this.through('claim', () => this.node.leases.claim(this.donor, claimId, offer));
+  }
+
+  heartbeat(leaseId: string, beat: Beat): Promise<HeartbeatAnswer> {
+    return this.through('heartbeat', () => this.node.leases.heartbeat(this.donor, leaseId, beat));
+  }
+
+  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): Promise<void> {
+    return this.through('putBlob', () => {
+      if (sha256Hex(bytes) !== sha256) throw new NectaryError('hash_mismatch', 'the bytes do not match the hash');
+      this.store.putBlob(project, sha256, bytes);
+    });
+  }
+
+  getBlob(project: KeyId, sha256: string): Promise<Uint8Array> {
+    return this.through('getBlob', () => this.node.leases.getBlob(this.donor, project, sha256));
+  }
+
+  result(leaseId: string, envelope: Envelope): Promise<ResultAnswer> {
+    return this.through('result', () => this.node.leases.result(leaseId, envelope));
+  }
+
+  private through<T>(call: LinkCall['call'], fn: () => T): Promise<T> {
+    this.calls.push({ call, reached: this.reachable });
+    if (!this.reachable) return Promise.reject(new NoReply());
+    try {
+      const value = fn();
+      if (this.loseReplies > 0) {
+        this.loseReplies -= 1;
+        return Promise.reject(new NoReply('the reply was lost after the node applied the call'));
+      }
+      return Promise.resolve(value);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+}

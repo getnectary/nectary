@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(/src/protocol/**)",
+      "Edit(/src/runtime/**)",
+      "Edit(/src/ports.ts)",
+      "Edit(/test/protocol/**)",
+      "Edit(/test/architecture.test.ts)",
+      "Edit(/test/core-lock.test.ts)",
+      "Edit(/scripts/core-lock.mjs)",
+      "Edit(/core.lock)",
+      "Edit(/.githooks/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/package.json)",
+      "Edit(/pnpm-workspace.yaml)",
+      "Edit(/tsconfig.json)",
+      "Edit(/vitest.config.ts)",
+      "Bash(git commit --no-verify:*)",
+      "Bash(git commit -n:*)",
+      "Bash(git config core.hooksPath:*)"
+    ]
+  }
+}
