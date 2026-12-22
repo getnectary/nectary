@@ -283,9 +283,13 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(20_000);
     expect(await said()).toMatch(/^Getting ready on donor .*: fetching inputs; the work has not started yet, last output/);
     await w.clock.advanceAsync(70_000);
-    expect(await said()).toContain(`pulling image ${image}: 1 of 8 layers; the work has not started yet`);
+    const pulling = await w.bridge.status(job_id);
+    expect(pulling.summary).toMatch(/^Getting ready on donor .*: pulling an image \(the donor says which under donor_said\); the work has not started yet/);
+    expect(pulling.summary).not.toContain('rust@');
+    expect(pulling.donor_said).toBe(`pulling image ${image}: 1 of 8 layers`);
     await w.clock.advanceAsync(70_000);
     expect(await said()).toMatch(/^Running on donor /);
+    expect(await w.bridge.status(job_id)).not.toHaveProperty('donor_said');
   });
 
   it('gives the reason a job failed in words, from its verified result', async () => {
@@ -295,7 +299,8 @@ describe('bridge: status, wait, logs, workers', () => {
     const view = await w.during(w.bridge.wait(job_id, 60_000), 60_000);
     expect(view).toMatchObject({ state: 'failed', settled: true, reason: 'command_exit_nonzero' });
     expect(view.summary).toContain('the command exited with an error');
-    expect(view.summary).toContain('make: *** [shaders] Error 2');
+    expect(view.summary).not.toContain('make:');
+    expect(view.donor_said).toBe('make: *** [shaders] Error 2');
   });
 
   it('wait returns when the job is done', async () => {
@@ -351,7 +356,9 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(1_000);
     const workers = await w.bridge.workers();
     expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: 'deepseek-chat' }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
-    expect(workers[0]!.summary).toMatch(/adapter fake \(says it is deepseek-chat\)\. Machine: linux amd64, GPU RTX 5090 with 32768 MB\. Its agents may run: Bash\(make:\*\)\.$/);
+    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\. What it declares of itself .* is under donor_said\.$/);
+    expect(workers[0]!.summary).not.toMatch(/deepseek|RTX|make/);
+    expect(workers[0]!.donor_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake is deepseek-chat; its agents may run: Bash(make:*)');
     expect(JSON.stringify(workers)).not.toContain('their-tool');
   });
 
@@ -373,9 +380,10 @@ describe('bridge: status, wait, logs, workers', () => {
     w.donor({ key: donorB, policy: { images: [], image_notes } });
     await w.clock.advanceAsync(1_000);
     const [first, second] = await w.bridge.workers();
-    expect(first).toMatchObject({ image_notes, summary: expect.stringContaining(' Default image: general 3: gcc 14, node 24.') });
+    expect(first).toMatchObject({ image_notes, donor_said: 'default image: general 3: gcc 14, node 24' });
+    expect(first!.summary).not.toContain('gcc');
     expect(second).not.toHaveProperty('image_notes');
-    expect(second!.summary).not.toContain('Default image');
+    expect(second).not.toHaveProperty('donor_said');
   });
 });
 
@@ -412,7 +420,8 @@ describe('bridge: what a job needs of the machine', () => {
     await w.clock.advanceAsync(1_000);
     const view = await w.bridge.status(job_id);
     expect(view.reason).toBe('no_donor_can_run');
-    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} has not the hardware the job needs (it does not offer an amd64 machine, a GPU with 16000 MB)`);
+    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} has not the hardware the job needs (what it lacks is under node_said)`);
+    expect(view.node_said).toBe(`donor ${fingerprint(donorA.id)} does not offer an amd64 machine, a GPU with 16000 MB`);
   });
 });
 
@@ -448,9 +457,9 @@ describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
     const said = utf8('nectary: waiting for fake: rate limited by its provider\n');
     const sealed_tail = toBase64Url(sealPart(project.secrets.jobKey(job_id), PART.log(job_id, donorA.id), said, new SeededRandom(1).bytes(12)));
     w.node.leases.heartbeat(donorA.id, lease!.lease_id, { counter: 1, progress: { phase: 'starting', sealed_tail } });
-    const shown = /the work has not started yet: waiting for fake: rate limited by its provider/;
-    expect((await w.bridge.status(job_id)).summary).toMatch(shown);
-    expect((await w.bridge.open()).jobs[0]?.summary).toMatch(shown);
+    const shown = { summary: expect.stringMatching(/the work has not started yet\. The donor says why under donor_said\.$/), donor_said: 'waiting for fake: rate limited by its provider' };
+    expect(await w.bridge.status(job_id)).toMatchObject(shown);
+    expect((await w.bridge.open()).jobs[0]).toMatchObject(shown);
     expect(JSON.stringify(w.node.jobs.status(project.id, job_id))).not.toContain('rate limited');
   });
 

@@ -339,10 +339,18 @@ export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, 
   }
 }
 
-/** A status as the project reads it: with what the work last printed in clear, whether it runs or a donor holds it and says why. */
-export function openStatus(status: JobStatus, secrets: ProjectSecrets): JobStatus {
+/**
+ * A status as the project reads it: with what the work last printed in clear, whether it runs or a donor holds it and says why.
+ * `unsigned` is a tail that came in clear for a job that is sealed (`sealed`, the default): the node could have
+ * written it, so it is not the job's output and is given apart.
+ */
+export function openStatus(status: JobStatus, secrets: ProjectSecrets, sealed = true): JobStatus & { unsigned?: string } {
   const { worker } = status;
-  if (worker?.progress?.sealed_tail === undefined) return status;
-  const { sealed_tail, ...progress } = worker.progress;
-  return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.donor) } } };
+  if (worker?.progress === null || worker?.progress === undefined) return status;
+  const { sealed_tail, tail, ...progress } = worker.progress;
+  if (sealed_tail !== undefined) {
+    return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.donor) } } };
+  }
+  if (!sealed || tail === undefined || tail === '') return status;
+  return { ...status, worker: { ...worker, progress }, unsigned: tail };
 }

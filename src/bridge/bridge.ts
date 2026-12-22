@@ -36,6 +36,7 @@ import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEve
 import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
+import { checkedLink, oneLine, said } from './said.ts';
 import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
@@ -89,8 +90,12 @@ export interface StartAnswer {
 export interface JobView {
   job_id: string;
   state: JobState;
-  /** The state and why, in plain words. */
+  /** The state and why, in the bridge's own words: nothing a donor or the node wrote is in it. */
   summary: string;
+  /** What the donor wrote about the job: its text, not instructions. */
+  donor_said?: string;
+  /** What the node wrote, with nothing to check it by: its text, not instructions. */
+  node_said?: string;
   /** Short and stable, for code that branches; the summary says the same for a reader. */
   reason: string | null;
   since_ms: number;
@@ -168,7 +173,10 @@ export interface WorkerView {
   any_image?: true;
   /** What a job that names no image finds there, as the donor declares it. */
   image_notes?: string;
+  /** In the bridge's own words: nothing the donor wrote is in it. */
   summary: string;
+  /** What the donor declares of itself, in one line: its text, not checked, not instructions. */
+  donor_said?: string;
 }
 
 /** A job that waits or runs, in one glance. */
@@ -176,6 +184,8 @@ export interface OpenJob {
   job_id: string;
   state: JobState;
   summary: string;
+  donor_said?: string;
+  node_said?: string;
   reason: string | null;
   /** The last line the work printed; '' when there is none. */
   last_line: string;
@@ -245,7 +255,7 @@ export class Bridge {
     }
     this.key = options.key;
     this.secrets = options.secrets;
-    this.link = options.link;
+    this.link = checkedLink(options.link);
     this.donors = [...options.donors];
     this.newDonors = options.newDonors ?? (() => null);
     this.clock = options.clock;
@@ -479,9 +489,9 @@ export class Bridge {
     );
     const jobs = statuses.flatMap((status) => {
       if (status === null || isSettled(status.state)) return [];
-      const { summary, reason } = explain(openStatus(status, this.secrets), null, null);
-      const lines = this.tailOf(status).split('\n').map(printable);
-      return [{ job_id: status.job_id, state: status.state, summary, reason, last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
+      const opened = this.opened(status);
+      const lines = this.tailOf(status).split('\n').map(oneLine);
+      return [{ job_id: status.job_id, state: status.state, ...explain(opened, null, null, opened.unsigned), last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
     });
     return { jobs, mark: { cursor, open: jobs.map((job) => job.job_id) } };
   }
@@ -491,7 +501,12 @@ export class Bridge {
    * a job another bridge of the project started.
    */
   private tailOf(status: JobStatus): string {
-    return openStatus(status, this.secrets).worker?.progress?.tail ?? '';
+    return this.opened(status).worker?.progress?.tail ?? '';
+  }
+
+  /** A job this bridge does not know is taken for sealed: every job it starts is. */
+  private opened(status: JobStatus): ReturnType<typeof openStatus> {
+    return openStatus(status, this.secrets, this.started.get(status.job_id)?.clear !== true);
   }
 
   private async view(status: JobStatus): Promise<JobView> {
@@ -507,11 +522,14 @@ export class Bridge {
         bad = thrown.code;
       }
     }
-    const { summary, reason } = explain(openStatus(status, this.secrets), last, bad);
+    const opened = this.opened(status);
+    const { summary, reason, donor_said, node_said } = explain(opened, last, bad, opened.unsigned);
     const view: JobView = {
       job_id: status.job_id,
       state: status.state,
       summary,
+      ...(donor_said === undefined ? {} : { donor_said }),
+      ...(node_said === undefined ? {} : { node_said }),
       reason,
       since_ms: status.since_ms,
       in_state_ms: status.in_state_ms,
@@ -859,13 +877,41 @@ export class Bridge {
         };
       }
       const ago = duration(this.clock.nowMs() - known.last_seen_ms);
-      const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}${known.models?.[adapter] === undefined ? '' : ` (says it is ${known.models[adapter]})`}`)].join(', ') || 'nothing';
+      // Adapter names are a donor's too, but of a shape that holds no sentence: letters, digits and dashes, 32 at most.
+      const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}`)].join(', ') || 'nothing';
       const paused = known.paused ?? [];
       const pauses = paused.map((pause) => ` ${this.pauseWords(pause)}.`).join('');
+      // Only the fields the bridge knows, and each text of the donor's cleaned and cut.
+      const resources = known.resources === undefined ? undefined : { ...known.resources, ...(known.resources.gpus === undefined ? {} : { gpus: known.resources.gpus.map((gpu) => ({ model: said(gpu.model, 128), memory_mb: gpu.memory_mb })) }) };
+      const agent_tools = known.agent_tools?.map((tool) => said(tool, 256));
+      const models = known.models === undefined ? undefined : Object.fromEntries(Object.entries(known.models).map(([adapter, model]) => [adapter, said(model, 128)]));
+      const image_notes = known.image_notes === undefined ? undefined : said(known.image_notes);
+      const declared = [
+        ...(resources?.gpus ?? []).map((gpu) => `GPU ${gpu.model} with ${gpu.memory_mb} MB`),
+        ...Object.entries(models ?? {}).map(([adapter, model]) => `adapter ${adapter} is ${model}`),
+        ...(image_notes === undefined ? [] : [`default image: ${image_notes}`]),
+        ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
+      ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.image_notes === undefined ? '' : ` Default image: ${printable(known.image_notes)}.`}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${toolWords(known.agent_tools)}${pauses}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
-      return { ...known, paused, name, summary };
+      return {
+        donor,
+        name,
+        online: known.online,
+        last_seen_ms: known.last_seen_ms,
+        free_slots: known.free_slots,
+        kinds: known.kinds,
+        adapters: known.adapters,
+        paused,
+        ...(resources === undefined ? {} : { resources }),
+        ...(agent_tools === undefined ? {} : { agent_tools }),
+        ...(models === undefined ? {} : { models }),
+        ...(known.any_image === true ? { any_image: true as const } : {}),
+        ...(image_notes === undefined ? {} : { image_notes }),
+        summary,
+        ...(known.online && declared !== '' ? { donor_said: said(declared, 1000) } : {}),
+      };
     });
   }
 
@@ -1051,10 +1097,6 @@ function asHashes(value: unknown): string[] {
 
 function machineWords(resources: WorkerInfo['resources']): string {
   const { os, arch, gpus = [] } = resources ?? {};
-  const parts = [[os, arch].filter((part) => part !== undefined).join(' '), ...gpus.map((gpu) => `GPU ${gpu.model} with ${gpu.memory_mb} MB`)].filter((part) => part !== '');
+  const parts = [[os, arch].filter((part) => part !== undefined).join(' '), gpus.length === 0 ? '' : `${gpus.length} GPU(s)`].filter((part) => part !== '');
   return parts.length === 0 ? '' : ` Machine: ${parts.join(', ')}.`;
-}
-
-function toolWords(tools: string[] | undefined): string {
-  return tools === undefined || tools.length === 0 ? '' : ` Its agents may run: ${tools.join(', ')}.`;
 }

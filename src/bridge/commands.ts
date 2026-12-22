@@ -9,6 +9,7 @@ import { asNectaryError, NectaryError, type JobState } from '../protocol/index.t
 import type { Clock } from '../ports.ts';
 import type { Bridge, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
 import { tools } from './mcp.ts';
+import { errorWords, isNodeError, oneLine, sayError } from './said.ts';
 import { duration, printable } from './words.ts';
 
 /** How `wait` says the job ended. 2 is also what every command answers for an error. */
@@ -148,7 +149,9 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
       }
       case 'workers': {
         expect(args, []);
-        return show(await call<{ workers: WorkerView[] }>('workers', {}), (value) => value.workers.map((worker) => `${worker.summary}\n`).join(''));
+        return show(await call<{ workers: WorkerView[] }>('workers', {}), (value) =>
+          value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the donor says: ${oneLine(worker.donor_said)}\n`}`).join(''),
+        );
       }
       case 'open': {
         expect(args, []);
@@ -159,8 +162,8 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
     }
   } catch (thrown) {
     const error = asNectaryError(thrown);
-    if (json) io.out(`${JSON.stringify({ error: { code: error.code, message: error.message, details: error.details } }, null, 2)}\n`);
-    io.err(`${error.code}: ${error.message}\n`);
+    if (json) io.out(`${JSON.stringify({ error: sayError(error) }, null, 2)}\n`);
+    io.err(`${errorWords(error)}\n`);
     return EXIT.error;
   }
 }
@@ -198,7 +201,7 @@ async function follow(bridge: Bridge, first: string, maxMs: number | null, json:
     } catch (thrown) {
       const error = asNectaryError(thrown);
       if (!error.retryable) throw error;
-      if (!away) note(`the node does not answer (${error.message}); still trying`);
+      if (!away) note(`the node does not answer (${isNodeError(error) ? `it says ${error.code}` : oneLine(error.message)}); still trying`);
       away = true;
       if (left() <= 0) return EXIT.unsettled;
       await new Promise<void>((resolve) => io.clock.after(Math.min(FOLLOW_EVERY_MS, left()), resolve));
@@ -218,7 +221,7 @@ async function follow(bridge: Bridge, first: string, maxMs: number | null, json:
     }
 
     const state = `${run} ${view.state} ${view.reason ?? ''}`;
-    if (state !== shown || io.clock.nowMs() - saidAt >= STILL_EVERY_MS) note(`${view.state}: ${view.summary}`);
+    if (state !== shown || io.clock.nowMs() - saidAt >= STILL_EVERY_MS) note(`${view.state}: ${oneLine(view.summary)}${saidWords(view, ' ')}`.trimEnd());
     shown = state;
 
     if (view.settled && view.restarted_as !== undefined) {
@@ -369,19 +372,26 @@ function usage(message: string): NectaryError {
 
 function viewWords(view: JobView): string {
   const next = view.restarted_as === undefined ? '' : `carried on as job ${view.restarted_as}\n`;
-  return `${view.state}: ${view.summary}\n${next}`;
+  return `${view.state}: ${oneLine(view.summary)}\n${saidWords(view, '\n')}${next}`;
+}
+
+/** What others wrote about the job, each named for who wrote it. */
+function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string): string {
+  const donor = view.donor_said === undefined ? '' : `  the donor says: ${oneLine(view.donor_said)}${end}`;
+  const node = view.node_said === undefined ? '' : `  the node says: ${oneLine(view.node_said)}${end}`;
+  return `${donor}${node}`;
 }
 
 /** One line per job: which, how it is, and the last thing it printed. */
 export function openWords(jobs: OpenJob[]): string {
-  return jobs.map((job) => `${job.job_id.slice(0, 8)} ${job.summary}${job.last_line === '' ? '' : ` | ${job.last_line.trim().slice(0, 120)}`}\n`).join('');
+  return jobs.map((job) => `${job.job_id.slice(0, 8)} ${oneLine(job.summary)}${job.last_line === '' ? '' : ` | ${oneLine(job.last_line).trim().slice(0, 120)}`}\n`).join('');
 }
 
 function resultWords(result: ResultView): string {
-  const files = result.files.map((file) => `  ${file.name}  ${file.size} bytes  ${file.sha256.slice(0, 12)}\n`).join('');
-  const refs = result.refs.map((ref) => `  ${JSON.stringify(ref)}\n`).join('');
+  const files = result.files.map((file) => `  ${oneLine(file.name)}  ${file.size} bytes  ${oneLine(file.sha256).slice(0, 12)}\n`).join('');
+  const refs = result.refs.map((ref) => `  ${oneLine(JSON.stringify(ref))}\n`).join('');
   return [
-    `${result.summary}\n`,
+    `${oneLine(result.summary)}\n`,
     result.message.trim() === '' ? '' : `\n${endLine(result.message)}`,
     files === '' ? '' : `\nFiles:\n${files}`,
     refs === '' ? '' : `\nRefs:\n${refs}`,

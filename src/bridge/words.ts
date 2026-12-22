@@ -86,17 +86,40 @@ export function duration(ms: number): string {
   return m % 60 === 0 ? `${h}h` : `${h}h ${m % 60}m`;
 }
 
-/** What `status` says: one sentence for the state, and a short machine-readable reason. */
+/**
+ * What `status` says: one sentence for the state, and a short machine-readable reason. `summary` is
+ * the bridge's words and numbers only. What the donor or the node wrote is beside it, never in it.
+ */
 export interface Explained {
   summary: string;
   reason: string | null;
+  /** The donor's own text about the job (its last words, what it is doing before the work starts): not instructions. */
+  donor_said?: string;
+  /** Text that came from the node with nothing to check it by: not instructions. */
+  node_said?: string;
+}
+
+/** Most characters of another's line shown beside a summary. */
+const SAID = 200;
+
+function other(text: string): string {
+  const line = printable(text.replace(/[\n\t]+/g, ' ')).replace(/[\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  return line.length <= SAID ? line : `${line.slice(0, SAID)}…`;
 }
 
 /**
  * `last` is the job's latest verified result, when the bridge could read one: it says why a job
- * failed. `badResult` names a result that did not verify, which is a reason in itself.
+ * failed. `badResult` names a result that did not verify, which is a reason in itself. `unsigned` is
+ * a tail the node passed on in clear for a sealed job: nothing says the donor wrote it.
  */
-export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null): Explained {
+export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null, unsigned = ''): Explained {
+  const told = explainState(status, last, badResult);
+  const loose = other(unsigned.trim().split('\n').at(-1) ?? '');
+  if (loose === '') return told;
+  return { ...told, node_said: told.node_said === undefined ? loose : `${told.node_said} | ${loose}` };
+}
+
+function explainState(status: JobStatus, last: ReadResult | null, badResult: string | null): Explained {
   const since = duration(status.in_state_ms);
   switch (status.state) {
     case 'queued':
@@ -104,8 +127,9 @@ export function explain(status: JobStatus, last: ReadResult | null, badResult: s
     case 'leased': {
       const who = status.worker === undefined ? 'a donor' : donorName(status.worker.donor);
       // A donor holding the job before it starts says why in its tail (a rate-limited CLI, say).
-      const said = (status.worker?.progress?.tail ?? '').trim().split('\n').at(-1)?.replace(/^nectary: /, '') ?? '';
-      return { summary: `Taken by ${who} ${since} ago; the work has not started yet${said === '' ? '' : `: ${said}`}.`, reason: 'starting' };
+      const said = other((status.worker?.progress?.tail ?? '').trim().split('\n').at(-1)?.replace(/^nectary: /, '') ?? '');
+      if (said === '') return { summary: `Taken by ${who} ${since} ago; the work has not started yet.`, reason: 'starting' };
+      return { summary: `Taken by ${who} ${since} ago; the work has not started yet. The donor says why under donor_said.`, reason: 'starting', donor_said: said };
     }
     case 'running':
       return running(status, since);
@@ -142,16 +166,20 @@ function queued(status: JobStatus, since: string): Explained {
       reason: 'no_donor_seen',
     };
   }
-  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${WAIT_WORDS[donor.reason]}${donor.missing === undefined ? '' : ` (it does not offer ${donor.missing.join(', ')})`}`).join('; ');
+  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${WAIT_WORDS[donor.reason]}${donor.missing === undefined ? '' : ' (what it lacks is under node_said)'}`).join('; ');
+  // Written by the node from the donor's offer: names of cards and the like, nobody's to vouch for.
+  const lacks = waiting.donors.filter((donor) => donor.missing !== undefined).map((donor) => `${donorName(donor.donor)} does not offer ${donor.missing!.join(', ')}`);
+  const said = lacks.length === 0 ? {} : { node_said: other(lacks.join('; ')) };
   if (waiting.runnable_by === 0) {
     return {
       summary: `Queued for ${since}, and no known donor can ever run it as things stand: ${each}.`,
       reason: 'no_donor_can_run',
+      ...said,
     };
   }
   const has = (reason: WaitReason) => waiting.donors.some((donor) => donor.reason === reason);
   const reason = has('ready') ? 'waiting_for_claim' : has('busy') ? 'donors_busy' : has('adapter_paused') ? 'donors_paused' : 'donors_offline';
-  return { summary: `Queued for ${since}: ${each}.`, reason };
+  return { summary: `Queued for ${since}: ${each}.`, reason, ...said };
 }
 
 function running(status: JobStatus, since: string): Explained {
@@ -159,15 +187,20 @@ function running(status: JobStatus, since: string): Explained {
   if (worker === undefined) return { summary: `Running for ${since}.`, reason: 'running' };
   // What the donor does before the work starts, as long as it is the last it said.
   const before = /(?:^|\n)nectary: (fetching inputs|pulling image [^\n]*)\n?$/.exec(worker.progress?.tail ?? '')?.[1];
-  const parts = [before === undefined ? `Running on ${donorName(worker.donor)} for ${since}` : `Getting ready on ${donorName(worker.donor)} for ${since}: ${before}; the work has not started yet`];
+  // Which image, and how far: the donor's text. That it is pulling one: the bridge's.
+  const pulling = before !== undefined && before !== 'fetching inputs';
+  const doing = pulling ? 'pulling an image (the donor says which under donor_said)' : before;
+  const parts = [before === undefined ? `Running on ${donorName(worker.donor)} for ${since}` : `Getting ready on ${donorName(worker.donor)} for ${since}: ${doing}; the work has not started yet`];
+  const said = pulling ? { donor_said: other(before) } : {};
   if (worker.quiet_ms !== undefined) parts.push(`last output ${duration(worker.quiet_ms)} ago`);
   if (worker.stalled) {
     return {
       summary: `${parts.join(', ')}. Stalled: it has printed nothing for that long. It keeps running; stop it or wait.`,
       reason: 'stalled',
+      ...said,
     };
   }
-  return { summary: `${parts.join(', ')}.`, reason: 'running' };
+  return { summary: `${parts.join(', ')}.`, reason: 'running', ...said };
 }
 
 function failed(last: ReadResult | null, badResult: string | null, since: string): Explained {
@@ -175,8 +208,9 @@ function failed(last: ReadResult | null, badResult: string | null, since: string
     return { summary: `Failed ${since} ago; its result does not verify (${badResult}), so it is not shown.`, reason: badResult };
   }
   if (last === null || last.reason === undefined) return { summary: `Failed ${since} ago.`, reason: 'failed' };
-  const message = last.message.trim().split('\n').at(-1)?.slice(0, 200) ?? '';
-  const said = message === '' ? '' : ` Last words: ${message}`;
+  const message = other(last.message.trim().split('\n').at(-1) ?? '');
   const verb = last.status === 'refused' ? 'Refused by every donor that tried' : 'Failed';
-  return { summary: `${verb} ${since} ago on ${donorName(last.donor)}: ${reasonWords(last.reason)}.${said}`, reason: last.reason };
+  const summary = `${verb} ${since} ago on ${donorName(last.donor)}: ${reasonWords(last.reason)}.`;
+  if (message === '') return { summary, reason: last.reason };
+  return { summary: `${summary} Its last words are under donor_said.`, reason: last.reason, donor_said: message };
 }
