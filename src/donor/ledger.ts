@@ -23,6 +23,11 @@ export interface SeenJob {
   starts?: number;
   /** The run ended here, whatever came of it. Missing: it was still going when the donor stopped. */
   over?: boolean;
+  /**
+   * That run ended because its agent CLI could not reach the model. The node may hand the job back, and
+   * then it is begun again, as often as its attempts allow.
+   */
+  cli_out?: boolean;
   /** Where the last of those runs went, when the runner says. */
   sandbox?: 'docker' | 'host';
   /**

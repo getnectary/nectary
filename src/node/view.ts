@@ -3,7 +3,7 @@
 // know which it carries. The sealed part is kept as it came and handed on unopened: the node has
 // no key for it.
 
-import { NectaryError, open, type KeyId, type Opened, type ResultStatus, type SealedJob } from '../protocol/index.ts';
+import { NectaryError, open, type KeyId, type Opened, type ResultStatus, type SealedJob, type SealedReason } from '../protocol/index.ts';
 
 export interface JobView {
   job_id: string;
@@ -33,6 +33,8 @@ export interface ResultView {
   job_sha256: string;
   seq: number;
   status: ResultStatus;
+  /** Why it did not end `done`. */
+  reason?: SealedReason;
   /** Hashes of the blobs the result's files are in, as the node stores them. */
   blobs: string[];
   sealed: boolean;
@@ -93,10 +95,10 @@ export function readResult(raw: unknown): Read<ResultView> {
   const opened = open(raw);
   const { sha256, key } = opened;
   if (opened.kind === 'sealed_result') {
-    const { job_id, job_sha256, seq, status, blobs } = opened.payload;
-    return { view: { job_id, job_sha256, seq, status, blobs: blobs.map((blob) => blob.sha256), sealed: true }, sha256, key };
+    const { job_id, job_sha256, seq, status, reason, blobs } = opened.payload;
+    return { view: { job_id, job_sha256, seq, status, reason, blobs: blobs.map((blob) => blob.sha256), sealed: true }, sha256, key };
   }
   if (opened.kind !== 'result') throw wrongKind('result', opened);
-  const { job_id, job_sha256, seq, status, files } = opened.payload;
-  return { view: { job_id, job_sha256, seq, status, blobs: files.map((file) => file.sha256), sealed: false }, sha256, key };
+  const { job_id, job_sha256, seq, status, reason, files } = opened.payload;
+  return { view: { job_id, job_sha256, seq, status, reason, blobs: files.map((file) => file.sha256), sealed: false }, sha256, key };
 }

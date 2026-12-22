@@ -854,6 +854,34 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     expect(w.store.getDonor(donorKey.id)?.offer.adapters).toEqual([]);
   });
 
+  it('a job it gave back when its CLI was rate limited runs here again once the pause ends, from a clean workspace', async () => {
+    const w = world({ script: scripted([LIMITED]) });
+    const job = w.submit(agentJob(project, keys, { attempts: 2, expires_at_ms: T0 + 24 * 3_600_000 }));
+    w.donor.start();
+    await w.clock.advanceAsync(60_000);
+    expect(w.stateOf(job.job_id)).toBe('queued');
+    expect(w.runner.runs).toHaveLength(1);
+    expect(w.donor.holdings()).toEqual([]);
+    await w.clock.advanceAsync(400_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.runner.runs).toHaveLength(2);
+    expect(w.results(job.job_id).map(({ payload }) => payload.status)).toEqual(['failed', 'done']);
+  });
+
+  it('never runs it more often than the project signed for, whatever the node hands back', async () => {
+    let tap!: TapLink;
+    const w = world({ script: () => LIMITED, link: (inner) => (tap = new TapLink(inner)) });
+    const job = w.submit(agentJob(project, keys, { attempts: 2, expires_at_ms: T0 + 24 * 3_600_000 }));
+    w.donor.start();
+    await w.clock.advanceAsync(2 * 3_600_000);
+    expect(w.stateOf(job.job_id)).toBe('failed');
+    expect(w.runner.runs).toHaveLength(2);
+    const { envelope } = w.store.getJob(project.id, job.job_id)!;
+    tap.offered.push({ lease_id: 'f'.repeat(32), deadline_ms: w.clock.nowMs() + 60_000, job: envelope });
+    await w.clock.advanceAsync(2 * 3_600_000);
+    expect(w.runner.runs).toHaveLength(2);
+  });
+
   /** A lease the node hands out on a claim the donor sent before it paused, injected through a tap. */
   function lateLease(w: ReturnType<typeof world>, tap: TapLink) {
     const job = w.submit(agentJob(project, keys, { expires_at_ms: T0 + 24 * 3_600_000, attempts: 3 }));

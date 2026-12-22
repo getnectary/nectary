@@ -2,7 +2,7 @@
 // forever. Everything that moves a job (submit, cancel, claim, expiry, results) comes through
 // `applyEvent`, so the timeline and the event list can never disagree with the state.
 
-import { NectaryError, transition, type JobEvent } from '../protocol/index.ts';
+import { NectaryError, transition, type JobEvent, type SealedReason } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import type { JobRecord, LeaseRecord, Store } from './store.ts';
 import { readJob, type JobView } from './view.ts';
@@ -44,6 +44,12 @@ export function applyEvent(store: Store, clock: Clock, job: JobRecord, event: Jo
 export function mayRetry(store: Store, job: JobRecord): boolean {
   return job.attempts_used < jobPayload(job).attempts && store.listFollowups(job.project, job.job_id).length === 0;
 }
+
+/**
+ * Reasons of a `failed` result that say the agent CLI could not reach its model: nothing is wrong with
+ * the job, so it goes back to the queue, as one whose donor was lost does.
+ */
+export const CLI_OUT_REASONS: readonly SealedReason[] = ['provider_rate_limited', 'cli_not_logged_in'];
 
 /** Most characters of job payloads kept read, all together. */
 const MAX_READ_CHARS = 64 * 1024 * 1024;

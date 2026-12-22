@@ -349,7 +349,7 @@ describe('a donor cut off for longer than its lease, that comes back', () => {
     expect(jobRecord(world, jobId).timeline.map((entry) => entry.event)).toContain('lease_expired_retry');
   });
 
-  bySeed('all', 'task 79', 'with a second donor, away for longer than that: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
+  bySeed('all', 'accepted, task 11', 'with a second donor, away for longer than that: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
     const { world, jobId } = await cutWithTwo(seed, 400_000);
     expect(runsOf(world, jobId)).toEqual([0]);
   });

@@ -8,15 +8,14 @@ import {
   type JobEvent,
   type JobState,
   type KeyId,
-  type ResultStatus,
 } from '../protocol/index.ts';
 import { Admission } from './admission.ts';
 import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
-import { applyEvent, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
+import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
 import { keptFor, misfit, refusedBefore } from './matching.ts';
-import { readResult } from './view.ts';
+import { readResult, type ResultView } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
 
@@ -288,7 +287,7 @@ export class Leases {
       : { ...lease, ...quiet, status: 'ended' };
     const next = this.store.transaction(() => {
       const retry = !late && mayRetry(this.store, job);
-      const moved = applyEvent(this.store, this.clock, job, eventFor(payload.status, retry));
+      const moved = applyEvent(this.store, this.clock, job, eventFor(payload, retry));
       this.store.putLease(after);
       this.store.putResult(record);
       this.store.settleBlobs(lease.project, payload.blobs);
@@ -407,7 +406,8 @@ function printedSomething(lease: LeaseRecord, beat: Beat): boolean {
   return tail !== undefined && tail !== lease.progress?.tail;
 }
 
-function eventFor(status: ResultStatus, retry: boolean): JobEvent {
+function eventFor({ status, reason }: ResultView, retry: boolean): JobEvent {
+  if (status === 'failed' && retry && reason !== undefined && CLI_OUT_REASONS.includes(reason)) return 'result_refused_retry';
   switch (status) {
     case 'done':
       return 'result_done';

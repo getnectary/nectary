@@ -35,7 +35,7 @@ import {
   type RetryPolicy,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import { joined, piecesOf, type Body, type ClaimAnswer, type Progress } from '../node/index.ts';
+import { CLI_OUT_REASONS, joined, piecesOf, type Body, type ClaimAnswer, type Progress } from '../node/index.ts';
 import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
 import { AdapterPauses, type Pause } from './pauses.ts';
@@ -134,6 +134,7 @@ interface KeptResult {
   /** SHA-256 of the payload: what a follow-up names as `prev_result`. */
   sha256: string;
   status: ResultStatus;
+  reason: AnyReason | undefined;
   seq: number;
   hasFiles: boolean;
   /** Files the ledger could not take (a full disk): held here instead, until the node has them. */
@@ -412,12 +413,12 @@ export class Donor {
     }
   }
 
-  /** The job's run ended: a restart from here on never begins it again. */
-  private runOver(jobId: string): void {
+  /** The job's run ended: a restart from here on never begins it again, unless it ended with its CLI out. */
+  private runOver(jobId: string, cliOut = false): void {
     this.cut.delete(jobId);
     const record = this.begun.get(jobId);
     if (record === undefined || record.over === true) return;
-    const over = { ...record, over: true };
+    const over = { ...record, over: true, ...(cliOut ? { cli_out: true } : {}) };
     this.begun.set(jobId, over);
     this.inLedger(() => this.ledger.see(over));
   }
@@ -432,6 +433,12 @@ export class Donor {
     if (!this.cut.has(job.job_id) || record?.starts === undefined || record.starts >= job.attempts) return lost;
     if (this.earlierRunOver(record.sandbox)) return null;
     return `${lost}; it was cut when the donor stopped, and what it started may still be running there, so it is not begun again`;
+  }
+
+  /** The job's last run here ended with its agent CLI out, and the node hands it back: that run did nothing to be kept from. */
+  private mayTryAgain(job: Job): boolean {
+    const record = this.begun.get(job.job_id);
+    return record?.cli_out === true && record.over === true && (record.starts ?? 0) < job.attempts;
   }
 
   /** Checks a job envelope and opens it if it is sealed, keeping what its result will be sealed with. */
@@ -595,7 +602,7 @@ export class Donor {
       if (work.phase === 'sending' && !work.delivering) this.sendResult(work);
       return;
     }
-    if (this.answers.has(job.job_id)) {
+    if (this.answers.has(job.job_id) && !this.mayTryAgain(job)) {
       const earlier = this.answers.get(job.job_id) ?? null;
       const why = earlier === null ? this.notAgain(job) : null;
       if (earlier !== null || why !== null) {
@@ -894,7 +901,8 @@ export class Donor {
     this.setPhase(work, 'sending');
     this.store(work);
     // After the result is stored: stopped in between, the donor finds the result.
-    this.runOver(work.job.job_id);
+    const reason = work.result?.reason;
+    this.runOver(work.job.job_id, work.seq === 0 && reason !== undefined && CLI_OUT_REASONS.includes(reason));
   }
 
   /** A provider that refused the run takes its adapter out of the offer; one that served it resets the backoff. */
@@ -1284,8 +1292,8 @@ export class Donor {
   }
 
   private keep(job: Job, envelope: Envelope, unsaved = new Map<string, Uint8Array>()): KeptResult {
-    const { sha256, status, seq, hasFiles } = resultInfo(envelope);
-    const kept: KeptResult = { job_id: job.job_id, envelope, sha256, status, seq, hasFiles, unsaved };
+    const { sha256, status, reason, seq, hasFiles } = resultInfo(envelope);
+    const kept: KeptResult = { job_id: job.job_id, envelope, sha256, status, reason, seq, hasFiles, unsaved };
     this.answers.delete(job.job_id);
     this.answers.set(job.job_id, kept);
     // The oldest results are forgotten first; their job_ids stay, so they are never run again.
