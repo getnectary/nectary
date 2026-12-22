@@ -3,6 +3,7 @@
 
 import type { KeyId } from '../protocol/index.ts';
 import type { Admission } from './admission.ts';
+import { jobPayload } from './lifecycle.ts';
 import type { DonorRecord, JobRecord, Store } from './store.ts';
 import type { JobView } from './view.ts';
 import type { CheckedOffer } from './wire.ts';
@@ -42,6 +43,37 @@ export interface Waiting {
   /** Known donors that could ever run the job: those only offline, busy or ready. */
   runnable_by: number;
   donors: DonorWait[];
+  /** Until then only this donor gets the job: it had it, went silent, and may still hold the work. */
+  kept_for?: KeptFor;
+}
+
+export interface KeptFor {
+  donor: KeyId;
+  until_ms: number;
+}
+
+/** The wait for a donor that went silent, in lease periods: at least, and at most. */
+export const KEPT_LEASES = { min: 2, max: 10 } as const;
+
+/**
+ * Whom a job back in the queue is kept for, or null when any donor may take it. A lease ends after
+ * one silent minute, which a network does often, and the donor then still has the work: handed on at
+ * once, the job runs twice. So it waits for as long as the work had been going, within `KEPT_LEASES`:
+ * the wait never costs much more than starting again would. Read from the timeline alone, so a node
+ * that restarts knows it too.
+ */
+export function keptFor(store: Store, job: JobRecord, nowMs: number, leaseMs: number, admission: Admission): KeptFor | null {
+  const last = job.timeline.at(-1);
+  if (job.state !== 'queued' || last?.event !== 'lease_expired_retry') return null;
+  const claimed_ms = job.timeline.findLast((entry) => entry.event === 'claim')?.at_ms ?? last.at_ms;
+  const until_ms = last.at_ms + Math.min(KEPT_LEASES.max * leaseMs, Math.max(KEPT_LEASES.min * leaseMs, last.at_ms - claimed_ms));
+  if (nowMs >= until_ms) return null;
+  const lease = store.listLeases(job.project, job.job_id).reduce<{ donor: KeyId; attempt: number } | null>((best, one) => (best === null || one.attempt > best.attempt ? one : best), null);
+  if (lease === null || !admission.donor(lease.donor)) return null;
+  // Back, and no longer able to take it: nobody is kept waiting for it.
+  const known = store.getDonor(lease.donor);
+  if (known === null || misfit(jobPayload(job), lease.donor, known.offer) !== null) return null;
+  return { donor: lease.donor, until_ms };
 }
 
 /** The first of the job's requirements this donor's offer does not meet, or null when it fits. */
@@ -151,5 +183,6 @@ export function waiting(store: Store, job: JobRecord, payload: JobView, nowMs: n
       return reason === 'not_enough_resources' ? { ...wait, missing: missingFor(payload, known.offer) } : wait;
     });
   const runnable_by = donors.filter(({ reason }) => reason === 'offline' || reason === 'busy' || reason === 'ready' || reason === 'adapter_paused').length;
-  return { runnable_by, donors };
+  const kept = keptFor(store, job, nowMs, offlineAfterMs, admission);
+  return { runnable_by, donors, ...(kept === null ? {} : { kept_for: kept }) };
 }

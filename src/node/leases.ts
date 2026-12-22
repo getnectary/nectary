@@ -15,7 +15,7 @@ import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type Q
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
-import { misfit, refusedBefore } from './matching.ts';
+import { keptFor, misfit, refusedBefore } from './matching.ts';
 import { readResult } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
@@ -346,13 +346,16 @@ export class Leases {
   /**
    * A job the donor still holds the work of comes first, and needs no free slot. Otherwise the
    * oldest that fits. The donor's word on `holding` counts only for jobs it really had a lease on.
+   * A job kept for another donor, which went silent with it, is not there for this one yet.
    */
   private pick(donor: KeyId, offer: CheckedOffer): JobRecord | null {
+    const now = this.clock.nowMs();
     const candidates = this.store
       .listProjects()
       .filter((project) => this.admission.project(project) && offer.projects.includes(project))
       .flatMap((project) => this.store.listJobs(project, ['queued']))
-      .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor));
+      .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor))
+      .filter((job) => (keptFor(this.store, job, now, this.leaseMs, this.admission)?.donor ?? donor) === donor);
     candidates.sort((a, b) => a.submitted_at_ms - b.submitted_at_ms);
     const held = candidates.find(
       (job) =>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, type Offer } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, KEPT_LEASES, MemoryStore, Node, type Offer } from '../../src/node/index.ts';
 import { seal, type JobDraft } from '../../src/protocol/index.ts';
 import { commandJob, doneResult, newKeyPair, SeededRandom, T0, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
@@ -37,7 +37,7 @@ describe('claim: held jobs that are gone', () => {
     const { node, clock, submit } = setup();
     const job = submit({ attempts: 2 });
     node.leases.claim(donorA.id, 'c1', offer());
-    clock.advance(DEFAULT_LEASE_MS + 1);
+    clock.advance((1 + KEPT_LEASES.min) * DEFAULT_LEASE_MS + 1);
     const lease = node.leases.claim(donorB.id, 'b1', offer()).lease!;
     node.leases.result(lease.lease_id, sealed('result', doneResult(donorB, job, { files: [] }), donorB));
     expect(node.leases.claim(donorA.id, 'c2', offer({ holding: [job.job_id] })).gone).toEqual([job.job_id]);
@@ -77,7 +77,7 @@ describe('claim: held jobs that are gone', () => {
     const { node, clock, submit } = setup();
     const held = submit({ attempts: 2 });
     node.leases.claim(donorA.id, 'c1', offer());
-    clock.advance(DEFAULT_LEASE_MS + 1);
+    clock.advance((1 + KEPT_LEASES.min) * DEFAULT_LEASE_MS + 1);
     node.leases.claim(donorB.id, 'b1', offer());
     submit();
     const first = node.leases.claim(donorA.id, 'c2', offer({ holding: [held.job_id] }));

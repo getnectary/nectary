@@ -184,6 +184,18 @@ function queued(status: JobStatus, since: string): Explained {
       ...said,
     };
   }
+  if (waiting.kept_for !== undefined) {
+    const { donor: kept, until_ms } = waiting.kept_for;
+    // The node's own clock on both sides: this machine's may differ.
+    const left = Math.max(0, until_ms - (status.since_ms + status.in_state_ms));
+    const others = waiting.donors.filter((donor) => donor.donor !== kept);
+    const rest = others.length === 0 ? '' : ` The others: ${others.map((donor) => `${donorName(donor.donor)} ${donor.reason === 'ready' ? 'is ready to take it then' : WAIT_WORDS[donor.reason]}`).join('; ')}.`;
+    return {
+      summary: `Queued for ${since}. ${donorName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any donor may take it.${rest}`,
+      reason: 'kept_for_donor',
+      ...said,
+    };
+  }
   const has = (reason: WaitReason) => waiting.donors.some((donor) => donor.reason === reason);
   const reason = has('ready') ? 'waiting_for_claim' : has('busy') ? 'donors_busy' : has('adapter_paused') ? 'donors_paused' : 'donors_offline';
   return { summary: `Queued for ${since}: ${each}.`, reason, ...said };

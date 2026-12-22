@@ -326,20 +326,51 @@ describe('a donor cut off for longer than its lease, that comes back', () => {
     expect(jobRecord(outcome.world, jobId).timeline.map((entry) => entry.event)).toContain('lease_expired_retry');
   });
 
-  bySeed('all', 'owner question', 'with a second donor: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
+  /** Two donors; the one that has the job is cut off for `cutMs`, and the job ends done. */
+  async function cutWithTwo(seed: number, cutMs: number): Promise<{ world: World; jobId: string }> {
     let jobId = '';
     const outcome = await scenario(seed, {
       donors: 2,
       queen: async (world) => {
         ({ job_id: jobId } = await world.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] }));
         await until(world, 'the job running', isRunning(world, jobId));
-        await cutOff(world, holderOf(world, jobId)!, 400_000);
+        await cutOff(world, holderOf(world, jobId)!, cutMs);
         expect((await settle(world.bridge, jobId)).state).toBe('done');
         await world.bridge.close(jobId);
       },
     });
     expectClean(outcome);
-    expect(runsOf(outcome.world, jobId)).toEqual([0]);
+    return { world: outcome.world, jobId };
+  }
+
+  it.each(SEEDS)('with a second donor, back while the job is kept for it: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
+    const { world, jobId } = await cutWithTwo(seed, 100_000);
+    expect(runsOf(world, jobId)).toEqual([0]);
+    expect(jobRecord(world, jobId).timeline.map((entry) => entry.event)).toContain('lease_expired_retry');
+  });
+
+  bySeed('all', 'task 79', 'with a second donor, away for longer than that: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
+    const { world, jobId } = await cutWithTwo(seed, 400_000);
+    expect(runsOf(world, jobId)).toEqual([0]);
+  });
+
+  it.each(SEEDS)('with a second donor, and the first gone for good: the second takes the job once it is no longer kept (seed %i)', async (seed) => {
+    let jobId = '';
+    const outcome = await scenario(seed, {
+      donors: 2,
+      queen: async (world) => {
+        ({ job_id: jobId } = await world.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] }));
+        await until(world, 'the job running', isRunning(world, jobId));
+        vanish(holderOf(world, jobId)!);
+        expect((await settle(world.bridge, jobId)).state).toBe('done');
+        await world.bridge.close(jobId);
+      },
+    });
+    expectClean(outcome);
+    const { timeline } = jobRecord(outcome.world, jobId);
+    const at = timeline.findIndex((entry) => entry.event === 'lease_expired_retry');
+    expect(timeline[at + 1]!.event).toBe('claim');
+    expect(timeline[at + 1]!.at_ms - timeline[at]!.at_ms).toBeGreaterThanOrEqual(2 * LEASE_MS);
   });
 });
 

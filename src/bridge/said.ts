@@ -137,6 +137,7 @@ const StatusReply = z.object({
       donors: z
         .array(z.object({ donor: keyId, reason: z.enum(WAIT_REASONS), missing: z.array(z.string().max(256)).max(64).optional(), last_seen_ms: ms }))
         .max(MAX_LIST),
+      kept_for: z.object({ donor: keyId, until_ms: ms }).optional(),
     })
     .optional(),
   worker: z

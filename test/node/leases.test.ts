@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, type Beat, type Offer } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, KEPT_LEASES, MemoryStore, Node, type Beat, type Offer } from '../../src/node/index.ts';
 import {
   NectaryError,
   seal,
@@ -251,8 +251,8 @@ describe('a donor that still holds the work of a job whose lease ran out', () =>
     const { clock, node } = setup();
     const job = submit(node, { attempts: 2 });
     node.leases.claim(donorA.id, 'a1', offer()).lease;
-    clock.advance(DEFAULT_LEASE_MS);
-    node.leases.claim(donorB.id, 'b1', offer()).lease;
+    clock.advance((1 + KEPT_LEASES.min) * DEFAULT_LEASE_MS);
+    expect(node.leases.claim(donorB.id, 'b1', offer()).lease).not.toBeNull();
     expect(node.leases.claim(donorA.id, 'a2', offer({ free_slots: 0, holding: [job.job_id] })).lease).toBeNull();
   });
 });
@@ -335,6 +335,7 @@ describe('lease expiry', () => {
     node.leases.claim(donorA.id, 'c1', offer()).lease;
     clock.advance(DEFAULT_LEASE_MS);
     expect(stateOf(node, job)).toBe('queued');
+    clock.advance(KEPT_LEASES.min * DEFAULT_LEASE_MS);
     expect(node.leases.claim(donorB.id, 'c1', offer()).lease).not.toBeNull();
     expect(node.jobs.status(projectA.id, job.job_id).attempts_used).toBe(2);
   });
@@ -467,7 +468,7 @@ describe('result', () => {
     const { clock, store, node } = setup();
     const job = submit(node, { attempts: 2 });
     const leaseA = node.leases.claim(donorA.id, 'c1', offer()).lease!.lease_id;
-    clock.advance(DEFAULT_LEASE_MS);
+    clock.advance((1 + KEPT_LEASES.min) * DEFAULT_LEASE_MS);
     const leaseB = node.leases.claim(donorB.id, 'c1', offer()).lease!.lease_id;
     upload(store);
     expect(node.leases.result(leaseB, resultEnvelope(donorB, job)).late).toBe(false);
