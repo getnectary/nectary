@@ -115,7 +115,7 @@ export function hostRunner(work: string, agents: HostAgents = {}, policy?: () =>
       ...(policy === undefined ? {} : { egress: () => policy().egress }),
       ...(cacheBytes === undefined ? {} : { cacheBytes }),
     });
-    const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy, adapters });
+    const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy, adapters, ...(onProblem === undefined ? {} : { onProblem }) });
     const ledger = new DiskLedger(join(work, 'ledger'), onProblem);
     // Nothing runs yet: every container there is from a run that is over, and so is every folder but
     // those of the work the ledger still names.

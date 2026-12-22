@@ -76,6 +76,10 @@ const MAX_OUT_ENTRIES = 100_000;
 /** A job's folder, or one moved aside because it could not be removed. */
 /** A cached input, by the name it has in its project's folder. */
 const CACHED = /^([0-9a-f]{64}|git-[0-9a-f]{40,64}|arc-[0-9a-f]{64})$/;
+/** What a fetch writes until it is whole and checked: a file beside the input's place, a folder for a tree. */
+const TEMP_FILE = /\.[0-9a-f]{16}\.tmp$/;
+const TEMP_FOLDER = /^\.(git|arc)-[0-9a-f]{12}-/;
+const PROJECT_FOLDER = /^[0-9a-f]{32}$/;
 const JOB_FOLDER = /^[0-9a-f]{32}(\.left-[0-9a-f]{16})?$/;
 
 export const DEFAULT_CACHE_BYTES = 10 * 1024 ** 3;
@@ -121,6 +125,22 @@ export class DiskWorkspaces implements Workspaces {
     mkdirSync(join(this.root, 'cache'), { recursive: true, mode: 0o700 });
     // From when all projects shared one cache: nothing would find them again, nor evict them.
     for (const name of readdirSync(join(this.root, 'cache'))) if (CACHED.test(name)) rmSync(join(this.root, 'cache', name), { recursive: true, force: true });
+    // Nothing is being fetched yet: these are of a donor that stopped in the middle, and nothing would end them.
+    for (const path of this.temporaries()) this.removeFolder(path);
+  }
+
+  /** What is being fetched into the cache and is not yet an input: it takes disk all the same. */
+  private temporaries(): string[] {
+    const cache = join(this.root, 'cache');
+    try {
+      return readdirSync(cache).flatMap((name) => {
+        if (TEMP_FOLDER.test(name)) return [join(cache, name)];
+        if (!PROJECT_FOLDER.test(name)) return [];
+        return readdirSync(join(cache, name)).filter((file) => TEMP_FILE.test(file)).map((file) => join(cache, name, file));
+      });
+    } catch {
+      return [];
+    }
   }
 
   create(jobId: string): DiskWorkspace {
@@ -228,18 +248,19 @@ export class DiskWorkspaces implements Workspaces {
 
   /**
    * Deletes the least recently used inputs until the cache is within its cap. Inputs from before
-   * this run count as older than any used in it, oldest file first.
+   * this run count as older than any used in it, oldest file first. What is being fetched counts in the
+   * cap, and is never what goes.
    */
   evict(): string[] {
     const cache = join(this.root, 'cache');
     const files = readdirSync(cache)
-      .filter((project) => /^[0-9a-f]{32}$/.test(project))
+      .filter((project) => PROJECT_FOLDER.test(project))
       .flatMap((project) => readdirSync(join(cache, project)).filter((name) => CACHED.test(name)).map((name) => join(cache, project, name)))
       .map((path) => {
         const info = lstatSync(path);
         return { path, size: info.isDirectory() ? treeBytes(path) : info.size, use: this.used.get(path) ?? -1, mtime: info.mtimeMs };
       });
-    let total = files.reduce((sum, file) => sum + file.size, 0);
+    let total = files.reduce((sum, file) => sum + file.size, 0) + this.temporaries().reduce((sum, path) => sum + bytesAt(path), 0);
     const order = files.sort((a, b) => a.use - b.use || a.mtime - b.mtime);
     const gone: string[] = [];
     for (const file of order) {
@@ -487,11 +508,15 @@ export class DiskWorkspace implements Workspace {
    * This runs as the donor, outside any sandbox, and a git tree may hold links to anywhere: nothing
    * is written through one. Trees go first, each in a place of its own, so a file input can replace
    * one of a tree's whatever order the job names them in.
+   *
+   * `stopped`: asked before each input. Once it says so nothing more is fetched nor copied, and this ends
+   * with the folder as far as it got: the caller knows it stopped the job.
    */
-  async stage(job: Job): Promise<void> {
+  async stage(job: Job, stopped: () => boolean = () => false): Promise<void> {
     const depth = (input: Input) => input.path.split('/').length;
     const trees = job.inputs.filter(isTree).sort((a, b) => depth(a) - depth(b));
     for (const input of [...trees, ...job.inputs.filter((candidate) => !isTree(candidate))]) {
+      if (stopped()) return;
       if (!isSafeRelativePath(input.path)) throw new NectaryError('bad_request', `input path ${input.path} leaves the workspace`);
       const name = input.kind === 'git' ? `git-${input.commit}` : input.kind === 'archive' ? `arc-${input.sha256}` : input.sha256;
       this.owner.pin(job.project, name);
@@ -680,6 +705,16 @@ function giveBackRights(dir: string): void {
     if (!isRealDir(folder)) continue;
     chmodSync(folder, 0o700);
     for (const entry of readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) folders.push(join(folder, entry.name));
+  }
+}
+
+/** What a file or a folder takes, or nothing if it went meanwhile. */
+function bytesAt(path: string): number {
+  try {
+    const info = lstatSync(path);
+    return info.isDirectory() ? treeBytes(path) : info.isFile() ? info.size : 0;
+  } catch {
+    return 0;
   }
 }
 

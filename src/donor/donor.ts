@@ -212,6 +212,8 @@ export class Donor {
   private readonly sealings = new Map<string, Sealing>();
   /** Until when each of those must be remembered: past it the job is refused as expired. */
   private readonly rememberUntil = new Map<string, number>();
+  /** Jobs whose record of having begun is on the disk and cannot be read. */
+  private readonly unread = new Set<string>();
   /** What the ledger says of each job begun here. */
   private readonly begun = new Map<string, SeenJob>();
   /** Jobs whose run was still going when the donor last stopped, not begun again since. */
@@ -332,6 +334,12 @@ export class Donor {
   private restore(): void {
     for (const record of this.ledger.seen()) {
       const { job_id, sha256, until_ms } = record;
+      if (record.unreadable === true) {
+        // Begun here, and that is all the disk still says: answered as lost when it is handed back, never run.
+        this.unread.add(job_id);
+        this.answers.set(job_id, null);
+        continue;
+      }
       this.begun.set(job_id, record);
       if (record.over !== true && record.starts !== undefined) this.cut.add(job_id);
       this.jobShas.set(job_id, sha256);
@@ -560,6 +568,13 @@ export class Donor {
       // The same job_id with other bytes is not the job this donor ran: answer nothing.
       if (known !== undefined && known !== opened.sha256) return;
       this.remember(job, opened.sha256);
+      if (this.unread.delete(job.job_id)) {
+        // Written whole again, with no count of its starts: such a record is of a job never begun again,
+        // and it is forgotten when the job expires, as any other.
+        const again: SeenJob = { job_id: job.job_id, sha256: opened.sha256, until_ms: job.expires_at_ms + CLOCK_SKEW_MS };
+        this.begun.set(job.job_id, again);
+        this.inLedger(() => this.ledger.see(again));
+      }
     } catch {
       // A job that does not verify is never run, and there is nobody to answer: its lease runs out.
       return;
@@ -943,11 +958,12 @@ export class Donor {
       try {
         const file = workspace.openOut(name, left);
         if (file === null) continue;
-        const { clear, stored, key } = this.readOutFile(work.job.job_id, file, left, sealing !== null && sealing.jobKey !== null, out.unsaved);
+        const { clear, stored, key, held } = this.readOutFile(work.job.job_id, file, left, sealing !== null && sealing.jobKey !== null, out.unsaved, name === 'result.json' ? MAX_REFS_BYTES : 0);
         left -= clear.size;
         if (key !== null) sealing?.files.set(name, { stored, key: toBase64Url(key) });
         out.files.push({ name, ...clear });
-        if (name === 'result.json' && clear.size <= MAX_REFS_BYTES) out.refs = refsIn(joined(file));
+        // From the bytes that were hashed: read again, the file could say other refs than the one the result names.
+        if (held !== null) out.refs = refsIn(held);
       } catch (thrown) {
         // Grown since it was measured, by a process the job left behind.
         if (thrown instanceof NectaryError && thrown.code === 'too_large') return null;
@@ -960,22 +976,29 @@ export class Donor {
   /**
    * Reads one file of `out/` once, into the ledger. What is kept, and later uploaded, is the file as
    * the node may hold it: sealed, for a sealed job. A ledger that cannot be written leaves it in memory.
+   * `hold`: a file of at most so many bytes is also given back as it was read, in clear.
    */
-  private readOutFile(jobId: string, file: Body, maxBytes: number, seal: boolean, unsaved: Collected['unsaved']): Taken {
+  private readOutFile(jobId: string, file: Body, maxBytes: number, seal: boolean, unsaved: Collected['unsaved'], hold = 0): Taken {
     const read = (): { content: Iterable<Uint8Array>; done: () => Omit<Taken, 'stored'> } => {
       // New for each reading: a key seals one content only, and the file may have changed since.
       const key = seal ? this.random.bytes(32) : null;
       const hash = createHash('sha256');
       let size = 0;
+      let pieces: Uint8Array[] | null = hold > 0 ? [] : null;
       const clear = function* (): Generator<Uint8Array> {
         for (const piece of piecesOf(file)) {
           size += piece.length;
           if (size > maxBytes) throw new NectaryError('too_large', `the file is over ${maxBytes} bytes`);
           hash.update(piece);
+          if (size > hold) pieces = null;
+          pieces?.push(piece.slice());
           yield piece;
         }
       };
-      return { content: key === null ? clear() : sealOutFile(clear(), key), done: () => ({ clear: { size, sha256: hash.digest('hex') }, key }) };
+      return {
+        content: key === null ? clear() : sealOutFile(clear(), key),
+        done: () => ({ clear: { size, sha256: hash.digest('hex') }, key, held: pieces === null ? null : new Uint8Array(Buffer.concat(pieces)) }),
+      };
     };
     const first = read();
     let stored = '';
@@ -1354,6 +1377,8 @@ interface Taken {
   clear: { size: number; sha256: string };
   stored: string;
   key: Uint8Array | null;
+  /** The file in clear, as it was hashed, when it was asked for and is small enough. */
+  held: Uint8Array | null;
 }
 
 /** Refs go in the signed payload, which is smaller than this: a longer `result.json` is only a file. */

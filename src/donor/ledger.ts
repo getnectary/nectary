@@ -25,6 +25,11 @@ export interface SeenJob {
   over?: boolean;
   /** Where the last of those runs went, when the runner says. */
   sandbox?: 'docker' | 'host';
+  /**
+   * The record is there and cannot be read: the job was begun here, and nothing more is known of it. It is
+   * never begun again. `sha256` and `until_ms` are empty until the job is handed back and says them.
+   */
+  unreadable?: true;
 }
 
 export interface StoredWork {
@@ -120,12 +125,18 @@ export class DiskLedger implements Ledger {
     for (const dir of [this.seenDir, this.workDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
+  /** A record that cannot be read still says its job was begun: its name is the job's. */
   seen(): SeenJob[] {
-    return this.readAll(this.seenDir, (path) => {
-      const record = JSON.parse(readFileSync(path, 'utf8')) as SeenJob;
-      if (typeof record.sha256 !== 'string' || typeof record.until_ms !== 'number') throw new Error('not a record of a job');
-      return record;
-    });
+    return this.readAll(
+      this.seenDir,
+      (path) => {
+        const record = JSON.parse(readFileSync(path, 'utf8')) as SeenJob;
+        if (typeof record.sha256 !== 'string' || typeof record.until_ms !== 'number') throw new Error('not a record of a job');
+        const { unreadable: _never, ...read } = record;
+        return read;
+      },
+      (job_id) => ({ job_id, sha256: '', until_ms: 0, unreadable: true }),
+    );
   }
 
   works(): StoredWork[] {
@@ -189,7 +200,7 @@ export class DiskLedger implements Ledger {
   }
 
   /** One record that cannot be read is said and left there: it must not keep the donor from the rest. */
-  private readAll<T extends { job_id: string }>(dir: string, read: (path: string) => T | null): T[] {
+  private readAll<T extends { job_id: string }>(dir: string, read: (path: string) => T | null, unread?: (jobId: string) => T): T[] {
     return readdirSync(dir).flatMap((name) => {
       if (!JOB_ID.test(name)) return [];
       const path = join(dir, name);
@@ -200,7 +211,7 @@ export class DiskLedger implements Ledger {
         return [record];
       } catch (thrown) {
         this.onProblem(`could not read ${path}: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
-        return [];
+        return unread === undefined ? [] : [unread(name)];
       }
     });
   }

@@ -250,6 +250,24 @@ describe('a donor that starts', { timeout: 30_000 }, () => {
     expect(gone.policy()).not.toHaveProperty('image_notes');
   });
 
+  it('a build that fails takes its own image out of the policy as it is by then: what the owner wrote meanwhile stays', () => {
+    const CLANG = `clang@sha256:${'d'.repeat(64)}`;
+    const m = machine({ images: [GCC] });
+    m.dockerfile(1);
+    prepareImage(m.command);
+    m.setState({ images: {}, tags: {} });
+    m.dockerfile(2, 'x', 'RUN false');
+    // The owner edits the policy while the image is being built: said just before the build begins.
+    const say = (line: string): void => {
+      m.command.say(line);
+      if (line.startsWith('building the general image')) m.edit({ egress: ['example.org'], images: [...m.policy().images, CLANG] });
+    };
+    expect(prepareImage({ ...m.command, say })).toBeNull();
+    expect(m.policy().images).toEqual([GCC, CLANG]);
+    expect(m.policy().egress).toEqual(['example.org']);
+    expect(m.policy()).not.toHaveProperty('image_notes');
+  });
+
   it('keeps the older image, and works, when the build of a newer one fails', () => {
     const m = machine();
     m.dockerfile(1);

@@ -131,8 +131,14 @@ export function prepareImage(command: ImageCommand): string | null {
     if (has < 0 && others.length === 0) return why;
     if (has < 0 && here.length > 0) {
       // Named there and nowhere to be had: each job that names no image would try to pull it.
-      const { image_notes: _gone, ...rest } = raw;
-      replace(command.policy, `${JSON.stringify({ ...rest, images: others }, null, 2)}\n`);
+      // Read again: the build took minutes, and what the owner wrote in the policy meanwhile must stay.
+      try {
+        const { image_notes: _gone, ...now } = readPolicy(command.policy);
+        const gone = new Set(generalIn(raw));
+        replace(command.policy, `${JSON.stringify({ ...now, images: (now.images ?? []).filter((name) => !gone.has(name)) }, null, 2)}\n`);
+      } catch {
+        // No longer a policy: whoever reads it next says what is wrong with it.
+      }
     }
     command.say(`${why}. A job that names no image runs in ${has < 0 ? others[0] : policy.images[0]}`);
     return null;

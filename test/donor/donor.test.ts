@@ -286,6 +286,32 @@ describe('donor loop: a job from claim to result', () => {
     expect(w.results(job.job_id)[0]?.payload.refs).toEqual(refs.refs);
   });
 
+  it('takes the refs from the bytes of out/result.json that it hashed, not from a second reading', async () => {
+    const first = utf8(JSON.stringify({ refs: [{ kind: 'url', url: 'https://example.org/a' }] }));
+    const later = utf8(JSON.stringify({ refs: [{ kind: 'url', url: 'https://example.org/b' }] }));
+    // A process the job left behind writes the file again between two readings.
+    class Shifting extends MemoryWorkspace {
+      private readings = 0;
+
+      override openOut(name: string, maxBytes?: number): Pieces | null {
+        if (name !== 'result.json') return super.openOut(name, maxBytes);
+        return { size: first.length, read: () => [(this.readings += 1) === 1 ? first : later] };
+      }
+    }
+    const w = world({ script: { files: [{ name: 'result.json', content: 'x'.repeat(first.length) }], end: { kind: 'finish', at_ms: 1_000, message: 'ok' } } });
+    w.spaces.create = (jobId) => {
+      const space = new Shifting();
+      w.spaces.byJob.set(jobId, space);
+      return space;
+    };
+    const job = w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(5_000);
+    const { payload } = w.results(job.job_id)[0]!;
+    expect(payload.files).toMatchObject([{ name: 'result.json', sha256: sha256Hex(first) }]);
+    expect(payload.refs).toEqual([{ kind: 'url', url: 'https://example.org/a' }]);
+  });
+
   it('drops the workspace of a command job as soon as its result is accepted', async () => {
     const w = world({ script: { end: { kind: 'finish', at_ms: 1_000, message: 'built' } } });
     const job = w.submit(commandJob(project, keys));
@@ -849,7 +875,10 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     const status = openStatus(w.node.jobs.status(project.id, late.job_id), project.secrets);
     expect(status.state).toBe('leased');
     expect(status.worker?.progress).toMatchObject({ phase: 'starting', tail: expect.stringMatching(/waiting for fake: rate limited by its provider/) });
-    expect(explain(status, null, null).summary).toMatch(/the work has not started yet: waiting for fake: rate limited/);
+    // Why is the donor's to say: since task 70 it is under `donor_said`, never in the bridge's own words.
+    const told = explain(status, null, null);
+    expect(told.summary).toMatch(/the work has not started yet\. The donor says why under donor_said/);
+    expect(told.donor_said).toMatch(/waiting for fake: rate limited/);
 
     await w.clock.advanceAsync(300_000);
     expect(w.runner.runs).toHaveLength(2);

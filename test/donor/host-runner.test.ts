@@ -245,6 +245,54 @@ describe('disk workspaces: nothing grows for ever', () => {
     expect(workspaces.evict()).toEqual([hash(1)]);
   });
 
+  it('a donor that starts again removes what an earlier one was fetching into the cache, and leaves the inputs', async () => {
+    const dir = root();
+    const store = blobs({ a: bytes(1) });
+    const before = new DiskWorkspaces({ root: dir, blobs: store.source, random: systemRandom });
+    await before.cached(project.id, hash(1), 100);
+    const half = join(cacheDir(dir), `${hash(2)}.${'0'.repeat(16)}.tmp`);
+    writeFileSync(half, bytes(2));
+    for (const scratch of [`.arc-${'a'.repeat(12)}-Xy12Zw`, `.git-${'b'.repeat(12)}-Xy12Zw`]) {
+      mkdirSync(join(dir, 'cache', scratch, 'tree'), { recursive: true });
+      writeFileSync(join(dir, 'cache', scratch, 'tree', 'file'), bytes(3));
+    }
+    new DiskWorkspaces({ root: dir, blobs: store.source, random: systemRandom });
+    expect(readdirSync(join(dir, 'cache'))).toEqual([cacheDir(dir).slice(join(dir, 'cache').length + 1)]);
+    expect(readdirSync(cacheDir(dir))).toEqual([hash(1)]);
+  });
+
+  it('what is being fetched counts in the cap of the cache, and is not what goes', async () => {
+    const dir = root();
+    const store = blobs({ a: bytes(1), b: bytes(2) });
+    const workspaces = new DiskWorkspaces({ root: dir, blobs: store.source, random: systemRandom, cacheBytes: 250 });
+    await workspaces.cached(project.id, hash(1), 100);
+    // Another input on its way, as its fetch leaves it until it is whole.
+    const coming = join(cacheDir(dir), `${hash(3)}.${'0'.repeat(16)}.tmp`);
+    writeFileSync(coming, bytes(3));
+    await workspaces.cached(project.id, hash(2), 100);
+    expect(cacheOf(dir)).toEqual([hash(2), `${hash(3)}.${'0'.repeat(16)}.tmp`].sort());
+  });
+
+  it('a job stopped while its inputs come fetches no more of them', async () => {
+    const [one, two] = [bytes(1), bytes(2)];
+    const asked: string[] = [];
+    const slow: BlobSource = (_project, sha256) => {
+      asked.push(sha256);
+      return new Promise((resolve) => systemClock.after(150, () => resolve(sha256 === hash(1) ? one : two)));
+    };
+    const workspaces = new DiskWorkspaces({ root: root(), blobs: slow, random: systemRandom });
+    const runner = new HostRunner({ clock: systemClock });
+    const target = job("console.log('ok')", { inputs: [input('one.bin', one), input('two.bin', two)] });
+    const space = workspaces.create(target.job_id);
+    const handle = runner.run(target, space, () => undefined);
+    await sleep(50);
+    handle.stop();
+    expect(await within(handle.outcome)).toMatchObject({ kind: 'stopped' });
+    await sleep(500);
+    expect(asked).toEqual([hash(1)]);
+    expect(existsSync(join(space.work, 'two.bin'))).toBe(false);
+  });
+
   it('a donor that starts again clears the job folders of its last run, and forgets their sessions', () => {
     const dir = root();
     const before = new DiskWorkspaces({ root: dir, blobs: blobs().source, random: systemRandom });

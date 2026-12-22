@@ -426,6 +426,46 @@ describe('the ledger on disk', () => {
     expect(existsSync(join(dir, 'work', 'b'.repeat(32)))).toBe(false);
   });
 
+  it('a record of a job begun that cannot be read still says the job was begun', () => {
+    const dir = tempDir();
+    const problems: string[] = [];
+    const ledger = new DiskLedger(dir, (text) => problems.push(text));
+    ledger.see({ job_id: 'a'.repeat(32), sha256: 'x', until_ms: 5 });
+    ledger.see({ job_id: 'b'.repeat(32), sha256: 'y', until_ms: 6, starts: 1 });
+    writeFileSync(join(dir, 'seen', 'b'.repeat(32)), '');
+    expect(ledger.seen()).toEqual([
+      { job_id: 'a'.repeat(32), sha256: 'x', until_ms: 5 },
+      { job_id: 'b'.repeat(32), sha256: '', until_ms: 0, unreadable: true },
+    ]);
+    expect(problems).toHaveLength(1);
+  });
+
+  it('a job whose record cannot be read is refused when handed back, not begun again, and its record is whole again', async () => {
+    const dir = tempDir();
+    const unread: string[] = [];
+    const w = world(() => new DiskLedger(dir, (text) => unread.push(text)));
+    // Two attempts: with its record forgotten, or read as cut short, it would run a second time.
+    const job = w.submit(commandJob(project, keys, { attempts: 2 }));
+    w.start();
+    await w.clock.advanceAsync(5_000);
+    w.stop();
+    writeFileSync(join(dir, 'seen', job.job_id), '{"job_id":');
+    w.offered.push({ lease_id: 'e'.repeat(32), deadline_ms: 0, job: job.envelope });
+    const sent: string[] = [];
+    const result = w.direct.result.bind(w.direct);
+    w.direct.result = (leaseId, envelope) => {
+      const payload = clearResult(envelope, project);
+      sent.push(`${leaseId[0]} ${payload.status} ${payload.reason}: ${payload.message}`);
+      return result(leaseId, envelope);
+    };
+    w.start();
+    await w.clock.advanceAsync(30_000);
+    expect(w.runs).toHaveLength(1);
+    expect(sent).toEqual([expect.stringMatching(/^e failed donor_error: this donor began the job before/)]);
+    expect(unread).toEqual([expect.stringContaining('could not read')]);
+    expect(new DiskLedger(dir).seen()).toEqual([{ job_id: job.job_id, sha256: job.sha256, until_ms: expect.any(Number) }]);
+  });
+
   it('job folders the ledger names are spared at start, and can be opened again', () => {
     const root = tempDir();
     const make = () => new DiskWorkspaces({ root, blobs: () => Promise.reject(new Error('none')), random: systemRandom });

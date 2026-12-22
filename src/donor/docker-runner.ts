@@ -19,7 +19,7 @@
 //
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
@@ -50,6 +50,8 @@ export interface DockerRunnerOptions {
   egress?: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
   /** Agent CLIs this donor drives. Without one, agent jobs end `crashed`. */
   adapters?: AgentAdapter[];
+  /** Told what docker itself said when it failed, for the donor's log: never sent to a project. */
+  onProblem?: (text: string) => void;
 }
 
 /** node:24-alpine, for amd64 and arm64: small, and it runs the relay as it is written. */
@@ -122,6 +124,8 @@ export class DockerRunner implements Runner {
       // The default image of the way out is nobody's guest either, listed or not.
       policy: () => ({ relay_image: DEFAULT_RELAY_IMAGE, ...this.policy() }),
       docker: (args) => this.call(args),
+      freeBytes: () => this.freeBytes(),
+      ...(options.onProblem === undefined ? {} : { log: options.onProblem }),
     });
   }
 
@@ -172,7 +176,7 @@ export class DockerRunner implements Runner {
       const fetched = <T extends RunOutcome>(outcome: T): T => ({ ...outcome, fetch_ms });
       let fetch_ms = 0;
       try {
-        if (followup === undefined) await workspace.stage(job);
+        if (followup === undefined) await workspace.stage(job, () => stopped);
       } catch (thrown) {
         fetch_ms = this.clock.nowMs() - from;
         const hash = thrown instanceof NectaryError && thrown.code === 'hash_mismatch';
@@ -188,7 +192,23 @@ export class DockerRunner implements Runner {
       let volumes: string[] = [];
       if (isGuestImage(job, policy)) {
         guest = image;
-        const taken = await this.guests.take(image, (args, print, timeoutMs) => (stopped ? Promise.resolve({ code: -1, stdout: '', stderr: 'stopped' }) : this.call(args, (child) => (current = child), print, null, timeoutMs)), onOutput);
+        const taken = await this.guests.take(
+          image,
+          (args, print, timeoutMs, killer) =>
+            stopped
+              ? Promise.resolve({ code: -1, stdout: '', stderr: 'stopped' })
+              : this.call(
+                  args,
+                  (child) => {
+                    current = child;
+                    killer?.(() => void child.kill('SIGKILL'));
+                  },
+                  print,
+                  null,
+                  timeoutMs,
+                ),
+          onOutput,
+        );
         fetch_ms = this.clock.nowMs() - from;
         if (stopped) return fetched({ kind: 'stopped' });
         if (taken.kind === 'refused') return fetched({ kind: 'refused', reason: 'policy_image', message: taken.why });
@@ -420,6 +440,25 @@ export class DockerRunner implements Runner {
   private leftovers(): string[] | null {
     const listed = spawnSync(this.docker, ['ps', '--all', '--quiet', '--filter', `label=${LABEL}=${this.root}`], { encoding: 'utf8', timeout: STUCK_MS });
     return listed.status === 0 ? listed.stdout.split('\n').filter((id) => id !== '') : null;
+  }
+
+  /** Where docker keeps its images, once asked; '' when it is not a folder of this machine (a docker in a machine of its own). */
+  private imageRoot: string | null = null;
+
+  /** What is free where docker keeps its images, or null when this machine cannot tell. */
+  private freeBytes(): number | null {
+    try {
+      if (this.imageRoot === null) {
+        const said = spawnSync(this.docker, ['info', '--format', '{{.DockerRootDir}}'], { encoding: 'utf8', timeout: STUCK_MS });
+        const root = said.status === 0 ? said.stdout.trim() : '';
+        this.imageRoot = root !== '' && existsSync(root) ? root : '';
+      }
+      if (this.imageRoot === '') return null;
+      const disk = statfsSync(this.imageRoot);
+      return disk.bavail * disk.bsize;
+    } catch {
+      return null;
+    }
   }
 
   private async state(name: string): Promise<State | null> {

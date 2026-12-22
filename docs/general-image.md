@@ -74,6 +74,11 @@ of the pull and disk. In the policy, all optional:
 | `image_registries` | `["docker.io", "ghcr.io"]` | where they may come from |
 | `max_image_bytes` | 10 GB | one image: as it travels, before the pull; on this disk, after |
 | `image_cache_bytes` | 30 GB | all of them on this disk; past it, the least used go |
+| `min_free_bytes` | 5 GB | a pull is not begun, and is stopped, with less than this free where docker keeps its images (not measured when docker runs in a machine of its own, as on a Mac) |
+| `max_pull_s` | 3600 | the longest one pull may take |
+
+An image that turns out over `max_image_bytes` once on the disk, or that docker cannot measure, is refused and removed
+when the last job that asked for it lets go. Why a pull failed is in the donor's own log: the project is told only that it did.
 
 A job that asks for a GPU, and an agent job, may name only what the owner lists. The donor removes only the images it
 pulled for such jobs.

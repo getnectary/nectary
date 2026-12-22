@@ -10,6 +10,7 @@ export * from './http-client.ts';
 export * from './disk-workspace.ts';
 export * from './host-runner.ts';
 export * from './docker-runner.ts';
+export * from './guest-images.ts';
 export * from './egress-proxy.ts';
 export * from './credential-proxy.ts';
 export { Mux } from './relay.ts';

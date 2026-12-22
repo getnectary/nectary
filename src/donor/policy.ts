@@ -44,6 +44,10 @@ export interface Policy {
   max_image_bytes?: number;
   /** Most bytes they may take together on this disk; past it the least used go. Default 30 GB. */
   image_cache_bytes?: number;
+  /** A pull of such an image is stopped when less than this is free where docker keeps its images. Default 5 GB. */
+  min_free_bytes?: number;
+  /** The longest a pull of such an image may take. Default an hour. */
+  max_pull_s?: number;
   /** `false`: a donor that starts does not build the general image, and `images` is as its owner wrote it. */
   general_image?: boolean;
   /**
@@ -91,6 +95,8 @@ export interface Policy {
 export const DEFAULT_IMAGE_REGISTRIES = ['docker.io', 'ghcr.io'];
 export const DEFAULT_MAX_IMAGE_BYTES = 10_000_000_000;
 export const DEFAULT_IMAGE_CACHE_BYTES = 30_000_000_000;
+export const DEFAULT_MIN_FREE_BYTES = 5_000_000_000;
+export const DEFAULT_MAX_PULL_S = 3600;
 
 /** It becomes an argument of an agent CLI: a name, never something that reads as an option or a path out. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
@@ -254,6 +260,8 @@ const PolicySchema = z.object({
   image_registries: z.array(z.string().regex(/^[a-z0-9.-]+(:\d+)?$/, 'a registry, by its host: docker.io')).optional(),
   max_image_bytes: z.number().int().positive().optional(),
   image_cache_bytes: z.number().int().positive().optional(),
+  min_free_bytes: z.number().int().nonnegative().optional(),
+  max_pull_s: z.number().int().positive().optional(),
   resources: z.object({
     cpu: z.number().int().positive(),
     memory_mb: z.number().int().positive(),

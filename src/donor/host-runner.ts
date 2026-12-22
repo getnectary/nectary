@@ -113,7 +113,7 @@ export class HostRunner implements Runner {
         onOutput('nectary: fetching inputs\n');
         const fetchFrom = this.clock.nowMs();
         try {
-          await space.stage(job);
+          await space.stage(job, () => stopped);
           fetchMs = this.clock.nowMs() - fetchFrom;
         } catch (thrown) {
           fetchMs = this.clock.nowMs() - fetchFrom;
