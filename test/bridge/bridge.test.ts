@@ -727,6 +727,24 @@ describe('bridge: a donor taken out while it runs', () => {
     expect(w.store.listJobs(project.id)).toHaveLength(1);
   });
 
+  it('does not make a job again for a result of another job that the node files under it', async () => {
+    const w = editable();
+    const a = w.donor({ key: donorA });
+    const other = await w.during(w.bridge.start({ run: BUILD }), 90_000);
+    const [ofOther] = w.store.listResults(project.id, other.job_id);
+    a.donor.stop();
+    w.accept([donorB.id]);
+    await w.bridge.workers();
+    w.donor({ key: donorB });
+    const { job_id } = await w.during(w.bridge.start({ run: BUILD }), 90_000);
+    expect((await w.bridge.result(job_id)).donor).toBe(donorB.id);
+    // Signed by the donor taken out, well and truly, but for the other job.
+    w.store.putResult({ ...ofOther!, job_id, lease_id: 'filed-here-by-the-node' });
+    expect((await w.bridge.status(job_id)).restarted_as).toBeUndefined();
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+    expect((await w.bridge.result(job_id)).set_aside).toHaveLength(1);
+  });
+
   it('names only the donors accepted now in a new job, and starts none when there are none', async () => {
     const w = editable();
     w.accept([donorB.id]);

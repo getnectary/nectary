@@ -65,6 +65,8 @@ export interface BridgeOptions {
    * the results of its jobs and carries them on. Without one it forgets them when it stops.
    */
   journal?: Journal;
+  /** Told of what went wrong and is gone on from, for the bridge's log. */
+  onProblem?: (text: string) => void;
 }
 
 /** A lost donor must not end a job the queen never hears about again: two more donors may try. */
@@ -136,6 +138,11 @@ export interface ResultView {
   reason?: SealedReason;
   /** Why it did not end `done`, in plain words. */
   summary: string;
+  /**
+   * Other results the node holds for the job that were not used, and why each: one that does not
+   * verify, or of a donor the project does not accept. This result is not one of them.
+   */
+  set_aside?: string[];
   message: string;
   exit_code?: number;
   files: Array<{ name: string; size: number; sha256: string }>;
@@ -242,6 +249,8 @@ interface Verified {
   sha256: string;
   /** The sealed blob of each file of the result, by name. */
   refs: Map<string, BlobRef>;
+  /** Why each other stored result of the job was left aside, in the bridge's words. */
+  aside: string[];
 }
 
 export class Bridge {
@@ -262,11 +271,17 @@ export class Bridge {
   private readonly bornAtMs: number;
   private readonly expiresInMs: number;
   private readonly journal: Journal | null;
+  private readonly onProblem: (text: string) => void;
 
   private readonly started = new Map<string, Started>();
   private readonly requests = new Map<string, Started>();
   /** Jobs closed here or by another bridge on the journal, newest last. */
   private forgotten: string[] = [];
+  /**
+   * Entries of the journal this bridge could not check, as they were found: said once, used for
+   * nothing, and written back as they are, so that one bad record costs neither the others nor itself.
+   */
+  private readonly unread = new Map<string, SavedJob>();
   /** The project's event cursor, as far as any call has read it. */
   private cursor = 0;
 
@@ -288,6 +303,7 @@ export class Bridge {
     this.bornAtMs = this.clock.nowMs();
     this.expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRES_IN_MS;
     this.journal = options.journal ?? null;
+    this.onProblem = options.onProblem ?? (() => undefined);
     const saved = this.journal?.read() ?? null;
     if (saved !== null) this.absorb(saved);
   }
@@ -453,6 +469,8 @@ export class Bridge {
     try {
       const opened = open(last);
       if (opened.kind !== 'result' && opened.kind !== 'sealed_result') return;
+      // Of this very job: a result of another one, stored under this, says nothing of who ended it.
+      if (opened.payload.job_id !== job.job_id || opened.payload.job_sha256 !== entry.sha256) return;
       ({ donor } = opened.payload);
     } catch {
       // Altered on the way: `result` says so, and it is no reason for a new job.
@@ -605,7 +623,14 @@ export class Bridge {
       job_id: result.job_id,
       seq: result.seq,
       status: result.status,
-      summary: [result.reason === undefined ? 'Done.' : `${result.status}: ${reasonWords(result.reason)}.`, timeWords(result)].filter((part) => part !== '').join(' '),
+      summary: [
+        result.reason === undefined ? 'Done.' : `${result.status}: ${reasonWords(result.reason)}.`,
+        timeWords(result),
+        latest.aside.length === 0 ? '' : `${latest.aside.length} other stored result(s) of the job did not verify and were left aside: see set_aside.`,
+      ]
+        .filter((part) => part !== '')
+        .join(' '),
+      ...(latest.aside.length === 0 ? {} : { set_aside: latest.aside }),
       message: result.message,
       files: result.files,
       refs: result.refs,
@@ -689,24 +714,55 @@ export class Bridge {
   }
 
   /**
-   * The highest-seq result, the last to arrive among equals. Every stored result is checked, not
-   * only that one: a node that alters any of them is a node not to believe.
+   * The highest-seq result that verifies, the last to arrive among equals. Each stored result is
+   * checked by itself: one that does not verify, or is of a donor the project does not accept, is
+   * left aside and named, and does not hide the work of another. With none that verifies, the first
+   * fault is the answer; and so is the last one while the latest follow-up sent has no result that
+   * verifies.
    */
   private async latest(entry: Started, limitMs = this.readMs): Promise<Verified | null> {
     const envelopes = await this.call('read the results', () => this.link.results(entry.job.job_id), limitMs);
-    let best: Verified | null = null;
+    let best: Omit<Verified, 'aside'> | null = null;
+    const faults: NectaryError[] = [];
     for (const envelope of envelopes) {
-      const verified = this.verify(entry, envelope);
+      let verified: Omit<Verified, 'aside'>;
+      try {
+        verified = this.verify(entry, envelope);
+      } catch (thrown) {
+        if (!(thrown instanceof NectaryError)) throw thrown;
+        faults.push(thrown);
+        continue;
+      }
       if (best === null || verified.payload.seq >= best.payload.seq) best = verified;
     }
-    return best;
+    if (best === null) {
+      if (faults.length > 0) throw faults[0]!;
+      return null;
+    }
+    // A turn this project asked for, with no answer that verifies and one that does not: the older
+    // result is not handed over as if it were the answer.
+    const asked = Math.max(0, ...entry.followups.keys());
+    if (faults.length > 0 && best.payload.seq < asked) throw faults.at(-1)!;
+    return { ...best, aside: faults.map((fault) => `${fault.code}: ${fault.message}`) };
   }
 
-  private verify(entry: Started, envelope: Envelope): Verified {
+  /** Whether this project sent follow-up `seq` of the job, by this bridge or another on its journal. */
+  private sent(entry: Started, seq: number): boolean {
+    const known = () => entry.followups.has(seq) || [...entry.restarts.keys()].some((key) => key.startsWith(`${seq}\u0000`));
+    if (known()) return true;
+    this.reload();
+    return known();
+  }
+
+  private verify(entry: Started, envelope: Envelope): Omit<Verified, 'aside'> {
     const opened = openResult(envelope, this.secrets.jobKey(entry.job.job_id), entry.clear);
     const { payload, sha256, refs } = opened;
     if (payload.job_id !== entry.job.job_id || payload.job_sha256 !== entry.sha256) {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another job');
+    }
+    // A result past the first answers a follow-up: one nobody sent is a donor's own turn, and the highest seq would win.
+    if (payload.seq > 0 && !this.sent(entry, payload.seq)) {
+      throw new NectaryError('hash_mismatch', `a result answers follow-up ${payload.seq} of the job, which this project never sent`);
     }
     // Every message of a job names the one before it: a result answers the follow-up sent with its seq.
     const sent = entry.followups.get(payload.seq);
@@ -997,6 +1053,7 @@ export class Bridge {
       if (entry.restartedAs !== undefined) job.restarted_as = entry.restartedAs;
       return job;
     });
+    jobs.push(...this.unread.values());
     const requests = [...this.requests.entries()].map(([request_id, entry]) => ({ request_id, job_id: entry.job.job_id }));
     return { version: 1, jobs, requests, forgotten: [...this.forgotten] };
   }
@@ -1009,15 +1066,51 @@ export class Bridge {
    * journal is a file anyone with access could edit.
    */
   private absorb(saved: SavedState): void {
-    const closedThere = saved.jobs.filter((job) => job.closed === true).map((job) => jobIdOf(job.envelope));
+    const closedThere = saved.jobs.filter((job) => job.closed === true).flatMap((job) => jobIdOr(job.envelope));
     // What the other bridge forgot and this one did not goes before this one's own, which are newer.
     const theirs = [...new Set([...(saved.forgotten ?? []), ...closedThere])].filter((jobId) => !this.forgotten.includes(jobId));
     for (const jobId of theirs) this.drop(jobId);
     this.forgotten = [...theirs, ...this.forgotten].slice(-MAX_FORGOTTEN);
     const gone = new Set(this.forgotten);
     for (const job of saved.jobs) {
+      try {
+        this.absorbJob(job, gone);
+      } catch (thrown) {
+        // A journal of another project is the wrong key or the wrong directory, not a bad record: nothing is written into it.
+        if (thrown instanceof NectaryError && thrown.details.project !== undefined) throw thrown;
+        this.setAside(job, thrown);
+      }
+    }
+    for (const job of saved.jobs) {
+      const entry = this.unread.has(JSON.stringify(job)) ? undefined : this.started.get(jobIdOf(job.envelope));
+      if (entry === undefined) continue;
+      for (const successor of job.successors) {
+        const next = this.started.get(successor.job_id);
+        if (next !== undefined && !entry.successors.has(successor.key)) entry.successors.set(successor.key, next);
+      }
+    }
+    for (const request of saved.requests) {
+      const entry = this.started.get(request.job_id);
+      if (entry !== undefined && !this.requests.has(request.request_id)) this.requests.set(request.request_id, entry);
+    }
+  }
+
+  /** Keeps an entry that could not be checked as it is, and says so once: the bridge goes on with the rest. */
+  private setAside(job: SavedJob, thrown: unknown): void {
+    const key = JSON.stringify(job);
+    if (this.unread.has(key)) return;
+    this.unread.set(key, job);
+    // Unsigned and unchecked: only to name it.
+    const named = /"job_id":"([0-9a-f]{32})"/.exec(Buffer.from(String(job?.envelope?.payload ?? ''), 'base64url').toString('utf8'))?.[1];
+    const why = thrown instanceof NectaryError ? `${thrown.code}: ${thrown.message}` : 'it is not an entry of a journal';
+    this.onProblem(`job ${named ?? '(unknown)'} of the journal could not be checked and is left aside (${why}); the other jobs go on, and its entry stays in the journal as it is`);
+  }
+
+  /** One saved job, checked again: a journal is a file anyone with access could edit. Throws for one that does not hold. */
+  private absorbJob(job: SavedJob, gone: ReadonlySet<string>): void {
+    {
       const head = jobHeadOf(job.envelope);
-      if (gone.has(head.job_id)) continue;
+      if (gone.has(head.job_id)) return;
       if (head.project !== this.key.id || job.envelope.key !== this.key.id) {
         throw new NectaryError('bad_request', `the journal holds job ${head.job_id} of another project`, {
           details: { job_id: head.job_id, project: head.project },
@@ -1029,6 +1122,8 @@ export class Bridge {
           details: { job_id: payload.job_id, project: payload.project },
         });
       }
+      // Before anything of the entry is taken: a job is known whole or left aside whole.
+      for (const followup of job.followups) checkFollowup(followup.envelope);
       let entry = this.started.get(payload.job_id);
       if (entry === undefined) {
         const blobs = new Map<string, Body>();
@@ -1041,7 +1136,6 @@ export class Bridge {
       }
       for (const restart of job.restarts) if (!entry.restarts.has(restart.key)) entry.restarts.set(restart.key, restart.answer);
       for (const followup of job.followups) {
-        checkFollowup(followup.envelope);
         const taken = entry.restarts.has(`${followup.seq}\u0000${followup.text}`);
         if (!taken && !entry.followups.has(followup.seq)) entry.followups.set(followup.seq, { text: followup.text, envelope: followup.envelope });
       }
@@ -1050,18 +1144,6 @@ export class Bridge {
         if (entry.followups.get(seq)?.text === key.slice(key.indexOf('\u0000') + 1)) entry.followups.delete(seq);
       }
       if (entry.restartedAs === undefined && job.restarted_as !== undefined) entry.restartedAs = job.restarted_as;
-    }
-    for (const job of saved.jobs) {
-      const entry = this.started.get(jobIdOf(job.envelope));
-      if (entry === undefined) continue;
-      for (const successor of job.successors) {
-        const next = this.started.get(successor.job_id);
-        if (next !== undefined && !entry.successors.has(successor.key)) entry.successors.set(successor.key, next);
-      }
-    }
-    for (const request of saved.requests) {
-      const entry = this.started.get(request.job_id);
-      if (entry !== undefined && !this.requests.has(request.request_id)) this.requests.set(request.request_id, entry);
     }
   }
 
@@ -1158,6 +1240,15 @@ export class Bridge {
         },
       );
     });
+  }
+}
+
+/** The job an envelope of the journal says it is, or none when it cannot be read: such an entry is dealt with where it is checked. */
+function jobIdOr(envelope: Envelope): string[] {
+  try {
+    return [jobIdOf(envelope)];
+  } catch {
+    return [];
   }
 }
 

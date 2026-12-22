@@ -64,7 +64,8 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
     ...(watched === null ? {} : { newDonors: () => watched.poll() }),
     clock: systemClock,
     random: systemRandom,
-    journal: new DirJournal(join(values.dir, 'journal')),
+    journal: new DirJournal(join(values.dir, 'journal'), { say: (text) => void process.stderr.write(`${text}\n`) }),
+    onProblem: (text) => void process.stderr.write(`${text}\n`),
   });
   return { bridge, project: key.id, own: [resolve(values.dir), resolve(keyFile)] };
 }

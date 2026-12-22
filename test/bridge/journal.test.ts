@@ -133,17 +133,19 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     expect(journal.writes).toBe(writes + 1);
   });
 
-  it('refuses a journal that holds another project\'s jobs, or an envelope that no longer verifies', async () => {
+  it('refuses a journal that holds another project\'s jobs, and leaves aside an envelope that no longer verifies', async () => {
     const journal = new MemoryJournal();
     const w = world({ journal });
-    await w.bridge.start({ run: SUMMARISE });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
     expect(await codeOf(() => w.bridgeOver(journal, otherProject))).toBe('bad_request');
 
     const tampered = journal.read()!;
     const envelope = tampered.jobs[0]!.envelope;
     envelope.sig = envelope.sig.startsWith('A') ? `B${envelope.sig.slice(1)}` : `A${envelope.sig.slice(1)}`;
     journal.write(tampered);
-    expect(await codeOf(() => w.bridgeOver(journal))).toBe('bad_signature');
+    const again = w.bridgeOver(journal);
+    expect(await codeOf(again.result(job_id))).toBe('not_found');
+    expect(journal.read()!.jobs).toHaveLength(1);
   });
 
   it('a directory journal with no state yet starts empty, and an unknown version is refused', () => {
@@ -238,11 +240,32 @@ describe('bridge journal: two bridges on one directory', () => {
     expect(readdirSync(dir).sort()).toEqual(['blobs', 'state.json']);
   });
 
-  it('says unavailable when another live bridge holds the lock past the wait', () => {
+  it('says unavailable when other bridges keep the lock past twice the wait, each hold a new one', () => {
     const dir = journalDir();
     const journal = new DirJournal(dir, { lockWaitMs: 30 });
-    writeFileSync(join(dir, 'state.lock'), String(process.pid));
-    return expect(codeOf(() => journal.locked(() => 'never'))).resolves.toBe('unavailable');
+    const lock = join(dir, 'state.lock');
+    writeFileSync(lock, String(process.pid));
+    // Another lock each few polls, as bridges that take turns would leave: never the same one for the whole wait.
+    const busy = setInterval(() => {
+      rmSync(lock, { force: true });
+      writeFileSync(lock, String(process.pid));
+    }, 1);
+    // The wait is synchronous: the other bridges are other processes. Here one stands in for them from inside the hold.
+    let turns = 0;
+    const real = Atomics.wait;
+    Atomics.wait = ((...args: Parameters<typeof Atomics.wait>) => {
+      turns += 1;
+      if (turns % 3 === 0) {
+        rmSync(lock, { force: true });
+        writeFileSync(`${lock}.${turns}`, String(process.pid));
+        writeFileSync(lock, String(process.pid));
+      }
+      return real(...args);
+    }) as typeof Atomics.wait;
+    clearInterval(busy);
+    return expect(codeOf(() => journal.locked(() => 'never')))
+      .resolves.toBe('unavailable')
+      .finally(() => (Atomics.wait = real));
   });
 
   it('a nested hold joins the outer one', () => {

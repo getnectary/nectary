@@ -5,7 +5,7 @@
 // Two bridges may share one journal (two queen sessions in one repo). Each change is made under
 // the journal's lock, on what is on disk at that moment, so neither drops what the other wrote.
 
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { NectaryError, sha256Hex, type Envelope } from '../protocol/index.ts';
 import { fileBody, FileWriter, type Body } from '../node/index.ts';
@@ -137,12 +137,17 @@ const LOCK_POLL_MS = 5;
 export class DirJournal implements Journal {
   readonly dir: string;
   private readonly lockWaitMs: number;
+  private readonly say: (text: string) => void;
   private depth = 0;
   private drafts = 0;
+  /** The lock file this journal made and holds, as the disk numbers it; null when it holds none. */
+  private held: number | null = null;
 
-  constructor(dir: string, options: { lockWaitMs?: number } = {}) {
+  /** `say` is told of what was wrong on the disk and was gone on from. */
+  constructor(dir: string, options: { lockWaitMs?: number; say?: (text: string) => void } = {}) {
     this.dir = dir;
     this.lockWaitMs = options.lockWaitMs ?? LOCK_WAIT_MS;
+    this.say = options.say ?? (() => undefined);
     mkdirSync(join(dir, BLOB_DIR), { recursive: true, mode: 0o700 });
     for (const name of readdirSync(join(dir, BLOB_DIR))) {
       const pid = DRAFT.exec(name)?.[1];
@@ -152,8 +157,10 @@ export class DirJournal implements Journal {
 
   /**
    * The lock is a file made with O_EXCL that holds the holder's pid. One whose process is gone is
-   * stale (a bridge killed mid-write) and is taken over. The wait is a real one: bridges are
-   * separate processes, and the hold is a few file operations long.
+   * stale (a bridge killed mid-write) and is taken over; so is one that stayed the very same file for
+   * the whole wait, whatever its pid: a hold is a few file operations long, and a pid may by now be
+   * another program's. The wait is a real one: bridges are separate processes. A holder whose lock
+   * was taken from it writes nothing (`write`).
    */
   locked<T>(fn: () => T): T {
     if (this.depth > 0) {
@@ -165,45 +172,82 @@ export class DirJournal implements Journal {
       }
     }
     const path = join(this.dir, LOCK_FILE);
-    this.acquire(path);
+    this.held = this.acquire(path);
     this.depth = 1;
     try {
       return fn();
     } finally {
       this.depth = 0;
-      rmSync(path, { force: true });
+      // Only its own: one taken over in the meantime is another's now.
+      if (inoOf(path) === this.held) rmSync(path, { force: true });
+      this.held = null;
     }
   }
 
   /** Waits by polls, not by reading the clock: the count of polls bounds the wait. */
-  private acquire(path: string): void {
+  private acquire(path: string): number {
     const polls = Math.max(1, Math.ceil(this.lockWaitMs / LOCK_POLL_MS));
     let emptyFor = 0;
+    let seen: number | null = null;
+    let sameFor = 0;
     for (let poll = 0; ; poll += 1) {
       try {
         const fd = openSync(path, 'wx', 0o600);
-        writeSync(fd, String(process.pid));
-        closeSync(fd);
-        return;
+        try {
+          writeSync(fd, String(process.pid));
+          return fstatSync(fd).ino;
+        } finally {
+          closeSync(fd);
+        }
       } catch (thrown) {
         if ((thrown as NodeJS.ErrnoException).code !== 'EEXIST') throw thrown;
       }
       const holder = holderOf(path);
+      const ino = inoOf(path);
       emptyFor = holder === 'empty' ? emptyFor + 1 : 0;
+      sameFor = ino !== null && ino === seen ? sameFor + 1 : 0;
+      seen = ino;
       // A file with no pid for a second: its maker died between making it and writing to it.
-      if (holder === 'gone' || emptyFor * LOCK_POLL_MS > 1_000) {
-        try {
-          unlinkSync(path);
-        } catch {
-          // Another bridge took it over first: try again like anyone else.
-        }
+      const dead = holder === 'gone' || emptyFor * LOCK_POLL_MS > 1_000;
+      // The very same lock through the whole wait: no bridge holds one that long, so its pid is another program's now, or its bridge is stuck.
+      const stuck = !dead && sameFor >= polls;
+      if ((dead || stuck) && ino !== null) {
+        if (this.steal(path, ino) && stuck) this.say(`the lock of the bridge journal ${this.dir} was held for over ${this.lockWaitMs} ms by a process that is no bridge at work: taken over`);
+        seen = null;
+        sameFor = 0;
         continue;
       }
-      if (poll >= polls) {
-        throw new NectaryError('unavailable', `the bridge journal ${this.dir} stays locked by another bridge (${path})`);
+      if (poll >= 2 * polls) {
+        throw new NectaryError('unavailable', `the bridge journal ${this.dir} stays locked by other bridges (${path})`);
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
     }
+  }
+
+  /**
+   * Takes the lock file numbered `ino` away. Two bridges that both found it stale cannot both do it,
+   * and neither takes a lock made since: the file is moved to a name of this process's own in one
+   * step, looked at there, and put back if it is not the one that was found.
+   */
+  private steal(path: string, ino: number): boolean {
+    const mine = `${path}.${process.pid}.stale`;
+    try {
+      renameSync(path, mine);
+    } catch {
+      // Another bridge took it first.
+      return false;
+    }
+    if (inoOf(mine) === ino) {
+      rmSync(mine, { force: true });
+      return true;
+    }
+    try {
+      linkSync(mine, path);
+    } catch {
+      // A third made its own lock in that instant: it holds, and the one moved away has lost its hold (`write` refuses it).
+    }
+    rmSync(mine, { force: true });
+    return false;
   }
 
   read(): SavedState | null {
@@ -214,15 +258,47 @@ export class DirJournal implements Journal {
       if ((thrown as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw thrown;
     }
-    const state = JSON.parse(text) as SavedState;
+    let state: SavedState;
+    try {
+      state = JSON.parse(text) as SavedState;
+      if (typeof state !== 'object' || state === null || !Array.isArray(state.jobs) || !Array.isArray(state.requests)) throw new Error('not a state');
+    } catch {
+      // Cut short by a crash, or edited: kept under another name for whoever wants to look, and the bridge starts without it.
+      return this.setAside();
+    }
     if (state.version !== 1) throw new Error(`${join(this.dir, STATE_FILE)} has version ${String(state.version)}, not 1`);
     return state;
   }
 
-  write(state: SavedState): void {
+  private setAside(): null {
     const path = join(this.dir, STATE_FILE);
-    const temp = `${path}.tmp`;
-    writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+    let aside = `${path}.unreadable`;
+    for (let n = 2; existsSync(aside); n += 1) aside = `${path}.unreadable-${n}`;
+    try {
+      renameSync(path, aside);
+      this.say(`the bridge journal ${path} could not be read and was moved to ${aside}: the bridge goes on without the jobs it listed`);
+    } catch {
+      // Another bridge moved it first.
+    }
+    return null;
+  }
+
+  write(state: SavedState): void {
+    const lock = join(this.dir, LOCK_FILE);
+    if (this.depth > 0 && inoOf(lock) !== this.held) {
+      throw new NectaryError('unavailable', `the lock of the bridge journal ${this.dir} was taken from this bridge while it held it: nothing was written, try again`);
+    }
+    const path = join(this.dir, STATE_FILE);
+    const temp = `${path}.${process.pid}.tmp`;
+    const fd = openSync(temp, 'w', 0o600);
+    try {
+      const bytes = Buffer.from(JSON.stringify(state));
+      for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
+      // On the disk before it takes the name: a power cut leaves the state of before or this one, never an empty file.
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(temp, path);
   }
 
@@ -268,6 +344,15 @@ export class DirJournal implements Journal {
   private blobPath(sha256: string): string {
     if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error(`not a sha256: ${sha256}`);
     return join(this.dir, BLOB_DIR, sha256);
+  }
+}
+
+/** The number the disk gives the file at `path`, or null when there is none. */
+function inoOf(path: string): number | null {
+  try {
+    return statSync(path).ino;
+  } catch {
+    return null;
   }
 }
 
