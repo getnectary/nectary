@@ -13,12 +13,11 @@
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { readFileSync } from 'node:fs';
-import type { ParseArgsConfig } from 'node:util';
 import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Store } from '../node/index.ts';
 import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, flags, isMain, onCrash, onSignal } from './common.ts';
+import { fail, flags, isMain, onCrash, onSignal, type Options } from './common.ts';
 import { logEvents, nodeLines, nodeOverview } from './node-view.ts';
 import { openLive } from './screen.ts';
 
@@ -96,20 +95,20 @@ export function parseAdmitted(text: string): Admitted {
 }
 
 export const OPTIONS = {
-  listen: { type: 'string', default: '127.0.0.1:7070' },
-  project: { type: 'string', multiple: true, default: [] },
-  donor: { type: 'string', multiple: true, default: [] },
-  store: { type: 'string', default: 'nectary-node.db' },
-  admitted: { type: 'string' },
-  'admitted-every-ms': { type: 'string' },
-  plain: { type: 'boolean', default: false },
-  'public-url': { type: 'string', multiple: true, default: [] },
-  'tls-cert': { type: 'string' },
-  'tls-key': { type: 'string' },
-} as const satisfies ParseArgsConfig['options'];
+  listen: { type: 'string', default: '127.0.0.1:7070', value: '<host:port>', help: 'address to listen on (default 127.0.0.1:7070)' },
+  project: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a project to let in, repeatable' },
+  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a donor to let in, repeatable' },
+  store: { type: 'string', default: 'nectary-node.db', value: '<file>', help: 'SQLite file of the jobs, or :memory: to keep nothing (default nectary-node.db)' },
+  admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --donor' },
+  'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
+  plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
+  'public-url': { type: 'string', multiple: true, default: [], value: '<url>', help: 'URL donors and bridges reach the node at, if not the listen address, repeatable' },
+  'tls-cert': { type: 'string', value: '<file>', help: 'TLS certificate, with --tls-key; required to listen off loopback' },
+  'tls-key': { type: 'string', value: '<file>', help: 'private key of --tls-cert' },
+} as const satisfies Options;
 
 export async function main(argv: string[]): Promise<void> {
-  const values = flags(argv, OPTIONS);
+  const values = flags(argv, OPTIONS, 'node src/cli/node.ts');
   const match = /^(.+):(\d+)$/.exec(values.listen);
   if (match === null) fail('--listen takes host:port');
   const keys = [...values.project, ...values.donor];

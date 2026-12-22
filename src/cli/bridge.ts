@@ -10,17 +10,19 @@
 
 import { resolve } from 'node:path';
 import { serveMcp } from '../bridge/index.ts';
-import { flags, isMain, onSignal } from './common.ts';
+import { flags, isMain, onSignal, type Options } from './common.ts';
 import { DEFAULT_DIR, openBridge } from './project.ts';
 
+export const OPTIONS = {
+  node: { type: 'string', value: '<url>', help: 'the node to work through; if not given, the one saved in --dir' },
+  dir: { type: 'string', default: DEFAULT_DIR, value: '<dir>', help: `where the project keeps its key, journal, node and donors (default ${DEFAULT_DIR})` },
+  key: { type: 'string', value: '<file>', help: 'the project key, made if missing (default <dir>/project.key)' },
+  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a donor this project accepts, repeatable; if none, those saved in --dir' },
+  'allow-path': { type: 'string', multiple: true, default: [], value: '<dir>', help: 'one more directory get_file may save under, repeatable' },
+} as const satisfies Options;
+
 export async function main(argv: string[]): Promise<void> {
-  const values = flags(argv, {
-    node: { type: 'string' },
-    dir: { type: 'string', default: DEFAULT_DIR },
-    key: { type: 'string' },
-    donor: { type: 'string', multiple: true, default: [] },
-    'allow-path': { type: 'string', multiple: true, default: [] },
-  });
+  const values = flags(argv, OPTIONS, 'node src/cli/bridge.ts');
   const { bridge, project, own } = openBridge(values, true);
   // stdout carries MCP messages only; anything for a person goes to stderr.
   process.stderr.write(`nectary bridge for project ${project}\n`);

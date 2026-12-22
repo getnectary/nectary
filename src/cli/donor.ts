@@ -18,7 +18,6 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
-import type { ParseArgsConfig } from 'node:util';
 import {
   agentToolsFor,
   ANY_COMMAND,
@@ -54,7 +53,7 @@ import {
 import type { DonorBox, Job, KeyPair } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, flags, isMain, loadIdentity, onCrash, onSignal } from './common.ts';
+import { fail, flags, isMain, loadIdentity, onCrash, onSignal, type Options } from './common.ts';
 import { donorEventText, donorLines, watchLink } from './donor-view.ts';
 import { prepareImage } from './image.ts';
 import { openLive } from './screen.ts';
@@ -249,26 +248,26 @@ function readEnvFile(path: string | undefined): Record<string, string> {
 }
 
 export const OPTIONS = {
-  node: { type: 'string' },
-  key: { type: 'string', default: 'donor.key' },
-  policy: { type: 'string', default: 'policy.json' },
-  runner: { type: 'string' },
-  work: { type: 'string', default: 'nectary-work' },
-  claude: { type: 'string', default: 'claude' },
-  'claude-permission-mode': { type: 'string', default: 'acceptEdits' },
-  'claude-env': { type: 'string' },
-  'claude-config-dir': { type: 'string' },
-  kimi: { type: 'string', default: 'kimi' },
-  'kimi-env': { type: 'string' },
-  codex: { type: 'string', default: 'codex' },
-  'codex-env': { type: 'string' },
-  plain: { type: 'boolean', default: false },
-  'claim-every-ms': { type: 'string' },
-  'beat-every-ms': { type: 'string' },
-} as const satisfies ParseArgsConfig['options'];
+  node: { type: 'string', value: '<url>', help: 'the node to work through (required)' },
+  key: { type: 'string', default: 'donor.key', value: '<file>', help: 'the donor key, made if missing (default donor.key)' },
+  policy: { type: 'string', default: 'policy.json', value: '<file>', help: 'what this donor takes, and from whom (default policy.json)' },
+  runner: { type: 'string', value: '<module>', help: 'a module whose runner replaces the built-in one (tests use a fake)' },
+  work: { type: 'string', default: 'nectary-work', value: '<dir>', help: 'where jobs work, one folder each (default nectary-work)' },
+  claude: { type: 'string', default: 'claude', value: '<program>', help: 'the Claude Code CLI (default claude)' },
+  'claude-permission-mode': { type: 'string', default: 'acceptEdits', value: '<mode>', help: 'acceptEdits (default), bypassPermissions, default or plan' },
+  'claude-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the claude CLI gets' },
+  'claude-config-dir': { type: 'string', value: '<dir>', help: 'the claude login to use, if not the one in ~/.claude' },
+  kimi: { type: 'string', default: 'kimi', value: '<program>', help: 'the Kimi CLI (default kimi)' },
+  'kimi-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the kimi CLI gets' },
+  codex: { type: 'string', default: 'codex', value: '<program>', help: 'the Codex CLI (default codex)' },
+  'codex-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the codex CLI gets' },
+  plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
+  'claim-every-ms': { type: 'string', value: '<ms>', help: 'how often to ask the node for a job (default 15000)' },
+  'beat-every-ms': { type: 'string', value: '<ms>', help: 'how often to send a heartbeat for running jobs (default 20000)' },
+} as const satisfies Options;
 
 export async function main(argv: string[]): Promise<void> {
-  const values = flags(argv, OPTIONS);
+  const values = flags(argv, OPTIONS, 'node src/cli/donor.ts');
   if (values.node === undefined) fail('--node <url> is required');
   const { key, box } = loadIdentity(values.key, systemRandom);
   if (values.runner === undefined) {

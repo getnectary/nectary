@@ -2,13 +2,16 @@
 // wait here is bounded and measured in milliseconds of work.
 
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
+import { OPTIONS as BRIDGE_OPTIONS } from '../../src/cli/bridge.ts';
+import { OPTIONS as DONOR_OPTIONS } from '../../src/cli/donor.ts';
+import { OPTIONS as NODE_OPTIONS } from '../../src/cli/node.ts';
 import { DEFAULT_RELAY_IMAGE, HttpSession, NoReply } from '../../src/donor/index.ts';
 import { keyPairFromSeed, toHex } from '../../src/protocol/index.ts';
 import { standInDocker } from './stand-in-docker.ts';
@@ -124,9 +127,9 @@ async function startNode(dir: string, project: string, donor: string, listen = '
 
 describe('the start commands', () => {
   it.each([
-    ['bridge', ['--help'], "Unknown option '--help'"],
-    ['node', ['--help'], "Unknown option '--help'"],
-    ['donor', ['--help'], "Unknown option '--help'"],
+    ['bridge', ['--helpme'], "Unknown option '--helpme'"],
+    ['node', ['--helpme'], "Unknown option '--helpme'"],
+    ['donor', ['--helpme'], "Unknown option '--helpme'"],
     ['node', ['stray'], "Unexpected argument 'stray'"],
     // A message of several lines, as parseArgs words it.
     ['donor', ['--key', '--plain'], "Option '--key' argument is ambiguous"],
@@ -137,6 +140,33 @@ describe('the start commands', () => {
     // Node itself may warn on stderr before it.
     const lines = ran.stderr.trim().split('\n').filter((line) => !/ExperimentalWarning|--trace-warnings/.test(line));
     expect(lines).toEqual([expect.stringContaining(says)]);
+  });
+
+  it.each([
+    ['bridge', BRIDGE_OPTIONS],
+    ['node', NODE_OPTIONS],
+    ['donor', DONOR_OPTIONS],
+  ])('%s --help: prints one line of usage and one for each flag it takes, and exits 0', (command, options) => {
+    const ran = spawnSync(process.execPath, [CLI(command), '--help'], { encoding: 'utf8', timeout: 20_000 });
+    expect(ran.status).toBe(0);
+    const [first, ...rows] = ran.stdout.trimEnd().split('\n');
+    expect(first).toBe(`Usage: node src/cli/${command}.ts [flags]`);
+    // Every row names a flag and says something of it.
+    for (const row of rows) expect(row).toMatch(/^  --[a-z-]+( <[^>]+>)? {2,}\S/);
+    expect(rows.map((row) => row.trim().split(' ')[0]).sort()).toEqual([...Object.keys(options), 'help'].map((name) => `--${name}`).sort());
+  });
+
+  it.each([
+    ['bridge', ['--node', 'http://127.0.0.1:9', '--donor', 'x', '--help']],
+    ['node', ['--listen', 'nowhere', '--bogus', '--help']],
+    ['donor', ['--key', '--help']],
+  ])('%s %j: --help wins over the other flags, and nothing is started', (command, args) => {
+    const dir = workDir();
+    const ran = spawnSync(process.execPath, [CLI(command), ...args], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toMatch(/^Usage: /);
+    // No key, store or folder of state was made.
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it('node: starts on loopback, prints its URL, and exits 0 on SIGTERM', async () => {

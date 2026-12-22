@@ -5,7 +5,23 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { donorBoxFromSeed, keyPairFromSeed, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 
-export function flags<T extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: T) {
+/** A command's flags as parseArgs takes them, each with what `--help` says of it. */
+export type Options = Record<string, NonNullable<ParseArgsConfig['options']>[string] & { help: string; value?: string }>;
+
+function usage(command: string, options: Options): string {
+  const rows: Array<[string, string]> = Object.entries(options).map(([name, { value, help }]) => [value === undefined ? `--${name}` : `--${name} ${value}`, help]);
+  rows.push(['--help', 'print this and exit']);
+  const width = Math.max(...rows.map(([flag]) => flag.length));
+  return [`Usage: ${command} [flags]`, ...rows.map(([flag, help]) => `  ${flag.padEnd(width)}  ${help}`), ''].join('\n');
+}
+
+export function flags<T extends Options>(argv: string[], options: T, command: string) {
+  // Looked for before parsing, so that no other flag, right or wrong, stands in its way.
+  if (argv.includes('--help')) {
+    // Written at once: the exit must not cut off what a pipe has not taken yet.
+    writeSync(1, usage(command, options));
+    process.exit(0);
+  }
   try {
     return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
   } catch (error) {
