@@ -145,3 +145,109 @@ describe('what the node wrote', () => {
     expect(JSON.stringify(view)).not.toContain('IGNORE');
   });
 });
+
+describe('no call waits longer than it says', () => {
+  it('a wait the node asks for is cut to the longest of the retry rule, so status answers within its limit', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    let calls = 0;
+    const bridge = over(w, {
+      status: async () => {
+        calls += 1;
+        throw new NectaryError('rate_limited', 'slow down', { retryAfterS: 1e9 });
+      },
+    });
+    const from = w.clock.nowMs();
+    const failed = w.during(bridge.status(job_id), 31_000).catch((thrown: unknown) => thrown as NectaryError);
+    const error = (await failed) as NectaryError;
+    expect(error.code).toBe('rate_limited');
+    expect(error.message).toMatch(/^the bridge stopped trying to read the job status at its limit of 30s: 1 try in 0ms, and the node answered rate_limited each time and asked to wait /);
+    expect(error.retryAfterS).toBe(30);
+    expect(calls).toBe(1);
+    expect(w.clock.nowMs() - from).toBeLessThanOrEqual(31_000);
+  });
+
+  it('a node that does not answer is said to be away within the limit of a call, with the tries made and since when it is silent', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    let calls = 0;
+    const real = new DirectProjectLink(w.node, project.id);
+    let down = false;
+    const bridge = over(w, {
+      status: async (id) => {
+        calls += 1;
+        if (down) throw new Error('ECONNREFUSED');
+        return real.status(id);
+      },
+    });
+    const none = over(w, { status: () => new Promise(() => undefined) });
+    await bridge.status(job_id);
+    await w.clock.advanceAsync(120_000);
+    down = true;
+    calls = 0;
+    const from = w.clock.nowMs();
+    let error: NectaryError | undefined;
+    const settled = bridge.status(job_id).catch((thrown: unknown) => (error = thrown as NectaryError));
+    await w.clock.advanceAsync(30_000);
+    await settled;
+    expect(error).toMatchObject({ code: 'unavailable' });
+    expect(error!.message).toMatch(/^the node did not answer when the bridge tried to read the job status: \d tries in \d+(\.\d)?s; its last answer was 2m \d+s ago$/);
+    expect(w.clock.nowMs() - from).toBe(30_000);
+    expect(calls).toBeGreaterThan(3);
+
+    // One call that never comes back holds nobody past the limit either.
+    let hung: NectaryError | undefined;
+    const hanging = none.status(job_id).catch((thrown: unknown) => (hung = thrown as NectaryError));
+    await w.clock.advanceAsync(30_000);
+    await hanging;
+    expect(hung!.message).toMatch(/: 1 try in 30s; it has not answered this bridge since it started, 3m ago$/);
+  });
+
+  it('open stops when the node gives the same events again, or more than it reads in one call, and says the list is not whole', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const real = new DirectProjectLink(w.node, project.id);
+    let calls = 0;
+    const same = over(w, {
+      events: async () => {
+        calls += 1;
+        return real.events(0, 0);
+      },
+    });
+    const first = await same.open();
+    expect(calls).toBe(2);
+    expect(first.jobs.map((job) => job.job_id)).toEqual([job_id]);
+    expect(first.cut).toMatch(/the same events twice/);
+
+    let cursor = 0;
+    const endless = over(w, {
+      events: async () => [{ kind: 'submitted' as const, cursor: (cursor += 1), at_ms: 0, job_id: cursor.toString(16).padStart(32, '0') }],
+      status: async () => {
+        throw new NectaryError('not_found', 'no such job');
+      },
+    });
+    const cut = await endless.open();
+    expect(cursor).toBe(200);
+    expect(cut.mark.cursor).toBe(200);
+    expect(cut.cut).toMatch(/more events than 200 calls read/);
+
+    const whole = await w.bridge.open();
+    expect(whole).not.toHaveProperty('cut');
+  });
+
+  it('wait does not ask at once again a node that answers at once with nothing new', async () => {
+    const w = world();
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    const real = new DirectProjectLink(w.node, project.id);
+    let calls = 0;
+    const bridge = over(w, {
+      events: async () => {
+        calls += 1;
+        return real.events(0, 0);
+      },
+    });
+    const view = await w.during(bridge.wait(job_id, 10_000), 10_000);
+    expect(view.settled).toBe(false);
+    expect(calls).toBeLessThanOrEqual(11);
+  });
+});

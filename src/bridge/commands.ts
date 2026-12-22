@@ -155,7 +155,10 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
       }
       case 'open': {
         expect(args, []);
-        return show({ jobs: (await bridge.open()).jobs }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : openWords(value.jobs)));
+        const { jobs, cut } = await bridge.open();
+        // Never a short list taken for the whole one.
+        if (!json && cut !== undefined) io.err(`not all of it: ${cut}\n`);
+        return show({ jobs, ...(cut === undefined ? {} : { cut }) }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : openWords(value.jobs)));
       }
       default:
         throw usage(name === undefined ? 'a command is required' : `no command ${name}`);

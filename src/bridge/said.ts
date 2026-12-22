@@ -171,7 +171,16 @@ function checked<T>(schema: z.ZodType<unknown>, what: string, reply: unknown): T
   if (parsed.success) return parsed.data as T;
   const where = parsed.error.issues[0]?.path.filter((part) => typeof part === 'string' && /^[a-z_0-9]+$/.test(part)).join('.') ?? '';
   // Not the node's words: it did not say this, it failed to say what was asked.
-  throw new NectaryError('internal', `the node's answer to ${what} is not what the protocol says${where === '' ? '' : ` (at ${where})`}, so none of it is used`);
+  const error = new NectaryError('internal', `the node's answer to ${what} is not what the protocol says${where === '' ? '' : ` (at ${where})`}, so none of it is used`);
+  misshapen.add(error);
+  throw error;
+}
+
+const misshapen = new WeakSet<NectaryError>();
+
+/** True for the error of a reply that did not fit its shape: asking again would get the same. */
+export function isMisshapen(error: NectaryError): boolean {
+  return misshapen.has(error);
 }
 
 /**

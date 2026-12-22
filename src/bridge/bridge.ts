@@ -36,7 +36,7 @@ import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEve
 import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
-import { checkedLink, oneLine, said } from './said.ts';
+import { checkedLink, isMisshapen, oneLine, said } from './said.ts';
 import { donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
@@ -51,6 +51,13 @@ export interface BridgeOptions {
   clock: Clock;
   random: Random;
   retry?: RetryPolicy;
+  /**
+   * The most one call to the node takes, tries and the waits between them included, before the bridge
+   * says the node does not answer. Default `DEFAULT_CALL_MS`. The bytes of a file have no such limit.
+   */
+  callMs?: number;
+  /** The same for a call that only asks (status, logs, result, workers): whoever asks wants to know now. Default `DEFAULT_READ_MS`. */
+  readMs?: number;
   /** How long a job may wait in the queue, and a follow-up be pending, before it expires. */
   expiresInMs?: number;
   /**
@@ -65,6 +72,16 @@ export const DEFAULT_ATTEMPTS = 3;
 export const DEFAULT_EXPIRES_IN_MS = 24 * 3_600_000;
 /** What one `wait` call waits at most unless told otherwise: under MCP tool-call limits. */
 export const DEFAULT_WAIT_MS = 25_000;
+/**
+ * A node that is away is said to be away within this, not after every retry there is. Long enough for
+ * the whole retry rule when each try fails at once: a write, or a wait, rides out a node that restarts.
+ */
+export const DEFAULT_CALL_MS = 180_000;
+/** A question (status, logs, result, workers) is answered, or said to have no answer, within this. */
+export const DEFAULT_READ_MS = 30_000;
+/** `open` reads at most this many batches of events in one call, and looks at this many jobs. */
+export const MAX_OPEN_ROUNDS = 200;
+export const MAX_OPEN_JOBS = 200;
 /** Where the files of the result a restarted job continues from are put. */
 export const PREVIOUS_DIR = 'previous';
 
@@ -238,6 +255,11 @@ export class Bridge {
   private readonly clock: Clock;
   private readonly random: Random;
   private readonly retry: RetryPolicy;
+  private readonly callMs: number;
+  private readonly readMs: number;
+  /** When the node last answered this bridge anything, an error included; null if it never did. */
+  private answeredAtMs: number | null = null;
+  private readonly bornAtMs: number;
   private readonly expiresInMs: number;
   private readonly journal: Journal | null;
 
@@ -261,6 +283,9 @@ export class Bridge {
     this.clock = options.clock;
     this.random = options.random;
     this.retry = options.retry ?? DEFAULT_RETRY;
+    this.callMs = options.callMs ?? DEFAULT_CALL_MS;
+    this.readMs = options.readMs ?? DEFAULT_READ_MS;
+    this.bornAtMs = this.clock.nowMs();
     this.expiresInMs = options.expiresInMs ?? DEFAULT_EXPIRES_IN_MS;
     this.journal = options.journal ?? null;
     const saved = this.journal?.read() ?? null;
@@ -355,7 +380,7 @@ export class Bridge {
 
   /** Uploads first, so the node never sees a job naming blobs it lacks; then the job itself. */
   private async submit(entry: Started): Promise<void> {
-    for (const [sha256, body] of entry.blobs) await this.call('upload an input', () => this.link.putBlob(sha256, body));
+    for (const [sha256, body] of entry.blobs) await this.call('upload an input', () => this.link.putBlob(sha256, body), null);
     try {
       await this.call('submit the job', () => this.link.submit(entry.envelope));
     } catch (thrown) {
@@ -364,7 +389,7 @@ export class Bridge {
       const missing = asHashes(thrown.details.sha256);
       const unknown = missing.filter((hash) => !entry.blobs.has(hash));
       if (unknown.length > 0) throw thrown;
-      for (const hash of missing) await this.call('upload an input', () => this.link.putBlob(hash, entry.blobs.get(hash)!));
+      for (const hash of missing) await this.call('upload an input', () => this.link.putBlob(hash, entry.blobs.get(hash)!), null);
       await this.call('submit the job', () => this.link.submit(entry.envelope));
     }
   }
@@ -372,10 +397,15 @@ export class Bridge {
   // ---- status, wait, logs ------------------------------------------------------------------------
 
   async status(jobId: string): Promise<JobView> {
-    const status = await this.call('read the job status', () => this.link.status(jobId));
+    return this.statusWithin(jobId, this.readMs);
+  }
+
+  /** `status`, each of its questions to the node within `limitMs`: `wait` asks with more patience than a person. */
+  private async statusWithin(jobId: string, limitMs: number): Promise<JobView> {
+    const status = await this.call('read the job status', () => this.link.status(jobId), limitMs);
     if (status.state === 'lost') await this.carryOn(status.job_id);
     if (status.state === 'done' || status.state === 'failed') await this.tryElsewhere(status);
-    return this.view(status);
+    return this.view(status, limitMs);
   }
 
   /**
@@ -442,16 +472,18 @@ export class Bridge {
     const until = this.clock.nowMs() + maxMs;
     for (;;) {
       const cursor = this.cursor;
-      const view = await this.status(jobId);
+      const view = await this.statusWithin(jobId, this.callMs);
       const left = until - this.clock.nowMs();
       if (isSettled(view.state) || left <= 0) return { ...view, settled: isSettled(view.state) };
-      const events = await this.call('wait for events', () => this.link.events(cursor, left));
+      const events = await this.call('wait for events', () => this.link.events(cursor, left), left + this.callMs);
       this.advance(events);
+      // A node that answers at once with nothing new is not asked again at once, for as long as the wait lasts.
+      if (this.cursor === cursor && events.length > 0) await new Promise<void>((resolve) => this.clock.after(Math.min(1_000, Math.max(0, until - this.clock.nowMs())), resolve));
     }
   }
 
   async logs(jobId: string): Promise<LogsAnswer> {
-    const status = await this.call('read the job status', () => this.link.status(jobId));
+    const status = await this.call('read the job status', () => this.link.status(jobId), this.readMs);
     return {
       job_id: jobId,
       state: status.state,
@@ -466,20 +498,33 @@ export class Bridge {
    * events since `mark` and one for each open job, none retried: for a view that is drawn again
    * soon and must not hold anyone up.
    */
-  async open(mark: OpenMark = { cursor: 0, open: [] }): Promise<{ jobs: OpenJob[]; mark: OpenMark }> {
+  async open(mark: OpenMark = { cursor: 0, open: [] }): Promise<{ jobs: OpenJob[]; mark: OpenMark; cut?: string }> {
     let cursor = mark.cursor;
     const open = new Set(mark.open);
-    for (;;) {
+    let cut: string | undefined;
+    for (let round = 1; ; round += 1) {
       const events = await this.link.events(cursor, 0);
       if (events.length === 0) break;
+      const from = cursor;
       for (const event of events) {
         cursor = Math.max(cursor, event.cursor);
         if (event.kind === 'submitted' || (event.kind === 'state' && !isSettled(event.to))) open.add(event.job_id);
         else if (event.kind === 'state') open.delete(event.job_id);
       }
+      // Each answer must bring the cursor on: a node that gives the same events again would be asked for ever.
+      if (cursor === from) {
+        cut = 'the node gave the same events twice, so the list may lack the newest jobs';
+        break;
+      }
+      if (round === MAX_OPEN_ROUNDS) {
+        cut = `there were more events than ${MAX_OPEN_ROUNDS} calls read, so the list may lack the newest jobs; the next call goes on from here`;
+        break;
+      }
     }
+    const looked = [...open].slice(0, MAX_OPEN_JOBS);
+    if (open.size > looked.length) cut = `${cut === undefined ? '' : `${cut}; `}${open.size - looked.length} more jobs may be open than the ${MAX_OPEN_JOBS} looked at`;
     const statuses = await Promise.all(
-      [...open].map((jobId) =>
+      looked.map((jobId) =>
         this.link.status(jobId).catch((thrown: unknown) => {
           // Closed and pruned since: not open.
           if (thrown instanceof NectaryError && thrown.code === 'not_found') return null;
@@ -493,7 +538,8 @@ export class Bridge {
       const lines = this.tailOf(status).split('\n').map(oneLine);
       return [{ job_id: status.job_id, state: status.state, ...explain(opened, null, null, opened.unsigned), last_line: lines.filter((line) => line.trim() !== '').at(-1) ?? '' }];
     });
-    return { jobs, mark: { cursor, open: jobs.map((job) => job.job_id) } };
+    // Those not looked at stay in the mark: the next call takes them first.
+    return { jobs, mark: { cursor, open: [...jobs.map((job) => job.job_id), ...[...open].slice(MAX_OPEN_JOBS)] }, ...(cut === undefined ? {} : { cut }) };
   }
 
   /**
@@ -509,14 +555,14 @@ export class Bridge {
     return openStatus(status, this.secrets, this.started.get(status.job_id)?.clear !== true);
   }
 
-  private async view(status: JobStatus): Promise<JobView> {
+  private async view(status: JobStatus, limitMs = this.readMs): Promise<JobView> {
     let last: ClearResult | null = null;
     let bad: string | null = null;
     const entry = this.started.get(status.job_id);
     // A failed job's result says why; a done one's says where the time went.
     if ((status.state === 'failed' || status.state === 'done') && entry !== undefined) {
       try {
-        last = (await this.latest(entry))?.payload ?? null;
+        last = (await this.latest(entry, limitMs))?.payload ?? null;
       } catch (thrown) {
         if (!(thrown instanceof NectaryError) || (thrown.code !== 'bad_signature' && thrown.code !== 'hash_mismatch')) throw thrown;
         bad = thrown.code;
@@ -636,7 +682,7 @@ export class Bridge {
         to.drop();
         throw thrown;
       }
-    });
+    }, null);
     // Out of the call, which would ask again: a node that alters a file is told of at once.
     if (got !== null) return got;
     throw new NectaryError('hash_mismatch', `the node's copy of ${file.name} is not what the donor signed`, { details: { name: file.name, sha256: file.sha256 } });
@@ -646,8 +692,8 @@ export class Bridge {
    * The highest-seq result, the last to arrive among equals. Every stored result is checked, not
    * only that one: a node that alters any of them is a node not to believe.
    */
-  private async latest(entry: Started): Promise<Verified | null> {
-    const envelopes = await this.call('read the results', () => this.link.results(entry.job.job_id));
+  private async latest(entry: Started, limitMs = this.readMs): Promise<Verified | null> {
+    const envelopes = await this.call('read the results', () => this.link.results(entry.job.job_id), limitMs);
     let best: Verified | null = null;
     for (const envelope of envelopes) {
       const verified = this.verify(entry, envelope);
@@ -859,7 +905,7 @@ export class Bridge {
 
   /** The accepted donors and what each offers now, including those the node has never seen. */
   async workers(): Promise<WorkerView[]> {
-    const seen = await this.call('list the workers', () => this.link.workers());
+    const seen = await this.call('list the workers', () => this.link.workers(), this.readMs);
     return this.donors.map((donor) => {
       const known = seen.find((worker) => worker.donor === donor);
       const name = donorName(donor);
@@ -1048,24 +1094,75 @@ export class Bridge {
    * Calls the node, again and again while the retry rule allows. Every call the bridge makes is
    * safe to repeat. The queen sees an error only after the cap: the node's own, or `unavailable`
    * when it never answered.
+   *
+   * `limitMs` is the whole time it may take, the waits between tries included: past it the bridge says
+   * so, and since when the node is silent, in place of trying on. null for the bytes of a file, which
+   * take as long as they are; there the tries are still counted and each wait still capped. A wait
+   * the node asks for (`retry_after_s`) is never longer than the retry rule's longest.
    */
-  private async call<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  private async call<T>(what: string, fn: () => Promise<T>, limitMs: number | null = this.callMs): Promise<T> {
     this.readDonors();
+    const from = this.clock.nowMs();
+    const until = limitMs === null ? Infinity : from + limitMs;
     for (let retry = 1; ; retry += 1) {
+      let failure: NectaryError | typeof NO_REPLY;
       try {
-        return await fn();
+        const answer = await this.inTime(fn(), until - this.clock.nowMs());
+        this.answeredAtMs = this.clock.nowMs();
+        return answer;
       } catch (thrown) {
-        const failure = thrown instanceof NectaryError ? thrown : NO_REPLY;
-        const delay = retryDelayMs(retry, failure, this.random.float(), this.retry);
-        if (delay === null) {
-          if (failure !== NO_REPLY) throw failure;
-          throw new NectaryError('unavailable', `the node did not answer when the bridge tried to ${what}`);
-        }
-        await new Promise<void>((resolve) => this.clock.after(delay, resolve));
+        failure = thrown instanceof NectaryError && thrown !== LATE ? thrown : NO_REPLY;
+        if (failure !== NO_REPLY) this.answeredAtMs = this.clock.nowMs();
+        if (failure !== NO_REPLY && isMisshapen(failure)) throw failure;
       }
+      const asked = retryDelayMs(retry, failure, this.random.float(), this.retry);
+      const delay = asked === null ? null : Math.min(asked, this.retry.maxMs);
+      const now = this.clock.nowMs();
+      if (delay !== null && now + delay < until) {
+        await new Promise<void>((resolve) => this.clock.after(delay, resolve));
+        continue;
+      }
+      // Out of tries with the node's own answer: that answer. Out of time, or never answered: the bridge says which.
+      if (delay === null && failure !== NO_REPLY) throw failure;
+      const spent = `${retry} ${retry === 1 ? 'try' : 'tries'} in ${duration(now - from)}`;
+      if (failure === NO_REPLY) {
+        throw new NectaryError('unavailable', `the node did not answer when the bridge tried to ${what}: ${spent}; ${this.silence(now)}`, { details: { tries: retry, waited_ms: now - from } });
+      }
+      const wait = failure.retryAfterS === null ? '' : ` and asked to wait ${duration(Math.round(failure.retryAfterS * 1000))}`;
+      throw new NectaryError(failure.code, `the bridge stopped trying to ${what} at its limit of ${duration(limitMs ?? 0)}: ${spent}, and the node answered ${failure.code} each time${wait}`, {
+        details: { tries: retry, waited_ms: now - from },
+        retryAfterS: Math.min(failure.retryAfterS ?? 0, this.retry.maxMs / 1000),
+      });
     }
   }
+
+  /** Since when the node says nothing, for whoever is told it does not answer. */
+  private silence(now: number): string {
+    if (this.answeredAtMs === null) return `it has not answered this bridge since it started, ${duration(now - this.bornAtMs)} ago`;
+    return `its last answer was ${duration(now - this.answeredAtMs)} ago`;
+  }
+
+  /** `promise`, or `LATE` thrown once `ms` have passed: a call that hangs does not hold its caller past the limit. */
+  private inTime<T>(promise: Promise<T>, ms: number): Promise<T> {
+    if (ms === Infinity) return promise;
+    return new Promise<T>((resolve, reject) => {
+      const cancel = this.clock.after(Math.max(0, ms), () => reject(LATE));
+      promise.then(
+        (value) => {
+          cancel();
+          resolve(value);
+        },
+        (thrown: unknown) => {
+          cancel();
+          reject(thrown);
+        },
+      );
+    });
+  }
 }
+
+/** Thrown inside the bridge when a call to the node ran past its limit: the same as no answer. */
+const LATE = new NectaryError('unavailable', 'no answer in time');
 
 /** Gives the finished `temp` the name `path` only if nothing has it: never over a file, never through a link. */
 function takeName(temp: string, path: string): void {
