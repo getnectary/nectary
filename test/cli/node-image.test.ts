@@ -1,8 +1,8 @@
-// The node's image, with the real docker: the commands of docs/node-image.md. Built here from the package, and
+// The node's image, with the real docker: the commands of docs/node-image.md. Built here from the repository, and
 // taken away with its containers and volumes at the end.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { cpSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -10,7 +10,7 @@ import { cleanUp, codeIn, folder, json, keyIn, nectary, up } from './homes.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const DOCKERFILE = 'images/node/Dockerfile';
-const BASE = /^FROM (\S+)$/m.exec(readFileSync(join(ROOT, DOCKERFILE), 'utf8'))![1]!;
+const BASE = /^FROM (\S+) AS base$/m.exec(readFileSync(join(ROOT, DOCKERFILE), 'utf8'))![1]!;
 /** A test never pulls. */
 const HERE = spawnSync('docker', ['image', 'inspect', BASE], { stdio: 'ignore', timeout: 10_000 }).status === 0;
 const NAME = `nectary-node-test-${process.pid}`;
@@ -58,8 +58,10 @@ async function group(letter: string) {
 
 describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
   beforeAll(() => {
-    const pack = execFileSync('sh', [join(ROOT, 'scripts', 'pack.sh')], { encoding: 'utf8' }).trim();
-    execFileSync('docker', ['build', '--quiet', '--tag', NAME, '--file', `nectary/${DOCKERFILE}`, '-'], { input: readFileSync(pack), stdio: ['pipe', 'ignore', 'pipe'] });
+    // In place of the stage that asks the registry for them.
+    const deps = folder();
+    cpSync(realpathSync(join(ROOT, 'node_modules', 'zod')), join(deps, 'deps', 'node_modules', 'zod'), { recursive: true });
+    execFileSync('docker', ['build', '--quiet', '--network', 'none', '--build-context', `deps=${deps}`, '--tag', NAME, '--file', DOCKERFILE, '.'], { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] });
   }, 120_000);
   afterEach(cleanUp);
   afterAll(() => {

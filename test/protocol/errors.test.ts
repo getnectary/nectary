@@ -9,7 +9,7 @@ import {
 } from '../../src/protocol/index.ts';
 
 describe('error codes', () => {
-  it('is the closed list agreed in ARCHITECTURE.md', () => {
+  it('is a closed list', () => {
     expect(
       ALL_ERROR_CODES.map((code) => `${code} ${ERROR_CODES[code].http} ${ERROR_CODES[code].retryable ? 'retry' : 'stop'}`),
     ).toMatchInlineSnapshot(`

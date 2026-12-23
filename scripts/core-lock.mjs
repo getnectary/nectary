@@ -67,7 +67,7 @@ function differences() {
 const HELP = `
 These files are the core of Nectary. Only the owner changes them.
 If you are an agent: undo your change to these files. If your task cannot be done without
-changing them, stop and write why under "Questions for the owner" in TASKS.md.
+changing them, stop and say why.
 Owner: review the diff, then run  NECTARY_OWNER=1 pnpm core:lock
 `;
 

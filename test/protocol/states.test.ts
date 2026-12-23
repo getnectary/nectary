@@ -24,8 +24,7 @@ function walk(start: JobState, events: JobEvent[]): JobState {
 }
 
 describe('job state table', () => {
-  // The whole table, on purpose. If this snapshot changes, the protocol changed: update
-  // ARCHITECTURE.md section 5 in the same commit.
+  // The whole table, on purpose. If this snapshot changes, the protocol changed.
   it('answers every (state, event) pair exactly like this', () => {
     const table = JOB_STATES.map(
       (state) => `${state}\n${JOB_EVENTS.map((event) => `  ${event.padEnd(22)} ${cell(state, event)}`).join('\n')}`,

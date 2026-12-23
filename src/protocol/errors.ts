@@ -1,8 +1,7 @@
 // The closed list of transport errors. Every non-2xx reply from the node has this shape, and
 // clients decide what to do from `code` alone, never from `message`.
 //
-// To add a code: add it here, give it a row in ARCHITECTURE.md, and the tests will tell you what
-// else must change. Never reuse or rename a code.
+// To add a code: add it here, and the tests will tell you what else must change. Never reuse or rename a code.
 
 import { z } from 'zod';
 
