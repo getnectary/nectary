@@ -32,6 +32,7 @@ import type { Clock, Random } from '../ports.ts';
 import type { Admitted, Role } from './admission.ts';
 import { PIECE_BYTES, type Pieces } from './blob.ts';
 import { parseJson, readBody, send, target } from './http-common.ts';
+import { invitationId, joinInput, type Invitations } from './invitations.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
 import type { BlobIntake } from './quota.ts';
@@ -42,7 +43,7 @@ export const DEFAULT_SESSION_MS = 3_600_000;
 export const CHALLENGE_MS = 60_000;
 /** JSON bodies: an envelope is at most 256 KiB of payload, base64 makes it a third larger. */
 export const MAX_JSON_BYTES = 1024 * 1024;
-/** Bodies of the two calls made without a session. */
+/** Bodies of the calls made without a session. */
 export const MAX_AUTH_BYTES = 4 * 1024;
 /** Sessions one key may have open: past it the oldest goes, and its client opens another by itself. */
 export const MAX_SESSIONS_PER_KEY = 256;
@@ -101,6 +102,10 @@ export interface NodeServerOptions {
   publicUrls?: string[];
   /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
   tls?: { cert: string; key: string };
+  /** Without them the node gives none, and a key is let in by its operator only. */
+  invitations?: Invitations;
+  /** A key that asks and is not let in is refused and forgotten, not shown to the operator as waiting. */
+  invitedOnly?: boolean;
   /** Told of a call that failed for a reason of the node's own, for its log: the caller is not told what. */
   onProblem?: (text: string) => void;
 }
@@ -115,6 +120,9 @@ interface Session {
 const RoleSchema = z.enum(['project', 'donor']);
 const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema });
 const SessionBody = ChallengeBody.extend({ nonce: z.string().min(1).max(128), sig: z.string().min(1).max(256) });
+/** 32 random bytes, or a SHA-256, as base64url. */
+const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const JoinBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), token: secret, sig: z.string().min(1).max(256), proof: secret.optional() });
 /** `wait_s`: how long the claim may be held when there is nothing for it. A donor of before sends none, and is answered at once. */
 const ClaimBody = z.object({ claim_id: z.unknown(), offer: z.unknown(), wait_s: z.number().min(0).max(86_400).default(0) });
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -167,6 +175,8 @@ export class NodeServer {
   /** Whose session each request came with. */
   private readonly known = new WeakMap<IncomingMessage, KeyId>();
   private readonly tls: { cert: string; key: string } | null;
+  private readonly invitations: Invitations | null;
+  private readonly invitedOnly: boolean;
   private readonly onProblem: (text: string) => void;
   /** When each fault was last said. */
   private readonly faults = new Map<string, number>();
@@ -196,6 +206,8 @@ export class NodeServer {
     this.maxCallsAtOnce = options.maxCallsAtOnce ?? DEFAULT_MAX_CALLS_AT_ONCE;
     this.bodyMs = options.bodyMs ?? BODY_MS;
     this.tls = options.tls ?? null;
+    this.invitations = options.invitations ?? null;
+    this.invitedOnly = options.invitedOnly ?? false;
     this.onProblem = options.onProblem ?? (() => undefined);
     for (const url of options.publicUrls ?? []) this.origins.add(new URL(url).origin);
     this.challengeKey = options.random.bytes(32);
@@ -329,6 +341,7 @@ export class NodeServer {
     const body = (limit = MAX_JSON_BYTES) => readBody(req, limit, this.bodyMs).then((bytes) => parseJson(bytes));
     if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body(MAX_AUTH_BYTES)) };
     if (method === 'POST' && url.pathname === '/v1/auth/session') return { json: this.session(await body(MAX_AUTH_BYTES)) };
+    if (method === 'POST' && url.pathname === '/v1/auth/join') return { json: this.join(await body(MAX_AUTH_BYTES)) };
 
     for (const route of this.routes) {
       if (route.method !== method) continue;
@@ -371,14 +384,9 @@ export class NodeServer {
       this.node.conduct.refused();
       throw new NectaryError('unauthenticated', 'unknown or expired challenge: ask for a new one');
     }
-    const signature = fromBase64Url(sig);
-    if (signature === null || ![...this.origins].some((origin) => verify(key, sessionInput(role, nonce, origin), signature))) {
-      this.node.conduct.refused();
+    if (!this.isSigned(key, sig, (origin) => sessionInput(role, nonce, origin))) {
       this.node.conduct.count(key, 'session_signature');
-      throw new NectaryError(
-        'bad_signature',
-        `the challenge signature does not verify: made with another key, by another version of nectary, or for another address than ${[...this.origins].join(', ')} (--public-url adds one)`,
-      );
+      throw this.wrongSignature('challenge');
     }
     const known = answered === undefined ? undefined : this.sessions.get(answered.token);
     if (answered !== undefined && known !== undefined) return { token: answered.token, expires_at_ms: known.until_ms };
@@ -390,6 +398,37 @@ export class NodeServer {
     this.answered.set(nonce, { token, until_ms: until });
     this.opened += 1;
     return { token, expires_at_ms: until_ms };
+  }
+
+  /**
+   * Lets a donor's key in by an invitation. The token comes first: one that is not good costs a hash and a
+   * look at a list, and only its holder is told more of it than that.
+   */
+  private join(raw: unknown): { let_in: true } {
+    const { key, token, sig, proof } = parseWire(JoinBody, 'join', raw);
+    const id = invitationId(token);
+    const refusal = this.invitations === null ? 'this node gives no invitations' : this.invitations.refusal(id, key);
+    if (refusal !== null) {
+      this.node.conduct.refused();
+      throw new NectaryError('forbidden', refusal);
+    }
+    if (!this.isSigned(key, sig, (origin) => joinInput(token, origin))) throw this.wrongSignature('join');
+    this.invitations!.use(id, key, proof ?? null);
+    return { let_in: true };
+  }
+
+  /** For this node, at any of the addresses it is known by. */
+  private isSigned(key: KeyId, sig: string, input: (origin: string) => Uint8Array): boolean {
+    const signature = fromBase64Url(sig);
+    return signature !== null && [...this.origins].some((origin) => verify(key, input(origin), signature));
+  }
+
+  private wrongSignature(what: string): NectaryError {
+    this.node.conduct.refused();
+    return new NectaryError(
+      'bad_signature',
+      `the ${what} signature does not verify: made with another key, by another version of nectary, or for another address than ${[...this.origins].join(', ')} (--public-url adds one)`,
+    );
   }
 
   private authenticate(req: IncomingMessage): Session {
@@ -420,7 +459,10 @@ export class NodeServer {
 
   /** As `mustBeAdmitted`, for one that asks for a session: whoever runs the node is shown the key. */
   private mustBeLetIn(key: KeyId, role: Role): void {
-    if (!this.isAdmitted(key, role)) this.node.conduct.turnAway(key, role);
+    if (!this.isAdmitted(key, role)) {
+      if (this.invitedOnly) this.node.conduct.refused();
+      else this.node.conduct.turnAway(key, role);
+    }
     this.mustBeAdmitted(key, role);
   }
 
@@ -512,6 +554,12 @@ export class NodeServer {
         path: /^\/v1\/workers$/,
         role: 'project',
         handle: ({ session }) => ({ json: jobs().workers(session.key) }),
+      },
+      {
+        method: 'GET',
+        path: /^\/v1\/joined$/,
+        role: 'project',
+        handle: ({ session }) => ({ json: this.invitations?.joined(session.key) ?? [] }),
       },
       {
         method: 'PUT',

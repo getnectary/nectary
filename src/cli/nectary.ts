@@ -10,12 +10,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { isKeyId } from '../protocol/index.ts';
+import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
 import { fail, loadKey } from './common.ts';
-import type { NodeState, PageAccess } from './node-page.ts';
+import { writeCode } from './invitation.ts';
+import type { NodeState } from './node-page.ts';
 import { DEFAULT_DIR } from './project.ts';
-import { accept, firstPolicy, init, invite, joinProject, projectDirFor } from './setup.ts';
+import { accept, firstPolicy, init, invite, joinProject, projectDirFor, secretNote, validity } from './setup.ts';
 
 const HELP = `Usage: nectary <command> [flags]
 
@@ -26,19 +27,21 @@ const HELP = `Usage: nectary <command> [flags]
   image     build, save or load the general image of a donor
 
   init      makes the project of this machine; --here: one for this folder only; --node <url>: a node elsewhere
-  invite    prints the line that a machine joins with
+  invite    prints the line that one machine joins with: a secret, good once and for an hour;  --valid 30m|8h|3d
   join      <code>  lends this machine to the project of that code, and starts the donor the first time
               --host  jobs may run directly on this machine; needed without Docker
               --agent claude|kimi|codex  lends that agent CLI, with your login; repeatable
               --any-command  the agent may run any command;  --egress <host>  jobs may reach it; repeatable
               --no-start  only writes the files
-  accept    <key id>  lets in the donor that join printed
+  accept    lets this project use the machines that joined with its invitations;  <key id>: that one, whatever it joined with
 
   node page              prints the address of the page to run the node of this machine from: who is let in, who asks
                          to be, how each behaves, the invitations, the jobs
   node show              the same in the terminal;  --json: as the page gets it
   node let-in <key id>   lets a donor in to the node, or a project with --project
   node block <key id>    takes it out at once: its sessions end and its jobs go to another
+  node invite <key id>   prints the line that one machine joins the node with, for that project;  --valid as above
+  node take-back <id>    that invitation, not used yet, lets nobody in
 
 node, donor and image keep their files in ~/.nectary/node and ~/.nectary/donor (--home <dir> for another place
 than ~/.nectary) and take the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are remembered, in
@@ -48,7 +51,7 @@ a project, else the one of nectary init, in ~/.nectary/project.
 Two nodes on one machine, or a donor for two: NECTARY_HOME=<dir>, one for each; it is --home for every command, bridge
 and jobs too. Each node needs a --listen port of its own.
 
-From nothing: init and node on one machine, invite there, join on each other one, accept with what join prints.
+From nothing: init and node on one machine; for each other one, invite there, join on it, and accept back there.
 A donor, from then on:     nectary donor
 A node:                    nectary node                   lets in the keys that ~/.nectary/node/admitted.json lists
 Its page is on this machine only, ten ports over the node's (--page <host:port> for another, --page off for none).
@@ -183,7 +186,7 @@ async function node(argv: string[], home: string): Promise<void> {
     paths: ['store', 'admitted', 'tls-cert', 'tls-key', 'page-file'],
   });
   values.store ??= join(dir, 'node.db');
-  values['page-file'] ??= join(dir, PAGE_FILE);
+  values['page-file'] ??= join(dir, 'page.json');
   values.page ??= pageBeside(String(values.listen ?? OPTIONS.listen.default));
   const admitted = String((values.admitted ??= join(dir, 'admitted.json')));
   const { project: projects = [], donor: donors = [], ...rest } = values;
@@ -197,59 +200,58 @@ async function node(argv: string[], home: string): Promise<void> {
   await main(toArgv(rest));
 }
 
-const PAGE_FILE = 'page.json';
-
 /** Ten ports over the node's, so that two nodes on one machine have a page each with nothing said. */
 function pageBeside(listen: string): string {
   const port = Number(/:(\d+)$/.exec(listen)?.[1] ?? 0);
   return `127.0.0.1:${port === 0 || port + 10 > 65_535 ? 0 : port + 10}`;
 }
 
-const TO_RUNNING = ['page', 'show', 'let-in', 'block'];
+const TO_RUNNING = ['page', 'show', 'let-in', 'block', 'invite', 'take-back'];
 
 /** The words after `nectary node` that speak to the node that runs, through its page. */
 async function runningNode([word, ...words]: string[], home: string): Promise<void> {
   const { values, positionals } = (() => {
     try {
-      return parseArgs({ args: words, options: { project: { type: 'boolean' }, json: { type: 'boolean' } }, strict: true, allowPositionals: true });
+      const options = { project: { type: 'boolean' }, json: { type: 'boolean' }, valid: { type: 'string' } } as const;
+      return parseArgs({ args: words, options, strict: true, allowPositionals: true });
     } catch (error) {
       return fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
     }
   })();
-  const { callPage, readAccess, stateLines } = await import('./node-page.ts');
-  const access = pageOf(home, readAccess);
+  const { accessOf, askInvitation, callPage, stateLines } = await import('./node-page.ts');
+  const [given] = positionals;
+  const say = (line: string): void => void process.stdout.write(`${line}\n`);
+  const key = (): KeyId => (positionals.length === 1 && isKeyId(given) ? given : fail(`nectary node ${word} takes one key id`));
   try {
+    const access = accessOf(home) ?? fail(`no node of ${home} has run here with a page: nectary node`);
     if (word === 'let-in' || word === 'block') {
-      const [key] = positionals;
-      if (positionals.length !== 1 || !isKeyId(key)) fail(`nectary node ${word} <key id>, with --project for a project's`);
       const role = values.project === true ? 'project' : 'donor';
-      const { changed } = (await callPage(access, { action: word === 'let-in' ? 'let_in' : 'block', role, key })) as { changed: boolean };
-      const done = word === 'let-in' ? 'let in' : 'out';
-      process.stdout.write(`${role} ${key} ${changed ? 'is' : 'was already'} ${done}\n`);
-      return;
+      const { changed } = (await callPage(access, '/keys', { action: word === 'let-in' ? 'let_in' : 'block', role, key: key() })) as { changed: boolean };
+      return say(`${role} ${given} ${changed ? 'is' : 'was already'} ${word === 'let-in' ? 'let in' : 'out'}`);
+    }
+    if (word === 'invite') {
+      const project = key();
+      const forMs = validity(values.valid);
+      const { url } = (await callPage(access)) as NodeState;
+      const { id, token } = await askInvitation(access, systemRandom, project, forMs);
+      process.stderr.write(`${secretNote(forMs)}; to take it back: nectary node take-back ${id.slice(0, 8)}\n`);
+      return say(`nectary join ${writeCode({ node: url, project, token })}`);
+    }
+    if (word === 'take-back') {
+      const { invitations } = (await callPage(access)) as NodeState;
+      const found = positionals.length === 1 && given !== '' ? invitations.filter((one) => one.id.startsWith(given!)) : [];
+      if (found.length !== 1) fail('nectary node take-back <id>: the one that nectary node show lists');
+      await callPage(access, '/invitations', { action: 'take_back', id: found[0]!.id });
+      return say(`invitation ${found[0]!.id.slice(0, 8)} lets nobody in`);
     }
     if (positionals.length > 0) fail(`nectary node ${word} takes no words`);
     const state = (await callPage(access)) as NodeState;
-    if (word === 'show') process.stdout.write(values.json === true ? `${JSON.stringify(state, null, 2)}\n` : `${stateLines(state).join('\n')}\n`);
+    if (word === 'show') return say(values.json === true ? JSON.stringify(state, null, 2) : stateLines(state).join('\n'));
     // After the #, which a browser sends to nobody.
-    else process.stdout.write(`${access.url}/#${access.token}\n`);
+    say(`${access.url}/#${access.token}`);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
-}
-
-/** Where the page of this home's node is. */
-function pageOf(home: string, readAccess: (file: string) => PageAccess | null): PageAccess {
-  let file = join(home, 'node', PAGE_FILE);
-  const settings = join(home, 'node', 'node.json');
-  try {
-    if (existsSync(settings)) file = String((JSON.parse(readFileSync(settings, 'utf8')) as Record<string, unknown>)['page-file'] ?? file);
-    const access = readAccess(file);
-    if (access !== null) return access;
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
-  fail(`no node of ${home} has run here with a page: nectary node`);
 }
 
 async function run(argv: string[]): Promise<void> {
@@ -271,7 +273,7 @@ async function run(argv: string[]): Promise<void> {
   if (command === 'invite') return invite(rest, home);
   if (command === 'accept') return accept(rest, home);
   if (command === 'join') {
-    const { fresh, start } = joinProject(rest, home);
+    const { fresh, start } = await joinProject(rest, home);
     if (!start) return;
     if (fresh) return donor([], home);
     process.stdout.write('A donor that runs here takes it up by itself; if none does: nectary donor\n');

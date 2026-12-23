@@ -15,11 +15,11 @@
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { readFileSync } from 'node:fs';
-import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Store } from '../node/index.ts';
+import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Invitations, type Store } from '../node/index.ts';
 import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { parseAdmitted } from './admitted.ts';
+import { FileInvitations, parseAdmitted, type AdmittedFile } from './admitted.ts';
 import { fail, flags, isMain, onCrash, onSignal, type Options } from './common.ts';
 import { pageServer, tokenIn, writeAccess } from './node-page.ts';
 import { logEvents, nodeLines, nodeOverview } from './node-view.ts';
@@ -37,6 +37,8 @@ export interface NodeCommand {
   store: string;
   tls?: { cert: string; key: string };
   publicUrls?: string[];
+  invitations?: Invitations;
+  invitedOnly?: boolean;
   /** Called with the store before the node acts on it, to watch what it does. */
   onStore?: (store: Store) => void;
   onProblem?: (text: string) => void;
@@ -68,6 +70,8 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
     admitted: { projects: options.projects, donors: options.donors },
     ...(options.tls === undefined ? {} : { tls: options.tls }),
     ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
+    ...(options.invitations === undefined ? {} : { invitations: options.invitations }),
+    ...(options.invitedOnly === undefined ? {} : { invitedOnly: options.invitedOnly }),
     ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
   });
   const url = await server.listen(options.port, options.host);
@@ -105,6 +109,7 @@ export const OPTIONS = {
   store: { type: 'string', default: 'nectary-node.db', value: '<file>', help: 'SQLite file of the jobs, or :memory: to keep nothing (default nectary-node.db)' },
   admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --donor' },
   'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
+  'invited-only': { type: 'boolean', default: false, help: 'refuse a key that comes with no invitation, and do not show it as waiting' },
   page: { type: 'string', value: '<host:port>', help: 'a page to run the node from, on this machine only, with --page-file; "off" for none' },
   'page-file': { type: 'string', value: '<file>', help: "where the page's address and token are kept, made if missing" },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
@@ -140,7 +145,7 @@ export async function main(argv: string[]): Promise<void> {
   }
   const live = openLive(systemClock, values.plain);
   onCrash(() => live.stop());
-  let file: WatchedFile<Admitted> | null = null;
+  let file: WatchedFile<AdmittedFile> | null = null;
   const path = values.admitted;
   if (path !== undefined) {
     try {
@@ -155,20 +160,28 @@ export async function main(argv: string[]): Promise<void> {
       fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const admitted = (): Admitted => file?.current ?? { projects: values.project, donors: values.donor };
+  const admitted = (): AdmittedFile => file?.current ?? { projects: values.project, donors: values.donor, invitations: [] };
+  const say = (line: string): void => live.log.add(systemClock.nowMs(), line);
+  // The node is started with them, and they have it take up what they change.
+  let takeUpNow = (): void => undefined;
+  const invitations = path === undefined ? null : new FileInvitations({ file: path, clock: systemClock, now: admitted, takeUp: () => takeUpNow(), say });
+  const invitedOnly = values['invited-only'];
   const { url, node, store, takeUp, stop } = await startNode({
     host: match[1]!,
     port: Number(match[2]),
-    ...admitted(),
+    projects: admitted().projects,
+    donors: admitted().donors,
     ...(file === null ? {} : { newAdmitted: () => file.poll() }),
     ...(values['admitted-every-ms'] === undefined ? {} : { admittedEveryMs: Number(values['admitted-every-ms']) }),
     store: values.store,
     publicUrls,
+    ...(invitations === null ? {} : { invitations }),
+    invitedOnly,
     ...(cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
     onStore: (opened) => logEvents(opened, live.log),
     onProblem: (text) => live.log.add(systemClock.nowMs(), text),
   });
-  const say = (line: string): void => live.log.add(systemClock.nowMs(), line);
+  takeUpNow = takeUp;
   let closePage = async (): Promise<void> => undefined;
   onSignal(async () => {
     live.stop();
@@ -180,7 +193,7 @@ export async function main(argv: string[]): Promise<void> {
     // The node is worth more than its page: without one it goes on, and says why.
     try {
       const token = tokenIn(pageFile, systemRandom);
-      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, takeUp, say }, token);
+      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, invitations, invitedOnly, takeUp, say }, token);
       const at = await server.listen(Number(page[2]), page[1]!);
       closePage = () => server.close();
       writeAccess(pageFile, { url: at, token });

@@ -13,6 +13,7 @@ export * from './node.ts';
 export * from './events.ts';
 export * from './matching.ts';
 export * from './view.ts';
+export * from './invitations.ts';
 export * from './http.ts';
 export * from './page.ts';
 export * from './sqlite-store.ts';

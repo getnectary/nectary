@@ -2,7 +2,7 @@
 
 import type { Envelope } from '../protocol/index.ts';
 import { HttpSession, type HttpSessionOptions } from '../donor/index.ts';
-import type { Arriving, Body, FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
+import type { Arriving, Body, FollowupAnswer, JobStatus, Joined, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 import type { ProjectLink } from './link.ts';
 
 export class HttpProjectLink implements ProjectLink {
@@ -51,6 +51,11 @@ export class HttpProjectLink implements ProjectLink {
   async events(cursor: number, waitMs: number): Promise<NodeEvent[]> {
     const waitS = (Math.max(0, Math.round(waitMs)) / 1000).toFixed(3);
     return (await this.http.call({ method: 'GET', path: `/v1/events?cursor=${cursor}&wait_s=${waitS}`, holdMs: waitMs })) as NodeEvent[];
+  }
+
+  /** The donors that came to the node by this project's invitations, as the node says. */
+  async joined(): Promise<Joined[]> {
+    return (await this.http.call({ method: 'GET', path: '/v1/joined' })) as Joined[];
   }
 
   async workers(): Promise<WorkerInfo[]> {

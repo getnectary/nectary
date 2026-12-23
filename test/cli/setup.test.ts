@@ -1,11 +1,13 @@
 // From nothing to a job with no file edited by hand, as real processes with a home of their own each.
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readCode, writeCode } from '../../src/cli/invitation.ts';
+import { readCode, validMs, writeCode } from '../../src/cli/invitation.ts';
 
 const NECTARY = join(import.meta.dirname, '..', '..', 'src', 'cli', 'nectary.ts');
 const PROJECT = `ed25519:${'A'.repeat(43)}` as const;
@@ -59,7 +61,7 @@ const codeIn = (text: string): string => /nectary1\.\S+/.exec(text)![0];
 const keyIn = (text: string): string => /ed25519:[\w-]+/.exec(text)![0];
 
 describe('from nothing to a job', () => {
-  it('init, node, invite, join, accept: each running piece takes up the rest, and any folder can start a job', async () => {
+  it('init, node, invite, join, accept, with no key id copied: each running piece takes up the rest, and any folder can start a job', async () => {
     const office = folder();
     const first = await up(office, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/);
     const url = first.line.slice(first.line.indexOf('http'));
@@ -67,14 +69,26 @@ describe('from nothing to a job', () => {
     const settings = join(office, 'node', 'node.json');
     writeFileSync(settings, JSON.stringify({ listen: new URL(url).host }));
     expect(nectary(office, ['init']).out).toContain('the node of this machine lets it in');
+    // The node takes the project up by itself, some moment after: until then it gives none for it.
+    await expect.poll(() => readCode(codeIn(nectary(office, ['invite']).out)).token, { timeout: 10_000 }).toBeDefined();
     const code = codeIn(nectary(office, ['invite']).out);
 
     const worker = folder();
     const joined = nectary(worker, ['join', code, '--host', '--no-start']);
     expect(joined.code, joined.err).toBe(0);
-    // Started before anyone accepted it: it must go on asking.
-    await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /working for/);
-    expect(nectary(office, ['accept', keyIn(joined.out)]).code).toBe(0);
+    expect(joined.out).toMatch(/the node lets it in[\s\S]*nectary accept\n/);
+    const donor = keyIn(joined.out);
+    // The node says so at once: started before the project accepted it, it is not refused.
+    await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/);
+    expect(nectary(office, ['accept']).out).toContain(`accepted ${donor}, which joined with invitation`);
+
+    // The code is used up: again on that machine it is good, on another it is not, and nothing runs there.
+    expect(nectary(worker, ['join', code, '--no-start']).code).toBe(0);
+    const late = nectary(folder(), ['join', code, '--host']);
+    expect(late).toMatchObject({ code: 2, err: expect.stringContaining('used by another machine') });
+    const { token } = readCode(code);
+    for (const name of readdirSync(join(office, 'node'))) expect(readFileSync(join(office, 'node', name)).includes(token!), name).toBe(false);
+    expect(first.said()).not.toContain(token);
 
     const anywhere = folder();
     const run = (...args: string[]) => nectary(office, ['jobs', ...args], { cwd: anywhere });
@@ -85,6 +99,13 @@ describe('from nothing to a job', () => {
     expect(waited.code, waited.out + waited.err).toBe(0);
     expect(run('result', id).out).toContain('hello');
     expect(existsSync(join(anywhere, '.nectary'))).toBe(false);
+
+    // A donor the project took out does not come back by an accept that names nobody.
+    const project = join(office, 'project', 'bridge.json');
+    expect(json(project).donors).toEqual([donor]);
+    writeFileSync(project, JSON.stringify({ ...json(project), donors: [] }));
+    expect(nectary(office, ['accept']).out).toContain('no new machine');
+    expect(json(project).donors).toEqual([]);
   }, 90_000);
 
   it('the MCP server starts with no flags and no donor yet; with no project it says what to do', () => {
@@ -116,6 +137,7 @@ describe('a node run from its page', () => {
     await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /working for/);
     await expect.poll(() => shown().waiting.map((one: { key: string }) => one.key), { timeout: 10_000 }).toEqual([donor]);
 
+    // With no token in the code it is as ever: a person lets the key in.
     expect(run('let-in', donor).out).toContain('is let in');
     nectary(queen, ['accept', donor]);
     const jobs = (...args: string[]) => nectary(queen, ['jobs', ...args]);
@@ -123,8 +145,16 @@ describe('a node run from its page', () => {
     expect(jobs('wait', id, '--max-s', '20').code).toBe(0);
     expect(run('show').out).toMatch(new RegExp(`${donor}  online[\\s\\S]*ended: 1 done`));
     expect(run('block', donor).out).toContain('is out');
-    expect(json(join(home, 'node', 'admitted.json'))).toEqual({ projects: [project], donors: [] });
+    expect(json(join(home, 'node', 'admitted.json'))).toMatchObject({ projects: [project], donors: [] });
     expect(run('block', 'ed25519:x').code).toBe(2);
+
+    const given = run('invite', project, '--valid', '3d');
+    expect(given.err).toContain('good for 72h');
+    const invitation = shown().invitations[0].id.slice(0, 8);
+    expect(run('show').out).toMatch(new RegExp(`${invitation}  \\w+  open for`));
+    expect(run('take-back', invitation).out).toContain('lets nobody in');
+    expect(nectary(folder(), ['join', codeIn(given.out), '--host'])).toMatchObject({ code: 2, err: expect.stringContaining('taken back') });
+    expect(run('invite', project, '--valid', '31d').code).toBe(2);
 
     const page = join(home, 'node', 'page.json');
     const { token } = json(page);
@@ -132,12 +162,21 @@ describe('a node run from its page', () => {
     expect(statSync(page).mode & 0o077).toBe(0);
     await expect.poll(() => node.said()).toContain(`blocked from the page: donor`);
     expect(node.said()).not.toContain(token);
+    const { token: unused } = readCode(codeIn(run('invite', project).out));
     // Kept, so an address its owner saved is still good after a restart; port 0 aside.
     node.child.kill('SIGTERM');
     await new Promise((resolve) => node.child.once('exit', resolve));
     expect(run('show')).toMatchObject({ code: 2, err: expect.stringContaining('does the node run?') });
-    await up(home, ['node', '--listen', '127.0.0.1:0', '--plain'], /its page is on/);
+    const again = await up(home, ['node', '--listen', '127.0.0.1:0', '--invited-only', '--plain'], /its page is on/);
     expect(json(page).token).toBe(token);
+
+    // An invitation given before is still good, and the blocked donor, that still asks, is no longer listed.
+    const now = /listening on (\S+)/.exec(again.said())![1]!;
+    const late = nectary(folder(), ['join', writeCode({ node: now, project, token: unused! }), '--host', '--no-start']);
+    expect(late.out).toContain('the node lets it in');
+    expect(shown()).toMatchObject({ invited_only: true, waiting: [], donors: [{ key: keyIn(late.out) }] });
+    expect(run('show').out).toContain('no invitation is refused');
+    expect(json(join(home, 'node', 'node.json'))['invited-only']).toBe(true);
   }, 90_000);
 
   it('a page that cannot be opened does not keep the node from working, and one off this machine is refused', async () => {
@@ -186,7 +225,10 @@ describe('invite', () => {
     mkdirSync(join(home, 'node'), { recursive: true });
     writeFileSync(join(home, 'node', 'node.json'), JSON.stringify({ 'public-url': ['https://old.example', 'https://node.example'] }));
     const said = nectary(home, ['invite']);
-    expect(said.err).toBe('');
+    expect(said.err).not.toContain('is this machine only');
+    // No node runs: the code is still good, for a person to let the key in.
+    expect(said.err).toContain('with no token for the node');
+    expect(readCode(codeIn(said.out)).token).toBeUndefined();
     expect(readCode(codeIn(said.out)).node).toBe('https://node.example');
     expect(json(join(home, 'project', 'bridge.json')).node).toBe('http://127.0.0.1:7070');
   });
@@ -197,6 +239,24 @@ describe('invite', () => {
     expect(() => readCode(code.slice(0, -6))).toThrow('copy it whole');
     expect(() => readCode('hello')).toThrow('not an invitation');
     expect(() => readCode(writeCode({ node: 'http://node.example', project: PROJECT }))).toThrow('https only');
+    expect(() => readCode(writeCode({ node: 'https://node.example', project: PROJECT, token: 'short' }))).toThrow('copy it whole');
+  });
+
+  it('is good for as long as it says, and for no time that makes no sense', () => {
+    expect(['30m', '8h', '3d', '1h'].map(validMs)).toEqual([1_800_000, 28_800_000, 259_200_000, 3_600_000]);
+    expect(['', '0h', '5', 'h', '1w', '-1h', '1.5h'].map(validMs)).toEqual(Array(7).fill(null));
+  });
+
+  it('with a token, on a node of before that knows none, joins as with no token', async () => {
+    const old = createServer((_req, res) => void res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { code: 'not_found', message: 'no route' } })));
+    await new Promise<void>((done) => old.listen(0, '127.0.0.1', done));
+    try {
+      const code = writeCode({ node: `http://127.0.0.1:${(old.address() as AddressInfo).port}`, project: PROJECT, token: 'a'.repeat(43), secret: 'b'.repeat(43) });
+      const { said } = await up(folder(), ['join', code, '--host', '--no-start'], /nectary accept ed25519:/);
+      expect(said()).not.toContain('the node lets it in');
+    } finally {
+      old.close();
+    }
   });
 });
 

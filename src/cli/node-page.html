@@ -38,6 +38,7 @@ p { margin: 0; }
 .name .bad { color: var(--bad); }
 .key, .code { font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .key { color: var(--soft); }
+.code button { font: 13px/1.4 system-ui, sans-serif; min-height: 28px; padding: 2px 10px; margin-left: 8px; }
 .odd { color: var(--mark); font-weight: 600; }
 .notice { background: var(--mark-ground); color: var(--mark); border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
 .empty { padding: 14px 16px; color: var(--soft); }
@@ -66,6 +67,8 @@ form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
     <div class="panel" id="donors"></div>
     <h2>Projects<span id="projects-count"></span></h2>
     <div class="panel" id="projects"></div>
+    <h2>Invitations<span id="invitations-count"></span></h2>
+    <div class="panel" id="invitations"></div>
     <h2>Jobs<span id="jobs-count"></span></h2>
     <div class="panel" id="jobs"></div>
   </div>
@@ -75,6 +78,7 @@ form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
 // Everything shown is written as text. Donors and strangers choose much of it: none of it is ever read as HTML.
 const REFRESH_MS = 3000;
 const SURE_MS = 6000;
+const INVITATION_MS = 3600000;
 const at = (id) => document.getElementById(id);
 
 const given = location.hash.slice(1);
@@ -163,8 +167,40 @@ function block(role, key) {
   return element;
 }
 
+/** Those made here, by project: the node knows no token, so this is the only place that can show one, once. */
+const made = new Map();
+
+const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+
+async function invite(project) {
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+  const id = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  let problem = '';
+  try {
+    await call('POST', 'invitations', { action: 'give', id, project, for_ms: INVITATION_MS });
+    const code = base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, project, token })));
+    made.set(project, { id, text: `nectary join nectary1.${code}` });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
+async function takeBack(id) {
+  let problem = '';
+  try {
+    await call('POST', 'invitations', { action: 'take_back', id });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
 function copy(text) {
-  const element = button(`copy ${text}`, 'Copy invitation', async () => {
+  const element = button(`copy ${text}`, 'Copy', async () => {
     try {
       await navigator.clipboard.writeText(text);
       element.textContent = 'Copied';
@@ -219,7 +255,7 @@ function draw() {
   at('add').hidden = !can;
   at('content').hidden = false;
 
-  part('waiting', '', state.waiting, 'Nobody. A machine that ran nectary join shows here until it is let in.', (one) => row([
+  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused.' : 'Nobody. A machine that joined with no token shows here until it is let in.', (one) => row([
     named(one.name, one.taken_out_ms === undefined ? one.role : `${one.role}, blocked ${ago(now - one.taken_out_ms)} ago`, one.taken_out_ms === undefined ? '' : 'bad'),
     line(one.key, 'key'),
     line(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, first ${ago(now - one.first_ms)} ago, last ${ago(now - one.last_ms)} ago. Anyone can ask: compare the key id with the one that machine printed.`),
@@ -234,12 +270,25 @@ function draw() {
     ...deeds(one.deeds),
   ], can ? block('donor', one.key) : ''));
 
+  for (const [project, { id }] of made) if (!state.invitations.some((one) => one.id === id && one.state === 'open')) made.delete(project);
   part('projects', state.projects.length, state.projects, 'None let in.', (one) => row([
     named(one.name, `${one.usage.open_jobs} of ${one.usage.max_open_jobs} open jobs, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}, ${one.usage.kept_jobs} of ${one.usage.max_kept_jobs} jobs kept`, ''),
     line(one.key, 'key'),
-    line(one.invitation, 'code'),
+    ...(made.has(one.key) ? [
+      line('For one machine, once, within the hour. It is a secret, whoever uses it first gets in, and it is shown only here and now:'),
+      make('div', 'code', made.get(one.key).text, copy(made.get(one.key).text)),
+    ] : []),
+    ...(state.invited_only ? [] : [
+      line('For any machine, each let in by hand:'),
+      make('div', 'code', one.invitation, copy(one.invitation)),
+    ]),
     ...deeds(one.deeds),
-  ], copy(one.invitation), can ? block('project', one.key) : ''));
+  ], can ? button(`invite ${one.key}`, 'Invite a machine', () => invite(one.key)) : '', can ? block('project', one.key) : ''));
+
+  part('invitations', '', state.invitations, 'None given for one machine.', (one) => row([
+    named(one.id.slice(0, 8), `of ${one.of}, ${one.state}`, one.state === 'open' ? 'good' : ''),
+    line(one.used_ms !== undefined ? `Used ${ago(now - one.used_ms)} ago by ${one.used_by}` : one.state === 'open' ? `Good for ${ago(one.until_ms - now)} more` : `Given ${ago(now - one.given_ms)} ago, never used`),
+  ], can && one.state === 'open' ? button(`take-back ${one.id}`, 'Take back', () => takeBack(one.id)) : ''));
 
   const ended = Object.entries(state.jobs.settled).map(([name, count]) => `${count} ${name}`).join(', ');
   part('jobs', `${state.jobs.open} open${ended === '' ? '' : `; ended: ${ended}`}`, state.jobs.shown, 'None waiting or running.', (job) => row([

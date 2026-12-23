@@ -8,7 +8,7 @@ trusted. `nectary` is `node <this repo>/src/cli/nectary.ts`, or the launcher of 
 ```sh
 nectary init                                  # the project's key; prints the line that installs the tools in Claude Code
 nectary node --public-url https://<address>   # listens on 127.0.0.1:7070; the flag is remembered
-nectary invite                                # prints the line for the other machines
+nectary invite                                # prints the line for one other machine
 ```
 
 `<address>` is whatever brings HTTPS from outside to `127.0.0.1:7070`: a tunnel or a proxy. If it changes, start the node
@@ -26,8 +26,22 @@ tar xzf nectary.tgz
 ./nectary/nectary join <code> --host --agent claude --any-command     # also Claude, with the login of that machine
 ```
 
-`--egress github.com` lets jobs in Docker reach a host. `join` prints a line to run on the machine of the node, once:
-`nectary accept <key id>`. Until then the donor says it is refused, and goes on asking. Later starts: `nectary donor`.
+`--egress github.com` lets jobs in Docker reach a host. Later starts: `nectary donor`.
+
+The code lets that machine in to the node, and it is a secret until it is used: whoever uses it first gets in. It is good
+for one machine and for an hour (`nectary invite --valid 8h`; minutes, hours or days, 30 days at most). One more machine
+is one more `nectary invite`. Then, back where `invite` was run:
+
+```sh
+nectary accept              # the project uses the machines that joined with its invitations
+```
+
+`accept` is what makes the project send them work, and the project's alone to say. It takes only machines that prove to
+have held a code of this project, so a node that lies cannot slip one in. A code that `nectary node invite` or the page
+made has no such proof: accept that machine by its key id, `nectary accept <key id>`, which `join` prints.
+
+If the node does not run where `invite` is, the code has no token: whoever runs the node lets in the key that `join`
+prints (`nectary node let-in <key id>`, or its page). Until then the donor says it is refused, and goes on asking.
 
 Which models a machine has, and several providers behind one agent CLI: `docs/models.md`.
 
@@ -40,10 +54,13 @@ nectary node page               # the address of its page, to open in a browser 
 nectary node show               # the same in the terminal
 nectary node let-in <key id>    # a donor; --project for a project
 nectary node block <key id>     # out at once: its sessions end and its jobs go to another
+nectary node invite <key id>    # the line one machine joins with, for that project
+nectary node take-back <id>     # that invitation, not used yet, lets nobody in
 ```
 
-The page shows which keys ask to come in, donors and projects with how each has behaved, the invitation of each project,
-and the open jobs. It decides who may connect to the node and nothing else: which donors a project uses is still
+The page shows which keys ask to come in, donors and projects with how each has behaved, the invitations and who used
+each, and the open jobs. Started with `--invited-only`, the node refuses a key that brings no invitation and does not
+list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which donors a project uses is still
 `nectary accept`, on the project's machine, and a donor's projects are in its own policy.
 
 It is on that machine only, ten ports over the node's (`--page <host:port>` for another, `--page off` for none). From

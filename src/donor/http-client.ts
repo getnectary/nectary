@@ -3,7 +3,7 @@
 // again, so the loops above never see that code and never take it for the end of their work.
 
 import { errorFromWire, NectaryError, toBase64Url, type Envelope, type KeyId, type KeyPair } from '../protocol/index.ts';
-import { DEFAULT_MAX_BLOB_BYTES, isLoopback, PIECE_BYTES, piecesOf, sessionInput, type Arriving, type Beat, type Body, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
+import { DEFAULT_MAX_BLOB_BYTES, isLoopback, joinInput, PIECE_BYTES, piecesOf, sessionInput, type Arriving, type Beat, type Body, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
 import { NoReply, type NodeLink } from './link.ts';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -86,6 +86,12 @@ export class HttpSession {
         if (this.token === pending) this.token = null;
       }
     }
+  }
+
+  /** Has this key let in to the node by an invitation: before any session, and safe to repeat. */
+  async join(token: string, proof?: string): Promise<void> {
+    const sig = toBase64Url(this.key.sign(joinInput(token, new URL(this.url).origin)));
+    await this.send({ method: 'POST', path: '/v1/auth/join', json: { key: this.key.id, token, sig, ...(proof === undefined ? {} : { proof }) } }, null);
   }
 
   /** The blob at `path`, read as it comes. */

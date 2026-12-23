@@ -1,13 +1,13 @@
 // Setting up with no file edited by hand, for people who trust each other:
 //
 //   nectary init                 a project's key, and where its node is
-//   nectary invite               a code that says to a donor: this node, this project
-//   nectary join <code>          on the machine that lends itself: its key and its policy
-//   nectary accept <key id>      lets that donor in, to the node of this machine and to the project
+//   nectary invite               a code for one machine: this node, this project, and a token to come in with
+//   nectary join <code>          on the machine that lends itself: its key and its policy, and in to the node
+//   nectary accept               the project uses the machines that came by its invitations
 //
-// The code is no secret and lets nobody in by itself: it holds a URL and a public key. A donor is in when
-// the project's owner has typed the key id that machine printed, and a project when the donor's owner has
-// given its code. Each side is told by a person, never by the node.
+// Two doors, each with its own owner. The node lets a key in by the token, or because a person said so. The
+// project sends work to a donor because a person said so too: `accept` with no key id takes those that prove to
+// have held its code, which the node cannot make up. A donor's owner takes a project by using its code.
 //
 // A running node, donor or bridge takes the edited files up by itself.
 
@@ -15,14 +15,16 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { arch, availableParallelism, platform, totalmem } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { ANY_COMMAND, dockerProblem, parsePolicy } from '../donor/index.ts';
-import { isLoopback, type Role } from '../node/index.ts';
-import { isKeyId, type KeyId } from '../protocol/index.ts';
+import { duration, HttpProjectLink, printable } from '../bridge/index.ts';
+import { ANY_COMMAND, dockerProblem, HttpNodeLink, parsePolicy } from '../donor/index.ts';
+import { isLoopback, MAX_INVITATION_MS, type Joined, type Role } from '../node/index.ts';
+import { isKeyId, NectaryError, type KeyId, type KeyPair } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
 import { changeAdmitted } from './admitted.ts';
 import { fail, loadKey, writeJson } from './common.ts';
 import { HOST_ADAPTERS } from './donor.ts';
-import { readCode, urlProblem, writeCode, type Invitation } from './invitation.ts';
+import { DEFAULT_VALID_MS, proofOf, readCode, secretFor, urlProblem, validMs, writeCode, type Invitation } from './invitation.ts';
+import { accessOf, askInvitation } from './node-page.ts';
 import { CONFIG, DEFAULT_DIR, prepareDir, readConfig, saveConfig } from './project.ts';
 
 const DEFAULT_NODE = 'http://127.0.0.1:7070';
@@ -135,36 +137,86 @@ export function init(args: string[], home: string, { program, usual }: { program
 
 const quoted = (word: string): string => (/^[\w./:@%+=-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
 
-export function invite(args: string[], home: string): void {
-  const { values, positionals } = parse(args, { node: { type: 'string' }, here: { type: 'boolean' } });
-  if (positionals.length > 0) fail('nectary invite takes no words, only --node <url> and --here');
+/** How long an invitation is to be good for, as its flag says. */
+export function validity(flag: string | undefined): number {
+  const ms = flag === undefined ? DEFAULT_VALID_MS : validMs(flag);
+  if (ms === null || ms > MAX_INVITATION_MS) fail(`--valid takes minutes, hours or days, 30 days at most: 30m, 8h, 3d; not ${flag}`);
+  return ms;
+}
+
+export const secretNote = (ms: number): string => `a secret: whoever uses this line first gets in to the node. For one machine, good for ${duration(ms)}`;
+
+export async function invite(args: string[], home: string): Promise<void> {
+  const { values, positionals } = parse(args, { node: { type: 'string' }, here: { type: 'boolean' }, valid: { type: 'string' } });
+  if (positionals.length > 0) fail('nectary invite takes no words, only --node <url>, --valid <time> and --here');
+  const forMs = validity(values.valid);
   const dir = projectOf(home, values.here);
   const config = configOf(dir);
   // The project may reach a node on its own machine by an address nobody else can use.
   const node = values.node ?? (isNodeHere(home, config.node) ? publicUrl(home) : undefined) ?? config.node;
   const problem = urlProblem(node);
   if (problem !== null) fail(`--node: ${problem}`);
-  const { id } = loadKey(join(dir, 'project.key'), systemRandom);
+  const key = loadKey(join(dir, 'project.key'), systemRandom);
   if (isLoopback(new URL(node).hostname)) {
     process.stderr.write(`${node} is this machine only: for another one, start the node with --public-url <https URL>, or give --node here\n`);
   }
-  say(`nectary join ${writeCode({ node, project: id })}`);
+  let why = `${config.node} is not a node of this machine`;
+  if (isNodeHere(home, config.node)) {
+    try {
+      const access = accessOf(home);
+      if (access === null) throw new Error('no node has run here with a page');
+      const { id, token } = await askInvitation(access, systemRandom, key.id, forMs);
+      process.stderr.write(`${secretNote(forMs)}\n`);
+      return say(`nectary join ${writeCode({ node, project: key.id, token, secret: secretFor(key, id) })}`);
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+    }
+  }
+  process.stderr.write(`with no token for the node (${why}): whoever runs it has to let in the key that nectary join prints\n`);
+  say(`nectary join ${writeCode({ node, project: key.id })}`);
 }
 
-export function accept(args: string[], home: string): void {
+export async function accept(args: string[], home: string): Promise<void> {
   const { values, positionals } = parse(args, { here: { type: 'boolean' } });
-  if (positionals.length === 0) fail('nectary accept <key id>: the one that nectary join printed on the other machine');
   const bad = positionals.find((key) => !isKeyId(key));
   if (bad !== undefined) fail(`not a key id: ${bad}`);
   const dir = projectOf(home, values.here);
   const config = configOf(dir);
-  const { id } = loadKey(join(dir, 'project.key'), systemRandom);
+  const key = loadKey(join(dir, 'project.key'), systemRandom);
+  const { id } = key;
+  if (positionals.length === 0) return acceptJoined(dir, config, key);
   if (positionals.includes(id)) fail(`${id} is this project's own key, not a donor's`);
   const local = isNodeHere(home, config.node);
   for (const key of positionals as KeyId[]) if (local) admit(home, 'donor', key);
   saveConfig(dir, config.node, [...new Set([...config.donors, ...positionals])]);
   for (const key of positionals) say(`accepted ${key}`);
   if (!local) say(`whoever runs ${config.node} has to let it in too`);
+  say('nectary jobs workers shows it once it runs');
+}
+
+/** The invitations whose machine was accepted: one taken out of the project later does not come back by itself. */
+const TAKEN = 'joined.json';
+
+/** Accepts the donors that came by this project's invitations, each once. The node says who; only their proof counts. */
+async function acceptJoined(dir: string, config: { node: string; donors: string[] }, key: KeyPair): Promise<void> {
+  const file = join(dir, TAKEN);
+  const taken = existsSync(file) ? (readJson(file).taken as string[]) : [];
+  let joined: Joined[];
+  try {
+    joined = await new HttpProjectLink({ url: config.node, key }).joined();
+  } catch (error) {
+    if (error instanceof NectaryError && error.code === 'not_found') fail(`${config.node} is of a version with no invitations for one machine: nectary accept <key id>, the one that nectary join printed`);
+    fail(`${config.node}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const fresh = joined.filter(({ id }) => !taken.includes(id));
+  const proven = fresh.filter(({ id, donor, proof }) => isKeyId(donor) && donor !== key.id && proof === proofOf(secretFor(key, id), donor));
+  for (const { donor } of fresh.filter((one) => !proven.includes(one))) {
+    if (!config.donors.includes(donor)) say(`${printable(String(donor))} joined with a code this project did not make itself; if you know that machine: nectary accept ${printable(String(donor))}`);
+  }
+  if (proven.length === 0) return say('no new machine has joined with an invitation of this project');
+  saveConfig(dir, config.node, [...new Set([...config.donors, ...proven.map(({ donor }) => donor)])]);
+  writeJson(file, { taken: [...taken, ...proven.map(({ id }) => id)] });
+  for (const { donor, id } of proven) say(`accepted ${donor}, which joined with invitation ${id.slice(0, 8)}`);
   say('nectary jobs workers shows it once it runs');
 }
 
@@ -198,7 +250,7 @@ interface Lent {
 }
 
 /** Writes the donor's files. True when it is new here, so that nothing runs yet that would take them up. */
-export function joinProject(args: string[], home: string): { fresh: boolean; start: boolean } {
+export async function joinProject(args: string[], home: string): Promise<{ fresh: boolean; start: boolean }> {
   const { values, positionals } = parse(args, {
     host: { type: 'boolean' },
     agent: { type: 'string', multiple: true },
@@ -213,7 +265,7 @@ export function joinProject(args: string[], home: string): { fresh: boolean; sta
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
-  const { node, project } = invitation;
+  const { node, project, token, secret } = invitation;
   const agents = values.agent ?? [];
   const unknown = agents.find((name) => !HOST_ADAPTERS.includes(name));
   if (unknown !== undefined) fail(`--agent: ${HOST_ADAPTERS.join(', ')}, not ${unknown}`);
@@ -244,7 +296,8 @@ export function joinProject(args: string[], home: string): { fresh: boolean; sta
   } catch (error) {
     fail(`${policyFile}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const { id } = loadKey(keyFile, systemRandom);
+  const key = loadKey(keyFile, systemRandom);
+  const { id } = key;
   writeJson(policyFile, next);
   if (settings.node !== node) writeJson(settingsFile, { ...settings, node });
 
@@ -255,12 +308,25 @@ export function joinProject(args: string[], home: string): { fresh: boolean; sta
     ...(lent.kinds.includes('agent') ? [`  agents: ${(next.adapters as string[]).join(', ')}, ${lent.agent_tools?.includes(ANY_COMMAND) === true ? 'with any command' : 'with no command but those in agent_tools'}`] : []),
     `  limits and the rest: ${policyFile}`,
     ...(settings.node !== undefined && settings.node !== node ? [`  the node is now ${node}, before ${String(settings.node)}: a donor that runs has to be started again`] : []),
-    '',
-    'On the machine of whoever invited you:',
-    `  nectary accept ${id}`,
-    '',
   );
+  const letIn = token === undefined ? false : await comeIn(node, key, token, secret === undefined ? undefined : proofOf(secret, id));
+  say(...(letIn ? ['the node lets it in'] : []), '', 'On the machine of whoever invited you:', `  nectary accept${letIn && secret !== undefined ? '' : ` ${id}`}`, '');
   return { fresh, start: values['no-start'] !== true };
+}
+
+/** Shows the node the token of the code. False when the node is of before and knows none: a person lets the key in. */
+async function comeIn(node: string, key: KeyPair, token: string, proof: string | undefined): Promise<boolean> {
+  try {
+    await new HttpNodeLink({ url: node, key }).session.join(token, proof);
+    return true;
+  } catch (error) {
+    if (error instanceof NectaryError && error.code === 'not_found') return false;
+    const refused = error instanceof NectaryError && error.code === 'forbidden';
+    fail(
+      `\nthis machine is set up, but the node did not let it in: ${printable(error instanceof Error ? error.message : String(error))}\n` +
+        (refused ? 'with another invitation, run nectary join again; or have its key let in by whoever runs the node, and then: nectary donor' : 'when the node answers, run the same line again'),
+    );
+  }
 }
 
 function lend(policy: Json, before: Lent | undefined, asked: { host: boolean; agents: string[]; anyCommand: boolean }): Lent {

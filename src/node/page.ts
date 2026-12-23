@@ -23,6 +23,21 @@ const ChangeSchema = z.object({ action: z.enum(['let_in', 'block']), role: z.enu
 /** Lets a key in, or takes it out. */
 export type KeyChange = z.infer<typeof ChangeSchema>;
 
+/** The longest an invitation may be good for. */
+export const MAX_INVITATION_MS = 30 * 24 * 3_600_000;
+const InviteSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('give'),
+    /** `invitationId` of the token, which stays with who gives it. Sent twice, it is one invitation. */
+    id: z.string().regex(/^[0-9a-f]{64}$/),
+    project: z.custom<KeyId>(isKeyId, 'not a key id'),
+    for_ms: z.number().int().min(1).max(MAX_INVITATION_MS),
+  }),
+  z.object({ action: z.literal('take_back'), id: z.string().regex(/^[0-9a-f]{64}$/) }),
+]);
+/** Gives an invitation for one machine, or takes back one not used yet. */
+export type InvitationChange = z.infer<typeof InviteSchema>;
+
 export interface PageOptions {
   /** One file of HTML, its style and its script inside: nothing else is loaded. */
   html: string;
@@ -31,6 +46,7 @@ export interface PageOptions {
   state: () => unknown;
   /** True when it changed something: the same change twice is no fault. */
   change: (change: KeyChange) => boolean;
+  invite: (change: InvitationChange) => boolean;
 }
 
 export class PageServer {
@@ -95,6 +111,10 @@ export class PageServer {
     if (call === 'POST /keys') {
       const change = parseWire(ChangeSchema, 'change', parseJson(await readBody(req, MAX_BODY_BYTES, BODY_MS)));
       return json({ changed: this.options.change(change) });
+    }
+    if (call === 'POST /invitations') {
+      const change = parseWire(InviteSchema, 'invitation', parseJson(await readBody(req, MAX_BODY_BYTES, BODY_MS)));
+      return json({ changed: this.options.invite(change) });
     }
     throw new NectaryError('not_found', `nothing at ${call}`);
   }

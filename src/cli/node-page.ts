@@ -5,11 +5,12 @@
 // Metadata only, as the node's own screen. What donors say of themselves is text from others.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { printable } from '../bridge/index.ts';
-import { DEFAULT_LEASE_MS, isLoopback, PageServer, type Admitted, type DonorRecord, type KeyChange, type Node, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
+import { DEFAULT_LEASE_MS, invitationId, isLoopback, PageServer, type DonorRecord, type InvitationChange, type KeyChange, type Node, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { fingerprint, NectaryError, toBase64Url, type JobState, type KeyId } from '../protocol/index.ts';
-import { changeAdmitted } from './admitted.ts';
+import { changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
 import { writeJson } from './common.ts';
 import { writeCode } from './invitation.ts';
 import { nodeOverview, type NodeOverview } from './node-view.ts';
@@ -38,6 +39,10 @@ export interface NodeState {
   waiting: Array<TurnedAway & { name: string }>;
   donors: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
   projects: Array<{ key: KeyId; name: string; usage: ProjectUsage; invitation: string; deeds: Deed[] }>;
+  /** Those given for one machine, the latest first. `of`: the project's name. */
+  invitations: Array<{ id: string; of: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
+  /** Keys that come with no invitation are refused, and not shown as waiting. */
+  invited_only: boolean;
   /** `of`: the project's name. */
   jobs: { open: number; shown: Array<NodeOverview['open'][number] & { of: string }>; settled: Partial<Record<JobState, number>> };
 }
@@ -78,17 +83,20 @@ export interface PageParts {
   clock: Clock;
   /** Where donors and bridges reach the node. */
   url: string;
-  admitted: () => Admitted;
+  admitted: () => AdmittedFile;
   /** The file of the keys let in; without one they were given by flags, and stay. */
   file: string | null;
+  /** Those of that file; null without one. */
+  invitations: FileInvitations | null;
+  invitedOnly: boolean;
   /** Has the node take up the file at once. */
   takeUp: () => void;
   /** Told of each change, for the node's log. */
   say: (line: string) => void;
 }
 
-export function nodeState({ node, store, clock, url, admitted, file }: PageParts): NodeState {
-  const { projects, donors } = admitted();
+export function nodeState({ node, store, clock, url, admitted, file, invitedOnly }: PageParts): NodeState {
+  const { projects, donors, invitations } = admitted();
   const now = clock.nowMs();
   const overview = nodeOverview(node, store, donors);
   return {
@@ -114,6 +122,17 @@ export function nodeState({ node, store, clock, url, admitted, file }: PageParts
       invitation: `nectary join ${writeCode({ node: url, project: key })}`,
       deeds: deedsOf(node, key),
     })),
+    invitations: invitations
+      .map((one) => ({
+        id: one.id,
+        of: fingerprint(one.project),
+        state: stateOf(one, now),
+        given_ms: one.given_ms,
+        until_ms: one.until_ms,
+        ...(one.used === undefined ? {} : { used_by: one.used.donor, used_ms: one.used.at_ms }),
+      }))
+      .reverse(),
+    invited_only: invitedOnly,
     jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map((job) => ({ ...job, of: fingerprint(job.project) })), settled: overview.settled },
   };
 }
@@ -138,9 +157,16 @@ export const pageServer = (parts: PageParts, token: string): PageServer =>
     token,
     state: () => nodeState(parts),
     change: (change) => changeKey(parts, change),
+    invite: (change) => {
+      if (parts.invitations === null) throw new NectaryError('forbidden', FIXED);
+      return parts.invitations.change(change);
+    },
   });
 
 // ---- the file that says where the page is, and the token for it ----------------------------------
+
+/** In the folder of the node, unless it is started with another. */
+export const PAGE_FILE = 'page.json';
 
 export interface PageAccess {
   url: string;
@@ -160,6 +186,13 @@ export function tokenIn(file: string, random: Random): string {
   return readAccess(file)?.token ?? toBase64Url(random.bytes(32));
 }
 
+/** Of the node of this home, if one ran here with a page. */
+export function accessOf(home: string): PageAccess | null {
+  const settings = join(home, 'node', 'node.json');
+  const named = existsSync(settings) ? (JSON.parse(readFileSync(settings, 'utf8')) as Record<string, unknown>)['page-file'] : undefined;
+  return readAccess(typeof named === 'string' ? named : join(home, 'node', PAGE_FILE));
+}
+
 export function writeAccess(file: string, access: PageAccess): void {
   writeJson(file, { ...access });
 }
@@ -167,10 +200,10 @@ export function writeAccess(file: string, access: PageAccess): void {
 // ---- for a terminal ------------------------------------------------------------------------------
 
 /** One call to the page of a node that runs. Throws, with the reason, when it is not answered. */
-export async function callPage({ url, token }: PageAccess, change?: KeyChange): Promise<unknown> {
+export async function callPage({ url, token }: PageAccess, path = '/state', change?: KeyChange | InvitationChange): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${url}${change === undefined ? '/state' : '/keys'}`, {
+    response = await fetch(url + path, {
       method: change === undefined ? 'GET' : 'POST',
       headers: { authorization: `Bearer ${token}` },
       ...(change === undefined ? {} : { body: JSON.stringify(change) }),
@@ -184,6 +217,14 @@ export async function callPage({ url, token }: PageAccess, change?: KeyChange): 
   return body;
 }
 
+/** Asks a node that runs for an invitation, and gives its token: made here, so that the node knows its hash only. */
+export async function askInvitation(access: PageAccess, random: Random, project: KeyId, forMs: number): Promise<{ id: string; token: string }> {
+  const token = toBase64Url(random.bytes(32));
+  const id = invitationId(token);
+  await callPage(access, '/invitations', { action: 'give', id, project, for_ms: forMs });
+  return { id, token };
+}
+
 export function stateLines(state: NodeState): string[] {
   const since = (ms: number): string => `${ago(state.now_ms - ms)} ago`;
   const deeds = (list: Deed[]): string[] => list.map(({ text, count, odd }) => `    ${odd ? '! ' : ''}${text}: ${count}`);
@@ -193,7 +234,7 @@ export function stateLines(state: NodeState): string[] {
     ...(state.fixed === null ? [] : [state.fixed]),
     '',
     'Waiting to be let in',
-    ...(state.waiting.length === 0 ? ['  nobody'] : []),
+    ...(state.waiting.length > 0 ? [] : [state.invited_only ? '  nobody: a key that comes with no invitation is refused' : '  nobody']),
     ...state.waiting.map(
       (one) => `  ${one.role} ${one.key}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
     ),
@@ -214,6 +255,13 @@ export function stateLines(state: NodeState): string[] {
       ...deeds(did),
     ]),
     ...(state.projects.length > 0 && isLoopback(new URL(state.url).hostname) ? ['  these invitations are good on this machine only: start the node with --public-url <https URL>'] : []),
+    '',
+    'Invitations for one machine',
+    ...(state.invitations.length === 0 ? ['  none given'] : []),
+    ...state.invitations.map(
+      (one) =>
+        `  ${one.id.slice(0, 8)}  ${one.of}  ${one.state === 'open' ? `open for ${ago(one.until_ms - state.now_ms)} more` : one.used_ms === undefined ? one.state : `used ${since(one.used_ms)} by ${one.used_by}`}`,
+    ),
     '',
     'Jobs',
     ...(state.jobs.open === 0 ? ['  none waiting or running'] : []),

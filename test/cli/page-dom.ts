@@ -73,6 +73,9 @@ export async function openPage(html: string, address: string): Promise<OpenPage>
     history: { replaceState: () => undefined },
     sessionStorage: { getItem: (name: string) => kept.get(name) ?? null, setItem: (name: string, value: string) => void kept.set(name, value) },
     navigator: {},
+    crypto,
+    TextEncoder,
+    btoa,
     fetch: (path: string, init: RequestInit) => fetch(`${origin}/${path}`, { ...init, headers: { ...init.headers, origin } }),
     setTimeout: (fn: () => Promise<void>) => {
       next = fn;

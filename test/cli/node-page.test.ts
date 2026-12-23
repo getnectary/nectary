@@ -1,91 +1,36 @@
 // The page a node is run from: over real HTTP, on a virtual clock, by the calls the page makes and by the
 // page itself.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseAdmitted } from '../../src/cli/admitted.ts';
 import { readCode } from '../../src/cli/invitation.ts';
-import { callPage, pageServer, stateLines, type NodeState } from '../../src/cli/node-page.ts';
+import { pageServer, stateLines } from '../../src/cli/node-page.ts';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
-import { HttpNodeLink } from '../../src/donor/index.ts';
-import { DEFAULT_LEASE_MS, MAX_WAITING, MemoryStore, Node, NodeServer, WAITING_MS, type Admitted, type KeyChange, type Offer, type PageServer } from '../../src/node/index.ts';
-import { fingerprint, sha256Hex, type JobDraft, type KeyId } from '../../src/protocol/index.ts';
-import { commandJob, doneResult, newKeyPair, SeededRandom, sealerFor, T0, VirtualClock, type TestKey } from '../../src/testkit/index.ts';
-import { openPage } from './page-dom.ts';
+import { DEFAULT_LEASE_MS, MAX_WAITING, WAITING_MS, type Admitted, type Offer } from '../../src/node/index.ts';
+import { fingerprint, sha256Hex, type JobDraft } from '../../src/protocol/index.ts';
+import { commandJob, doneResult, newKeyPair, SeededRandom, sealerFor, T0 } from '../../src/testkit/index.ts';
+import { closeAll, HTML, refusal, TOKEN, world as anyWorld, type WorldOptions } from './page-world.ts';
 
 const keys = new SeededRandom(8601);
 const project = newKeyPair(keys);
 const donorA = newKeyPair(keys);
 const donorB = newKeyPair(keys);
 const sealed = sealerFor(donorA, donorB);
-const TOKEN = 't'.repeat(43);
-const HTML = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'cli', 'node-page.html'), 'utf8');
 const OFFER: Offer = { kinds: ['command'], adapters: [], sandboxes: ['docker'], images: [], resources: { cpu: 8, memory_mb: 16_384 }, projects: [project.id], free_slots: 1 };
 
-const open: Array<NodeServer | PageServer> = [];
-const dirs: string[] = [];
-afterEach(async () => {
-  await Promise.all(open.splice(0).map((server) => server.close()));
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+afterEach(closeAll);
 
-async function world(admitted: Admitted, options: { flags?: true; maxCallsPerMinute?: number; publicUrl?: string } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'nectary-page-'));
-  dirs.push(dir);
-  const file = join(dir, 'admitted.json');
-  writeFileSync(file, JSON.stringify(admitted));
-  const store = new MemoryStore();
-  const clock = new VirtualClock(T0);
-  const node = new Node(store, clock, new SeededRandom(7));
-  node.admit(admitted);
-  const server = new NodeServer({ node, clock, random: new SeededRandom(8), admitted, ...(options.maxCallsPerMinute === undefined ? {} : { maxCallsPerMinute: options.maxCallsPerMinute }) });
-  const url = await server.listen();
-  let now = admitted;
-  const said: string[] = [];
-  const page = pageServer(
-    {
-      node,
-      store,
-      clock,
-      url: options.publicUrl ?? url,
-      admitted: () => now,
-      file: options.flags === true ? null : file,
-      takeUp: () => {
-        now = parseAdmitted(readFileSync(file, 'utf8'));
-        server.admit(now);
-        node.admit(now);
-      },
-      say: (line) => said.push(line),
-    },
-    TOKEN,
-  );
-  const at = await page.listen();
-  open.push(server, page);
-  const access = { url: at, token: TOKEN };
+async function world(admitted: Admitted, options: WorldOptions = {}) {
+  const w = await anyWorld(admitted, options);
   return {
-    store,
-    clock,
-    node,
-    url,
-    at,
-    file,
-    said,
-    listed: () => parseAdmitted(readFileSync(file, 'utf8')),
-    state: async () => (await callPage(access)) as NodeState,
-    change: (action: KeyChange['action'], role: KeyChange['role'], key: KeyId) => callPage(access, { action, role, key }),
-    browser: () => openPage(HTML, `${at}/#${TOKEN}`),
-    donor: (key: TestKey) => new HttpNodeLink({ url, key }),
+    ...w,
     submit: (draft: JobDraft) => {
-      const { job_id, sha256 } = node.jobs.submit(sealed('job', { ...draft, inputs: [] }, project));
+      const { job_id, sha256 } = w.node.jobs.submit(sealed('job', { ...draft, inputs: [] }, project));
       return { job_id, sha256 };
     },
   };
 }
-
-const refusal = (code: string) => expect.objectContaining({ code });
 
 describe('a donor that is not let in', () => {
   it('shows as waiting with its key id, is let in with a click, and takes a job at its next claim', async () => {
@@ -167,7 +112,7 @@ describe('a donor blocked from the page', () => {
     expect(await w.change('block', 'donor', donorA.id)).toEqual({ changed: false });
     expect(await w.change('let_in', 'donor', donorA.id)).toEqual({ changed: true });
     expect(await w.change('let_in', 'donor', donorA.id)).toEqual({ changed: false });
-    expect(w.listed()).toEqual({ projects: [project.id], donors: [donorA.id] });
+    expect(w.listed()).toEqual({ projects: [project.id], donors: [donorA.id], invitations: [] });
     expect(w.said).toHaveLength(2);
   });
 });
@@ -287,7 +232,7 @@ describe('who may use the page', () => {
 
   it('never listens off this machine', async () => {
     const w = await world({ projects: [], donors: [] });
-    const page = pageServer({ node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, takeUp: () => undefined, say: () => undefined }, TOKEN);
+    const page = pageServer({ node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, invitations: null, invitedOnly: false, takeUp: () => undefined, say: () => undefined }, TOKEN);
     await expect(page.listen(0, '0.0.0.0')).rejects.toThrow('for this machine only');
   });
 });
