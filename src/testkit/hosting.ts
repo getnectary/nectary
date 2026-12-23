@@ -89,6 +89,9 @@ export class NodeHost {
       get feed() {
         return host.node.feed;
       },
+      get conduct() {
+        return host.node.conduct;
+      },
     } as unknown as Node;
   }
 

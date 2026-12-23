@@ -3,27 +3,30 @@
 // instructions, inputs, output lines or file names are ever read for it.
 
 import { duration, explain } from '../bridge/index.ts';
-import type { DonorRecord, JobRecord, JobStatus, Node, NodeEvent, Store } from '../node/index.ts';
-import { fingerprint, isSettled, type JobState, type KeyId } from '../protocol/index.ts';
+import { UNFINISHED, type DonorRecord, type JobRecord, type JobStatus, type Node, type NodeEvent, type Store } from '../node/index.ts';
+import { fingerprint, isSettled, JOB_STATES, type JobState, type KeyId } from '../protocol/index.ts';
 import { ago, short, type EventLog, type Line } from './screen.ts';
 
 export interface NodeOverview {
-  donors: Array<{ donor: KeyId; seen_ms: number | null; free_slots: number; kinds: string[]; adapters: string[]; jobs: string[] }>;
+  /** `offer`: what it said in its last claim; null for one never seen. */
+  donors: Array<{ donor: KeyId; seen_ms: number | null; offer: DonorRecord['offer'] | null; jobs: string[] }>;
   /** Jobs that wait or run, oldest first, in plain words. */
-  open: Array<{ job_id: string; project: KeyId; state: JobState; summary: string; stalled: boolean }>;
+  open: Array<{ job_id: string; project: KeyId; state: JobState; since_ms: number; summary: string; stalled: boolean }>;
   /** How many jobs are in each settled state. */
   settled: Partial<Record<JobState, number>>;
 }
+
+const SETTLED = JOB_STATES.filter((state) => isSettled(state));
 
 export function nodeOverview(node: Node, store: Store, admitted: KeyId[]): NodeOverview {
   const overview: NodeOverview = { donors: [], open: [], settled: {} };
   const held = new Map<KeyId, string[]>();
   for (const project of store.listProjects()) {
-    for (const job of store.listJobs(project)) {
-      if (isSettled(job.state)) {
-        overview.settled[job.state] = (overview.settled[job.state] ?? 0) + 1;
-        continue;
-      }
+    for (const state of SETTLED) {
+      const count = store.countJobs(project, [state]);
+      if (count > 0) overview.settled[state] = (overview.settled[state] ?? 0) + count;
+    }
+    for (const job of store.listJobs(project, UNFINISHED)) {
       const status = withoutOutput(node.jobs.status(project, job.job_id));
       if (status.worker !== undefined) held.set(status.worker.donor, [...(held.get(status.worker.donor) ?? []), job.job_id]);
       overview.open.push(openJob(job, status));
@@ -35,9 +38,7 @@ export function nodeOverview(node: Node, store: Store, admitted: KeyId[]): NodeO
     overview.donors.push({
       donor,
       seen_ms: record?.seen_ms ?? null,
-      free_slots: record?.offer.free_slots ?? 0,
-      kinds: record?.offer.kinds ?? [],
-      adapters: record?.offer.adapters ?? [],
+      offer: record?.offer ?? null,
       jobs: held.get(donor) ?? [],
     });
   }
@@ -49,6 +50,7 @@ function openJob(job: JobRecord, status: JobStatus): NodeOverview['open'][number
     job_id: job.job_id,
     project: job.project,
     state: job.state,
+    since_ms: status.since_ms,
     summary: explain(status, null, null).summary,
     stalled: status.worker?.stalled === true,
   };
@@ -74,7 +76,7 @@ export function nodeLines(view: NodeScreen, height: number): Line[] {
   if (overview.donors.length === 0) lines.push({ text: '  none admitted', style: 'dim' });
   for (const donor of overview.donors) {
     const name = `  ${fingerprint(donor.donor)}`;
-    if (donor.seen_ms === null) {
+    if (donor.seen_ms === null || donor.offer === null) {
       lines.push({ text: `${name}  never seen`, style: 'dim' });
       continue;
     }
@@ -83,9 +85,9 @@ export function nodeLines(view: NodeScreen, height: number): Line[] {
       lines.push({ text: `${name}  offline, last seen ${seen} ago`, style: 'bad' });
       continue;
     }
-    const has = [...donor.kinds, ...donor.adapters].join(', ') || 'nothing';
+    const has = [...donor.offer.kinds, ...donor.offer.adapters].join(', ') || 'nothing';
     const jobs = donor.jobs.length === 0 ? 'no job' : `on ${donor.jobs.map(short).join(', ')}`;
-    lines.push({ text: `${name}  online, seen ${seen} ago; ${donor.free_slots} free slot(s); runs ${has}; ${jobs}` });
+    lines.push({ text: `${name}  online, seen ${seen} ago; ${donor.offer.free_slots} free slot(s); runs ${has}; ${jobs}` });
   }
 
   lines.push({ text: '' }, { text: 'Jobs', style: 'title' });

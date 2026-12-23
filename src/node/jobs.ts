@@ -14,7 +14,7 @@ import { Admission } from './admission.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
 import { waiting, type Waiting } from './matching.ts';
-import { DEFAULT_MAX_KEPT_JOBS, DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_KEPT_JOBS, DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectBytes, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
 import { readFollowup, readJob, readResult } from './view.ts';
@@ -87,7 +87,17 @@ export interface WorkerInfo {
   image_notes?: string;
 }
 
-const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
+/** What a project takes of the node, each with the most it may. */
+export interface ProjectUsage {
+  open_jobs: number;
+  max_open_jobs: number;
+  kept_jobs: number;
+  max_kept_jobs: number;
+  bytes: number;
+  max_bytes: number;
+}
+
+export const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
 
 export class Jobs {
   private readonly leaseMs: number;
@@ -374,6 +384,17 @@ export class Jobs {
         ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
       }));
+  }
+
+  usage(project: KeyId): ProjectUsage {
+    return {
+      open_jobs: this.store.countJobs(project, UNFINISHED),
+      max_open_jobs: this.maxOpenJobs,
+      kept_jobs: this.store.countJobs(project),
+      max_kept_jobs: this.maxKeptJobs,
+      bytes: projectBytes(this.store, project),
+      max_bytes: this.maxProjectBytes,
+    };
   }
 
   private worker(job: JobRecord, lease: LeaseRecord): Worker {

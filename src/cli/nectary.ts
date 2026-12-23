@@ -10,8 +10,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
+import { isKeyId } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
 import { fail, loadKey } from './common.ts';
+import type { NodeState, PageAccess } from './node-page.ts';
 import { DEFAULT_DIR } from './project.ts';
 import { accept, firstPolicy, init, invite, joinProject, projectDirFor } from './setup.ts';
 
@@ -32,6 +34,12 @@ const HELP = `Usage: nectary <command> [flags]
               --no-start  only writes the files
   accept    <key id>  lets in the donor that join printed
 
+  node page              prints the address of the page to run the node of this machine from: who is let in, who asks
+                         to be, how each behaves, the invitations, the jobs
+  node show              the same in the terminal;  --json: as the page gets it
+  node let-in <key id>   lets a donor in to the node, or a project with --project
+  node block <key id>    takes it out at once: its sessions end and its jobs go to another
+
 node, donor and image keep their files in ~/.nectary/node and ~/.nectary/donor (--home <dir> for another place
 than ~/.nectary) and take the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are remembered, in
 node.json and donor.json there: edit the file to take one out. bridge and jobs use .nectary in this folder if it is
@@ -43,6 +51,8 @@ and jobs too. Each node needs a --listen port of its own.
 From nothing: init and node on one machine, invite there, join on each other one, accept with what join prints.
 A donor, from then on:     nectary donor
 A node:                    nectary node                   lets in the keys that ~/.nectary/node/admitted.json lists
+Its page is on this machine only, ten ports over the node's (--page <host:port> for another, --page off for none).
+From another machine: ssh -L 7080:127.0.0.1:7080 <the node's machine>, and there open what nectary node page prints.
 `;
 
 type Options = NonNullable<ParseArgsConfig['options']>;
@@ -170,9 +180,11 @@ async function node(argv: string[], home: string): Promise<void> {
   const { values } = settle(argv, join(dir, 'node.json'), {
     options: OPTIONS,
     once: ['plain', 'admitted-every-ms', 'project', 'donor'],
-    paths: ['store', 'admitted', 'tls-cert', 'tls-key'],
+    paths: ['store', 'admitted', 'tls-cert', 'tls-key', 'page-file'],
   });
   values.store ??= join(dir, 'node.db');
+  values['page-file'] ??= join(dir, PAGE_FILE);
+  values.page ??= pageBeside(String(values.listen ?? OPTIONS.listen.default));
   const admitted = String((values.admitted ??= join(dir, 'admitted.json')));
   const { project: projects = [], donor: donors = [], ...rest } = values;
   if (!existsSync(admitted)) {
@@ -183,6 +195,61 @@ async function node(argv: string[], home: string): Promise<void> {
   }
   process.stderr.write(`lets in the keys of ${admitted}\n`);
   await main(toArgv(rest));
+}
+
+const PAGE_FILE = 'page.json';
+
+/** Ten ports over the node's, so that two nodes on one machine have a page each with nothing said. */
+function pageBeside(listen: string): string {
+  const port = Number(/:(\d+)$/.exec(listen)?.[1] ?? 0);
+  return `127.0.0.1:${port === 0 || port + 10 > 65_535 ? 0 : port + 10}`;
+}
+
+const TO_RUNNING = ['page', 'show', 'let-in', 'block'];
+
+/** The words after `nectary node` that speak to the node that runs, through its page. */
+async function runningNode([word, ...words]: string[], home: string): Promise<void> {
+  const { values, positionals } = (() => {
+    try {
+      return parseArgs({ args: words, options: { project: { type: 'boolean' }, json: { type: 'boolean' } }, strict: true, allowPositionals: true });
+    } catch (error) {
+      return fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
+    }
+  })();
+  const { callPage, readAccess, stateLines } = await import('./node-page.ts');
+  const access = pageOf(home, readAccess);
+  try {
+    if (word === 'let-in' || word === 'block') {
+      const [key] = positionals;
+      if (positionals.length !== 1 || !isKeyId(key)) fail(`nectary node ${word} <key id>, with --project for a project's`);
+      const role = values.project === true ? 'project' : 'donor';
+      const { changed } = (await callPage(access, { action: word === 'let-in' ? 'let_in' : 'block', role, key })) as { changed: boolean };
+      const done = word === 'let-in' ? 'let in' : 'out';
+      process.stdout.write(`${role} ${key} ${changed ? 'is' : 'was already'} ${done}\n`);
+      return;
+    }
+    if (positionals.length > 0) fail(`nectary node ${word} takes no words`);
+    const state = (await callPage(access)) as NodeState;
+    if (word === 'show') process.stdout.write(values.json === true ? `${JSON.stringify(state, null, 2)}\n` : `${stateLines(state).join('\n')}\n`);
+    // After the #, which a browser sends to nobody.
+    else process.stdout.write(`${access.url}/#${access.token}\n`);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Where the page of this home's node is. */
+function pageOf(home: string, readAccess: (file: string) => PageAccess | null): PageAccess {
+  let file = join(home, 'node', PAGE_FILE);
+  const settings = join(home, 'node', 'node.json');
+  try {
+    if (existsSync(settings)) file = String((JSON.parse(readFileSync(settings, 'utf8')) as Record<string, unknown>)['page-file'] ?? file);
+    const access = readAccess(file);
+    if (access !== null) return access;
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  fail(`no node of ${home} has run here with a page: nectary node`);
 }
 
 async function run(argv: string[]): Promise<void> {
@@ -210,7 +277,7 @@ async function run(argv: string[]): Promise<void> {
     process.stdout.write('A donor that runs here takes it up by itself; if none does: nectary donor\n');
     return;
   }
-  if (command === 'node') return node(rest, home);
+  if (command === 'node') return TO_RUNNING.includes(rest[0] ?? '') ? runningNode(rest, home) : node(rest, home);
   if (command === 'donor') return donor(rest, home);
   const named = rest.some((word) => word === '--policy' || word.startsWith('--policy='));
   (await import('./image.ts')).main(named ? rest : [...rest, `--policy=${donorPolicy(home)}`]);

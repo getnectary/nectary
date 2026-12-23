@@ -4,6 +4,7 @@
 
 import { NectaryError, transition, type JobEvent, type SealedReason } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
+import { Conduct } from './conduct.ts';
 import type { JobRecord, LeaseRecord, Store } from './store.ts';
 import { readJob, type JobView } from './view.ts';
 
@@ -93,8 +94,10 @@ export class Deadlines {
   private readonly store: Store;
   private readonly clock: Clock;
   private readonly onProblem: (text: string) => void;
+  private readonly conduct: Conduct;
 
-  constructor(store: Store, clock: Clock, onProblem: (text: string) => void = () => undefined) {
+  constructor(store: Store, clock: Clock, onProblem: (text: string) => void = () => undefined, conduct: Conduct = new Conduct(clock)) {
+    this.conduct = conduct;
     this.store = store;
     this.clock = clock;
     this.onProblem = onProblem;
@@ -119,9 +122,9 @@ export class Deadlines {
     this.arm(leaseKey(lease.lease_id), lease.deadline_ms, () => this.leaseDue(lease.lease_id));
   }
 
-  /** The lease ends now, as if its donor had gone silent for a whole period. */
+  /** The lease ends now, as if its donor had gone silent for a whole period, but not held against it. */
   endLease(leaseId: string): void {
-    this.arm(leaseKey(leaseId), this.clock.nowMs(), () => this.leaseDue(leaseId));
+    this.arm(leaseKey(leaseId), this.clock.nowMs(), () => this.leaseDue(leaseId, false));
   }
 
   /** Ends the lease's timers: its deadline, its stall watch and its hold. */
@@ -240,6 +243,7 @@ export class Deadlines {
     });
     // Only once stored: a write that failed must leave the lease its other timers.
     this.disarmLease(leaseId);
+    this.conduct.count(lease.donor, 'overran');
   }
 
   /**
@@ -248,7 +252,7 @@ export class Deadlines {
    * as it is and a later follow-up finds no donor. Once a job has had a follow-up only this donor
    * has its workspace, so the job is lost and never requeued.
    */
-  private leaseDue(leaseId: string): void {
+  private leaseDue(leaseId: string, silent = true): void {
     const lease = this.store.getLease(leaseId);
     if (lease === null || lease.status === 'ended') return;
     const job = this.store.getJob(lease.project, lease.job_id);
@@ -261,6 +265,7 @@ export class Deadlines {
     });
     this.disarmStall(leaseId);
     this.disarmHold(leaseId);
+    if (silent && lease.status === 'active') this.conduct.count(lease.donor, 'lease_ran_out');
     if (next?.state === 'queued') this.armQueue(next);
   }
 }

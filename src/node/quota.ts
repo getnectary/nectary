@@ -147,6 +147,11 @@ export function takeIn(intake: BlobIntake, body: Body): void {
   }
 }
 
+/** What a project keeps on the node, as its limit counts it: without what donors sent and no result names yet. */
+export function projectBytes(store: Store, project: KeyId): number {
+  return store.blobBytes(project) - sum(store.listUploads(project));
+}
+
 /**
  * A project's own upload. What donors stored and no result names yet does not count against it, and
  * neither does what they are sending: a donor must not be able to keep a project from its own space.

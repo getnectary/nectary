@@ -33,6 +33,29 @@ Which models a machine has, and several providers behind one agent CLI: `docs/mo
 
 A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the donor offers only that.
 
+## Running the node
+
+```sh
+nectary node page               # the address of its page, to open in a browser on that machine
+nectary node show               # the same in the terminal
+nectary node let-in <key id>    # a donor; --project for a project
+nectary node block <key id>     # out at once: its sessions end and its jobs go to another
+```
+
+The page shows which keys ask to come in, donors and projects with how each has behaved, the invitation of each project,
+and the open jobs. It decides who may connect to the node and nothing else: which donors a project uses is still
+`nectary accept`, on the project's machine, and a donor's projects are in its own policy.
+
+It is on that machine only, ten ports over the node's (`--page <host:port>` for another, `--page off` for none). From
+another machine:
+
+```sh
+ssh -L 7080:127.0.0.1:7080 <the machine of the node>      # and open there what nectary node page prints
+```
+
+Whoever has that address runs the node: it carries the token, kept in `~/.nectary/node/page.json`. For a new one, delete
+that file and start the node again. Never put the page behind the proxy.
+
 ## Two nodes
 
 `NECTARY_HOME` is where everything of one node, donor and project is kept (`~/.nectary` if not given). Another one is

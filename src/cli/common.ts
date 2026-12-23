@@ -1,6 +1,6 @@
 // What the three commands share: flags, the key file, and stopping on a signal.
 
-import { existsSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { donorBoxFromSeed, keyPairFromSeed, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
@@ -91,6 +91,13 @@ export function onCrash(before: () => void): void {
       process.exit(1);
     }
   });
+}
+
+/** Whole or not at all: a program that runs may be reading it. */
+export function writeJson(path: string, value: Record<string, unknown>): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temp, path);
 }
 
 export function fail(message: string): never {

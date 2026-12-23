@@ -8,6 +8,8 @@
 // Off loopback it needs a certificate: plain HTTP is for this machine only, or for a proxy on it that
 // speaks TLS to the rest. Clients check it as any https client does; for a certificate authority of
 // your own, start them with NODE_EXTRA_CA_CERTS=<ca.pem>.
+// `--page 127.0.0.1:7080 --page-file page.json`: a page to run the node from, for this machine only. The file
+// keeps its token and where it listens.
 // Starts a node: the real clock and random source, a SQLite store (`:memory:` keeps nothing), the
 // HTTP server. A node started again over the same file carries on with the jobs it had. Prints the URL,
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
@@ -17,7 +19,9 @@ import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteSt
 import { WatchedFile } from '../donor/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
+import { parseAdmitted } from './admitted.ts';
 import { fail, flags, isMain, onCrash, onSignal, type Options } from './common.ts';
+import { pageServer, tokenIn, writeAccess } from './node-page.ts';
 import { logEvents, nodeLines, nodeOverview } from './node-view.ts';
 import { openLive } from './screen.ts';
 
@@ -40,7 +44,16 @@ export interface NodeCommand {
 
 const DEFAULT_ADMITTED_EVERY_MS = 5_000;
 
-export async function startNode(options: NodeCommand): Promise<{ url: string; node: Node; store: Store; stop: () => Promise<void> }> {
+export interface StartedNode {
+  url: string;
+  node: Node;
+  store: Store;
+  /** Asks for new keys now, not at the next period. */
+  takeUp: () => void;
+  stop: () => Promise<void>;
+}
+
+export async function startNode(options: NodeCommand): Promise<StartedNode> {
   const store = new SqliteStore(options.store);
   options.onStore?.(store);
   const node = new Node(store, systemClock, systemRandom, options.onProblem === undefined ? {} : { onProblem: options.onProblem });
@@ -60,12 +73,14 @@ export async function startNode(options: NodeCommand): Promise<{ url: string; no
   const url = await server.listen(options.port, options.host);
   const { newAdmitted, admittedEveryMs = DEFAULT_ADMITTED_EVERY_MS } = options;
   let stopLooking = (): void => undefined;
-  const look = (): void => {
+  const takeUp = (): void => {
     const next = newAdmitted?.() ?? null;
-    if (next !== null) {
-      server.admit(next);
-      node.admit(next);
-    }
+    if (next === null) return;
+    server.admit(next);
+    node.admit(next);
+  };
+  const look = (): void => {
+    takeUp();
     stopLooking = systemClock.after(admittedEveryMs, look);
   };
   if (newAdmitted !== undefined) stopLooking = systemClock.after(admittedEveryMs, look);
@@ -73,6 +88,7 @@ export async function startNode(options: NodeCommand): Promise<{ url: string; no
     url,
     node,
     store,
+    takeUp,
     stop: async () => {
       stopLooking();
       stopPruning();
@@ -82,19 +98,6 @@ export async function startNode(options: NodeCommand): Promise<{ url: string; no
   };
 }
 
-/** The admitted keys as their file holds them. Throws, naming the first thing wrong. */
-export function parseAdmitted(text: string): Admitted {
-  const raw = JSON.parse(text) as { projects?: unknown; donors?: unknown } | null;
-  const list = (name: 'projects' | 'donors'): KeyId[] => {
-    const keys = raw?.[name];
-    if (!Array.isArray(keys)) throw new Error(`"${name}" must be a list of key ids`);
-    const bad = keys.find((key) => !isKeyId(key));
-    if (bad !== undefined) throw new Error(`"${name}" holds what is not a key id: ${String(bad)}`);
-    return keys as KeyId[];
-  };
-  return { projects: list('projects'), donors: list('donors') };
-}
-
 export const OPTIONS = {
   listen: { type: 'string', default: '127.0.0.1:7070', value: '<host:port>', help: 'address to listen on (default 127.0.0.1:7070)' },
   project: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a project to let in, repeatable' },
@@ -102,6 +105,8 @@ export const OPTIONS = {
   store: { type: 'string', default: 'nectary-node.db', value: '<file>', help: 'SQLite file of the jobs, or :memory: to keep nothing (default nectary-node.db)' },
   admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --donor' },
   'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
+  page: { type: 'string', value: '<host:port>', help: 'a page to run the node from, on this machine only, with --page-file; "off" for none' },
+  'page-file': { type: 'string', value: '<file>', help: "where the page's address and token are kept, made if missing" },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
   'public-url': { type: 'string', multiple: true, default: [], value: '<url>', help: 'URL donors and bridges reach the node at, if not the listen address, repeatable' },
   'tls-cert': { type: 'string', value: '<file>', help: 'TLS certificate, with --tls-key; required to listen off loopback' },
@@ -122,6 +127,11 @@ export async function main(argv: string[]): Promise<void> {
   if (cert === undefined && !isLoopback(match[1]!)) {
     fail(`--listen ${values.listen}: plain HTTP would show every token and file to the network: give --tls-cert and --tls-key, or listen on 127.0.0.1 behind a proxy that speaks TLS`);
   }
+  const page = values.page === undefined || values.page === 'off' ? null : /^(.+):(\d+)$/.exec(values.page);
+  if (page === null && values.page !== undefined && values.page !== 'off') fail('--page takes host:port, or off');
+  if (page !== null && !isLoopback(page[1]!)) fail(`--page ${values.page}: it is for this machine only; from another one, reach it through SSH`);
+  const pageFile = values['page-file'];
+  if (page !== null && pageFile === undefined) fail('--page needs --page-file');
   const publicUrls = values['public-url'];
   const notUrl = publicUrls.find((url) => !/^https?:\/\/[^/]/.test(url) || !URL.canParse(url));
   if (notUrl !== undefined) fail(`--public-url: not an http(s) URL: ${notUrl}`);
@@ -146,7 +156,7 @@ export async function main(argv: string[]): Promise<void> {
     }
   }
   const admitted = (): Admitted => file?.current ?? { projects: values.project, donors: values.donor };
-  const { url, node, store, stop } = await startNode({
+  const { url, node, store, takeUp, stop } = await startNode({
     host: match[1]!,
     port: Number(match[2]),
     ...admitted(),
@@ -158,11 +168,27 @@ export async function main(argv: string[]): Promise<void> {
     onStore: (opened) => logEvents(opened, live.log),
     onProblem: (text) => live.log.add(systemClock.nowMs(), text),
   });
-  onSignal(() => {
+  const say = (line: string): void => live.log.add(systemClock.nowMs(), line);
+  let closePage = async (): Promise<void> => undefined;
+  onSignal(async () => {
     live.stop();
-    return stop();
+    await closePage();
+    await stop();
   });
   process.stdout.write(`nectary node listening on ${url}\n`);
+  if (page !== null && pageFile !== undefined) {
+    // The node is worth more than its page: without one it goes on, and says why.
+    try {
+      const token = tokenIn(pageFile, systemRandom);
+      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, takeUp, say }, token);
+      const at = await server.listen(Number(page[2]), page[1]!);
+      closePage = () => server.close();
+      writeAccess(pageFile, { url: at, token });
+      process.stdout.write(`its page is on ${at}: nectary node page prints the address to open\n`);
+    } catch (error) {
+      say(`no page: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   live.show(({ height }) =>
     nodeLines({ url, overview: nodeOverview(node, store, admitted().donors), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS }, height),
   );

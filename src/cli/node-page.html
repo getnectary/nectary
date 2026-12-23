@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nectary node</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f6f7f5, #14171a);
+  --panel: light-dark(#ffffff, #1c2125);
+  --line: light-dark(#dde1dc, #2e353a);
+  --ink: light-dark(#1b2125, #e6e9e6);
+  --soft: light-dark(#5d686d, #98a3a6);
+  --mark: light-dark(#8a5a00, #f0b541);
+  --mark-ground: light-dark(#fdf3dc, #33290f);
+  --good: light-dark(#1f7a4d, #5fc792);
+  --bad: light-dark(#b3372b, #f0897c);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-bottom: 24px; }
+h1 { font-size: 22px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 15px; margin: 32px 0 8px; }
+h2 span { color: var(--soft); font-weight: 400; margin-left: 6px; }
+p { margin: 0; }
+.soft { color: var(--soft); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 14px 16px; border-top: 1px solid var(--line); align-items: flex-start; }
+.row:first-child { border-top: 0; }
+.what { flex: 1 1 420px; min-width: 0; display: grid; gap: 4px; }
+.line { overflow-wrap: anywhere; }
+.name { font-weight: 600; font-variant-numeric: tabular-nums; }
+.name i { font-style: normal; font-weight: 400; margin-left: 10px; color: var(--soft); }
+.name .good { color: var(--good); }
+.name .bad { color: var(--bad); }
+.key, .code { font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.key { color: var(--soft); }
+.odd { color: var(--mark); font-weight: 600; }
+.notice { background: var(--mark-ground); color: var(--mark); border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
+.empty { padding: 14px 16px; color: var(--soft); }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); padding: 6px 12px; min-height: 36px; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover { border-color: var(--soft); }
+button.sure { background: var(--bad); border-color: var(--bad); color: var(--panel); }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="title">Nectary node</h1><p class="soft" id="strangers"></p></header>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div id="content" hidden>
+    <h2>Waiting to be let in<span id="waiting-count"></span></h2>
+    <div class="panel" id="waiting"></div>
+    <form id="add">
+      <input id="add-key" aria-label="Key id" placeholder="ed25519:… the key id that nectary join printed" autocomplete="off" spellcheck="false">
+      <select id="add-role" aria-label="Kind of key"><option value="donor">donor</option><option value="project">project</option></select>
+      <button type="submit">Let in</button>
+    </form>
+    <h2>Donors<span id="donors-count"></span></h2>
+    <div class="panel" id="donors"></div>
+    <h2>Projects<span id="projects-count"></span></h2>
+    <div class="panel" id="projects"></div>
+    <h2>Jobs<span id="jobs-count"></span></h2>
+    <div class="panel" id="jobs"></div>
+  </div>
+</main>
+<script>
+'use strict';
+// Everything shown is written as text. Donors and strangers choose much of it: none of it is ever read as HTML.
+const REFRESH_MS = 3000;
+const SURE_MS = 6000;
+const at = (id) => document.getElementById(id);
+
+const given = location.hash.slice(1);
+if (given !== '') {
+  sessionStorage.setItem('token', given);
+  // Out of the address bar, and so out of the history and of a screen that is shared.
+  history.replaceState(null, '', location.pathname);
+}
+const token = sessionStorage.getItem('token');
+
+function make(tag, name, ...inside) {
+  const element = document.createElement(tag);
+  if (name) element.className = name;
+  element.append(...inside.filter((one) => one !== null && one !== ''));
+  return element;
+}
+
+function button(id, text, act) {
+  const element = make('button', '', text);
+  element.id = id;
+  element.type = 'button';
+  element.addEventListener('click', act);
+  return element;
+}
+
+async function call(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }).catch(() => {
+    throw new Error('The node does not answer. What is shown is from before.');
+  });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error.message);
+  return answer;
+}
+
+function notice(text) {
+  at('notice').textContent = text;
+  at('notice').hidden = text === '';
+}
+
+function ago(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+}
+
+function bytes(count) {
+  if (count < 1024 ** 2) return `${Math.ceil(count / 1024)} KB`;
+  if (count < 1024 ** 3) return `${(count / 1024 ** 2).toFixed(1)} MB`;
+  return `${(count / 1024 ** 3).toFixed(1)} GB`;
+}
+
+// ---- changes ----
+
+let sure = null;
+
+async function change(action, role, key) {
+  sure = null;
+  let problem = '';
+  try {
+    await call('POST', 'keys', { action, role, key });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
+const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'Let in', () => change('let_in', one.role, one.key));
+
+/** Asks once more in place: a slip here stops the work of a machine. */
+function block(role, key) {
+  const name = `${role} ${key}`;
+  const asked = sure !== null && sure.name === name && Date.now() < sure.until;
+  const element = button(`block ${name}`, asked ? 'Block now?' : 'Block', () => {
+    if (asked) return change('block', role, key);
+    sure = { name, until: Date.now() + SURE_MS };
+    draw();
+  });
+  if (asked) element.className = 'sure';
+  return element;
+}
+
+function copy(text) {
+  const element = button(`copy ${text}`, 'Copy invitation', async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      element.textContent = 'Copied';
+    } catch {
+      element.textContent = 'Select it and copy';
+    }
+  });
+  return element;
+}
+
+// ---- what is shown ----
+
+let state = null;
+const drawn = new Map();
+
+/** Draws a part again only when what it says changed, so that a selection in the rest is kept. */
+function part(id, count, items, nothing, row) {
+  at(`${id}-count`).textContent = count;
+  const rows = items.length === 0 ? [make('p', 'empty', nothing)] : items.map(row);
+  const says = rows.map((one) => one.textContent).join('\n');
+  if (drawn.get(id) === says) return;
+  drawn.set(id, says);
+  const focused = document.activeElement === null ? '' : document.activeElement.id;
+  at(id).replaceChildren(...rows);
+  if (focused !== '' && at(focused) !== null) at(focused).focus();
+}
+
+const line = (text, name = 'line') => (text === '' ? null : make('div', name, text));
+const row = (what, ...buttons) => make('div', 'row', make('div', 'what', ...what), ...buttons);
+const named = (name, text, tone) => make('div', 'name', name, make('i', tone, text));
+const deeds = (list) => list.map((one) => line(`${one.text[0].toUpperCase()}${one.text.slice(1)}: ${one.count}`, one.odd ? 'line odd' : 'line'));
+
+function offer(one) {
+  if (one.offer === null) return '';
+  const { free_slots, kinds, sandboxes, adapters, models = {}, resources, paused = [], projects } = one.offer;
+  const clis = adapters.map((name) => (models[name] === undefined ? name : `${name} (${[models[name]].flat().join(', ')})`));
+  return [
+    `${free_slots} free slot${free_slots === 1 ? '' : 's'}`,
+    `runs ${[...kinds, ...clis].join(', ') || 'nothing'}`,
+    `in ${sandboxes.join(' or ') || 'nothing'}`,
+    [resources.cpu && `${resources.cpu} CPUs`, resources.memory_mb && bytes(resources.memory_mb * 1024 ** 2), resources.os, resources.arch].filter(Boolean).join(', '),
+    ...paused.map((pause) => `${pause.adapter} paused: ${pause.why.replaceAll('_', ' ')}`),
+    `works for ${projects.join(', ') || 'nobody'}`,
+  ].filter((text) => text !== '').join(' · ');
+}
+
+function draw() {
+  const now = state.now_ms;
+  const can = state.fixed === null;
+  at('title').textContent = state.url;
+  at('strangers').textContent = `Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${ago(now - state.since_ms)}`;
+  at('add').hidden = !can;
+  at('content').hidden = false;
+
+  part('waiting', '', state.waiting, 'Nobody. A machine that ran nectary join shows here until it is let in.', (one) => row([
+    named(one.name, one.taken_out_ms === undefined ? one.role : `${one.role}, blocked ${ago(now - one.taken_out_ms)} ago`, one.taken_out_ms === undefined ? '' : 'bad'),
+    line(one.key, 'key'),
+    line(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, first ${ago(now - one.first_ms)} ago, last ${ago(now - one.last_ms)} ago. Anyone can ask: compare the key id with the one that machine printed.`),
+  ], can ? letIn(one) : ''));
+
+  part('donors', state.donors.length, state.donors, 'None let in.', (one) => row([
+    named(one.name, one.seen_ms === null ? 'never seen' : one.online ? 'online' : `offline, last seen ${ago(now - one.seen_ms)} ago`, one.online ? 'good' : one.seen_ms === null ? '' : 'bad'),
+    line(one.key, 'key'),
+    line(offer(one)),
+    line(one.offer !== null && one.offer.image_notes ? `Says of its image: ${one.offer.image_notes}` : ''),
+    line(one.jobs.length === 0 ? '' : `Works on ${one.jobs.map((id) => id.slice(0, 8)).join(', ')}`),
+    ...deeds(one.deeds),
+  ], can ? block('donor', one.key) : ''));
+
+  part('projects', state.projects.length, state.projects, 'None let in.', (one) => row([
+    named(one.name, `${one.usage.open_jobs} of ${one.usage.max_open_jobs} open jobs, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}, ${one.usage.kept_jobs} of ${one.usage.max_kept_jobs} jobs kept`, ''),
+    line(one.key, 'key'),
+    line(one.invitation, 'code'),
+    ...deeds(one.deeds),
+  ], copy(one.invitation), can ? block('project', one.key) : ''));
+
+  const ended = Object.entries(state.jobs.settled).map(([name, count]) => `${count} ${name}`).join(', ');
+  part('jobs', `${state.jobs.open} open${ended === '' ? '' : `; ended: ${ended}`}`, state.jobs.shown, 'None waiting or running.', (job) => row([
+    named(job.job_id.slice(0, 8), `of ${job.of}${job.stalled ? ', stalled' : ''}`, job.stalled ? 'bad' : ''),
+    line(job.summary),
+  ]));
+}
+
+async function refresh() {
+  try {
+    state = await call('GET', 'state');
+    notice(state.fixed === null ? '' : state.fixed);
+    draw();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+async function keepOn() {
+  if (!document.hidden) await refresh();
+  setTimeout(keepOn, REFRESH_MS);
+}
+
+at('add').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const key = at('add-key').value.trim();
+  if (key === '') return;
+  await change('let_in', at('add-role').value, key);
+  if (at('notice').hidden) at('add-key').value = '';
+});
+
+if (token === null) notice('This page needs its token: open the address that nectary node page prints on the machine of the node.');
+else keepOn();
+</script>
+</body>
+</html>

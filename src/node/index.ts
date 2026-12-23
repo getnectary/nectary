@@ -3,6 +3,7 @@
 export * from './blob.ts';
 export * from './wire.ts';
 export * from './admission.ts';
+export * from './conduct.ts';
 export * from './store.ts';
 export * from './jobs.ts';
 export * from './lifecycle.ts';
@@ -13,6 +14,7 @@ export * from './events.ts';
 export * from './matching.ts';
 export * from './view.ts';
 export * from './http.ts';
+export * from './page.ts';
 export * from './sqlite-store.ts';
 export * from './quota.ts';
 export * from './loopback.ts';

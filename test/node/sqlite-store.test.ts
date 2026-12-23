@@ -105,6 +105,9 @@ function restartable(path: string, clock: VirtualClock) {
     get feed() {
       return node.feed;
     },
+    get conduct() {
+      return node.conduct;
+    },
   } as unknown as Node;
   const storeFacade = { putBlob: (p: string, sha: string, bytes: Uint8Array) => store.putBlob(p, sha, bytes) } as unknown as Store;
   return {

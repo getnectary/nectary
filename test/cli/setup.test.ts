@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readCode, writeCode } from '../../src/cli/setup.ts';
+import { readCode, writeCode } from '../../src/cli/invitation.ts';
 
 const NECTARY = join(import.meta.dirname, '..', '..', 'src', 'cli', 'nectary.ts');
 const PROJECT = `ed25519:${'A'.repeat(43)}` as const;
@@ -93,6 +93,60 @@ describe('from nothing to a job', () => {
     expect(nectary(home, ['bridge'], { cwd })).toMatchObject({ code: 2, err: expect.stringContaining('nectary init') });
     nectary(home, ['init']);
     expect(nectary(home, ['bridge'], { cwd })).toMatchObject({ code: 0, err: expect.stringContaining('nectary bridge for project') });
+  });
+});
+
+describe('a node run from its page', () => {
+  it('nectary node lets a project in, shows its invitation and blocks a donor, each at once, and the token is in no log', async () => {
+    const home = folder();
+    expect(nectary(home, ['node', 'show'])).toMatchObject({ code: 2, err: expect.stringContaining('nectary node') });
+    // The period is long on purpose: what is changed from the page does not wait for it.
+    const node = await up(home, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '600000', '--plain'], /its page is on/);
+    const url = /listening on (\S+)/.exec(node.said())![1]!;
+    const run = (...args: string[]) => nectary(home, ['node', ...args]);
+    const shown = () => JSON.parse(run('show', '--json').out) as Record<string, any>;
+
+    const queen = folder();
+    const project = keyIn(nectary(queen, ['init', '--node', url]).out);
+    expect(run('let-in', project, '--project').out).toContain('is let in');
+    expect(run('let-in', project, '--project').out).toContain('was already let in');
+    const worker = folder();
+    const code = codeIn(shown().projects[0].invitation);
+    const donor = keyIn(nectary(worker, ['join', code, '--host', '--no-start']).out);
+    await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /working for/);
+    await expect.poll(() => shown().waiting.map((one: { key: string }) => one.key), { timeout: 10_000 }).toEqual([donor]);
+
+    expect(run('let-in', donor).out).toContain('is let in');
+    nectary(queen, ['accept', donor]);
+    const jobs = (...args: string[]) => nectary(queen, ['jobs', ...args]);
+    const id = jobs('start', '--', 'echo', 'hello').out.trim();
+    expect(jobs('wait', id, '--max-s', '20').code).toBe(0);
+    expect(run('show').out).toMatch(new RegExp(`${donor}  online[\\s\\S]*ended: 1 done`));
+    expect(run('block', donor).out).toContain('is out');
+    expect(json(join(home, 'node', 'admitted.json'))).toEqual({ projects: [project], donors: [] });
+    expect(run('block', 'ed25519:x').code).toBe(2);
+
+    const page = join(home, 'node', 'page.json');
+    const { token } = json(page);
+    expect(run('page').out.trim()).toBe(`${json(page).url}/#${token}`);
+    expect(statSync(page).mode & 0o077).toBe(0);
+    await expect.poll(() => node.said()).toContain(`blocked from the page: donor`);
+    expect(node.said()).not.toContain(token);
+    // Kept, so an address its owner saved is still good after a restart; port 0 aside.
+    node.child.kill('SIGTERM');
+    await new Promise((resolve) => node.child.once('exit', resolve));
+    expect(run('show')).toMatchObject({ code: 2, err: expect.stringContaining('does the node run?') });
+    await up(home, ['node', '--listen', '127.0.0.1:0', '--plain'], /its page is on/);
+    expect(json(page).token).toBe(token);
+  }, 90_000);
+
+  it('a page that cannot be opened does not keep the node from working, and one off this machine is refused', async () => {
+    const home = folder();
+    mkdirSync(join(home, 'node'));
+    writeFileSync(join(home, 'node', 'page.json'), '{}', { mode: 0o600 });
+    const { said } = await up(home, ['node', '--listen', '127.0.0.1:0', '--plain'], /no page:/);
+    expect(said()).toContain('listening on');
+    expect(nectary(folder(), ['node', '--listen', '127.0.0.1:0', '--page', '0.0.0.0:7080'])).toMatchObject({ code: 2, err: expect.stringContaining('this machine only') });
   });
 });
 

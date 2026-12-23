@@ -11,53 +11,21 @@
 //
 // A running node, donor or bridge takes the edited files up by itself.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { arch, availableParallelism, platform, totalmem } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { ANY_COMMAND, dockerProblem, parsePolicy } from '../donor/index.ts';
-import { isLoopback } from '../node/index.ts';
+import { isLoopback, type Role } from '../node/index.ts';
 import { isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
-import { fail, loadKey } from './common.ts';
+import { changeAdmitted } from './admitted.ts';
+import { fail, loadKey, writeJson } from './common.ts';
 import { HOST_ADAPTERS } from './donor.ts';
-import { parseAdmitted } from './node.ts';
+import { readCode, urlProblem, writeCode, type Invitation } from './invitation.ts';
 import { CONFIG, DEFAULT_DIR, prepareDir, readConfig, saveConfig } from './project.ts';
 
 const DEFAULT_NODE = 'http://127.0.0.1:7070';
-const CODE = 'nectary1.';
-
-export interface Invitation {
-  node: string;
-  project: KeyId;
-}
-
-export function writeCode({ node, project }: Invitation): string {
-  return CODE + Buffer.from(JSON.stringify({ node, project })).toString('base64url');
-}
-
-/** Throws with the reason when it is not a whole code. */
-export function readCode(code: string): Invitation {
-  if (!code.startsWith(CODE)) throw new Error(`not an invitation: it starts with ${CODE}`);
-  let raw: { node?: unknown; project?: unknown } | null;
-  try {
-    raw = JSON.parse(Buffer.from(code.slice(CODE.length), 'base64url').toString('utf8')) as typeof raw;
-  } catch {
-    throw new Error('the invitation is cut or changed: copy it whole');
-  }
-  if (typeof raw?.node !== 'string' || typeof raw.project !== 'string' || !isKeyId(raw.project)) throw new Error('the invitation is cut or changed: copy it whole');
-  const problem = urlProblem(raw.node);
-  if (problem !== null) throw new Error(`the invitation names a node that cannot be used: ${problem}`);
-  return { node: raw.node, project: raw.project };
-}
-
-function urlProblem(text: string): string | null {
-  if (!URL.canParse(text)) return `not a URL: ${text}`;
-  const url = new URL(text);
-  if (url.protocol === 'https:') return null;
-  if (url.protocol === 'http:' && isLoopback(url.hostname)) return null;
-  return `${text}: https only, but for a node on this same machine`;
-}
 
 type Json = Record<string, unknown>;
 
@@ -69,13 +37,6 @@ function readJson(path: string): Json {
   } catch (error) {
     fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-}
-
-/** Whole or not at all: a program that runs may be reading it. */
-function writeJson(path: string, value: Json): void {
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, path);
 }
 
 function parse<T extends NonNullable<ParseArgsConfig['options']>>(args: string[], options: T) {
@@ -134,19 +95,16 @@ function isNodeHere(home: string, url: string): boolean {
 }
 
 /** Adds a key to those the node here lets in. */
-function admit(home: string, role: 'projects' | 'donors', key: KeyId): void {
+function admit(home: string, role: Role, key: KeyId): void {
   const dir = join(home, 'node');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const named = nodeSettings(home).admitted;
   const file = typeof named === 'string' ? named : join(dir, 'admitted.json');
-  const admitted = existsSync(file) ? readJson(file) : { projects: [], donors: [] };
-  let keys: KeyId[];
   try {
-    keys = parseAdmitted(JSON.stringify(admitted))[role];
+    changeAdmitted(file, role, key, true);
   } catch (error) {
-    fail(`${file}: ${error instanceof Error ? error.message : String(error)}`);
+    fail(error instanceof Error ? error.message : String(error));
   }
-  if (!keys.includes(key)) writeJson(file, { ...admitted, [role]: [...keys, key] });
 }
 
 // ---- the commands --------------------------------------------------------------------------------
@@ -163,7 +121,7 @@ export function init(args: string[], home: string, { program, usual }: { program
   const { id } = loadKey(join(dir, 'project.key'), systemRandom);
   saveConfig(dir, node, before?.donors ?? []);
   const local = isNodeHere(home, node);
-  if (local) admit(home, 'projects', id);
+  if (local) admit(home, 'project', id);
   say(
     `project ${id}`,
     `kept in ${dir}, ${values.here === true ? 'for this folder only' : 'for every folder that has none of its own'}; its node: ${node}`,
@@ -203,7 +161,7 @@ export function accept(args: string[], home: string): void {
   const { id } = loadKey(join(dir, 'project.key'), systemRandom);
   if (positionals.includes(id)) fail(`${id} is this project's own key, not a donor's`);
   const local = isNodeHere(home, config.node);
-  for (const key of positionals as KeyId[]) if (local) admit(home, 'donors', key);
+  for (const key of positionals as KeyId[]) if (local) admit(home, 'donor', key);
   saveConfig(dir, config.node, [...new Set([...config.donors, ...positionals])]);
   for (const key of positionals) say(`accepted ${key}`);
   if (!local) say(`whoever runs ${config.node} has to let it in too`);

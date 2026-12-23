@@ -3,6 +3,7 @@
 import { SUPPORTED_TYPES, type Envelope, type JobState } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { Admission, type Admitted } from './admission.ts';
+import { Conduct } from './conduct.ts';
 import { EventFeed } from './events.ts';
 import { HeldClaims } from './held-claims.ts';
 import { Jobs } from './jobs.ts';
@@ -33,6 +34,8 @@ export class Node {
   /** The donors' claims, those that wait for a job included. */
   readonly claims: HeldClaims;
   readonly feed: EventFeed;
+  /** What each key was refused and how its jobs came out, for whoever runs the node. */
+  readonly conduct: Conduct;
   private readonly deadlines: Deadlines;
   private readonly admission = new Admission();
   private readonly leaseMs: number;
@@ -60,9 +63,10 @@ export class Node {
     this.pruneEveryMs = options.pruneEveryMs ?? DEFAULT_PRUNE_EVERY_MS;
     this.idleCloseMs = options.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
     this.onProblem = options.onProblem ?? (() => undefined);
-    this.deadlines = new Deadlines(store, clock, this.onProblem);
+    this.conduct = new Conduct(clock);
+    this.deadlines = new Deadlines(store, clock, this.onProblem, this.conduct);
     this.jobs = new Jobs(store, clock, this.deadlines, options, this.admission);
-    this.leases = new Leases(store, clock, random, this.deadlines, options, this.admission);
+    this.leases = new Leases(store, clock, random, this.deadlines, options, this.admission, this.conduct);
     this.claims = new HeldClaims(store, clock, this.leases, this.admission, this.leaseMs, this.onProblem);
     this.deadlines.onQueued((job) => this.claims.queued(job));
     this.feed = new EventFeed(store, clock);
@@ -121,6 +125,7 @@ export class Node {
    */
   admit(admitted: Admitted): void {
     this.admission.set(admitted);
+    this.conduct.admitted(admitted);
     for (const project of this.store.listProjects()) {
       for (const job of this.store.listJobs(project)) {
         for (const lease of this.store.listLeases(project, job.job_id)) {

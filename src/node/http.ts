@@ -25,17 +25,17 @@ import {
   toBase64Url,
   utf8,
   verify,
+  type ErrorCode,
   type KeyId,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import type { Admitted } from './admission.ts';
+import type { Admitted, Role } from './admission.ts';
 import { PIECE_BYTES, type Pieces } from './blob.ts';
+import { parseJson, readBody, send, target } from './http-common.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
 import type { BlobIntake } from './quota.ts';
 import { parseWire } from './wire.ts';
-
-export type Role = 'project' | 'donor';
 
 export const DEFAULT_SESSION_MS = 3_600_000;
 /** A challenge not answered within this is forgotten. */
@@ -65,15 +65,11 @@ const MAX_DROPPED_BYTES = 64 * 1024 * 1024;
 const SILENT_MS = 60_000;
 /** A body that is not a blob is small: one that takes longer to come is held back on purpose. */
 const BODY_MS = 60_000;
-/**
- * Values a JSON body may hold, lists and objects counted with what is in them. The largest honest body, a job
- * that names some thousands of blobs, is far under it. The schemas behind check every item of a list before
- * its length (zod before 4.6.6, GHSA-mrhx-c7xc-m3w5): a megabyte of them cost a fifth of a second and 150 MB.
- */
-export const MAX_JSON_VALUES = 20_000;
 /** The same fault is said to the operator once in this long, however many calls meet it. */
 const SAME_FAULT_MS = 60_000;
 const MAX_FAULTS_KEPT = 100;
+/** What an honest donor or bridge is seldom or never answered: counted for the operator, by key. */
+const TELLING: readonly ErrorCode[] = ['rate_limited', 'too_large', 'quota_exceeded', 'hash_mismatch', 'bad_request', 'bad_signature', 'forbidden'];
 
 /**
  * What a client signs to open a session. Its own prefix, so a signature made here can never pass
@@ -168,6 +164,8 @@ export class NodeServer {
   /** Calls of each key not yet answered to the end, and the key of each such request. */
   private readonly underWay = new Map<KeyId, number>();
   private readonly callers = new WeakMap<IncomingMessage, KeyId>();
+  /** Whose session each request came with. */
+  private readonly known = new WeakMap<IncomingMessage, KeyId>();
   private readonly tls: { cert: string; key: string } | null;
   private readonly onProblem: (text: string) => void;
   /** When each fault was last said. */
@@ -268,6 +266,8 @@ export class NodeServer {
       else send(res, 204, null, null);
     } catch (thrown) {
       const error = thrown instanceof NectaryError ? thrown : this.fault(req, thrown);
+      const key = this.known.get(req);
+      if (key !== undefined && TELLING.includes(error.code)) this.node.conduct.count(key, error.code);
       send(res, ERROR_CODES[error.code].http, 'application/json', utf8(JSON.stringify(errorToWire(error))));
     }
     // Refused before its body was read, e.g. with no session: what still comes is dropped, up to
@@ -355,7 +355,7 @@ export class NodeServer {
 
   private challenge(raw: unknown): { nonce: string; expires_at_ms: number } {
     const { key, role } = parseWire(ChallengeBody, 'challenge', raw);
-    this.mustBeAdmitted(key, role);
+    this.mustBeLetIn(key, role);
     const until_ms = this.clock.nowMs() + CHALLENGE_MS;
     const id = toBase64Url(this.random.bytes(16));
     return { nonce: `${id}.${until_ms}.${toBase64Url(this.mark(key, role, id, until_ms))}`, expires_at_ms: until_ms };
@@ -363,15 +363,18 @@ export class NodeServer {
 
   private session(raw: unknown): { token: string; expires_at_ms: number } {
     const { key, role, nonce, sig } = parseWire(SessionBody, 'session', raw);
-    this.mustBeAdmitted(key, role);
+    this.mustBeLetIn(key, role);
     this.forgetOld();
     const until = this.challengeUntil(key, role, nonce);
     const answered = this.answered.get(nonce);
     if (until === null || (until <= this.clock.nowMs() && answered === undefined)) {
+      this.node.conduct.refused();
       throw new NectaryError('unauthenticated', 'unknown or expired challenge: ask for a new one');
     }
     const signature = fromBase64Url(sig);
     if (signature === null || ![...this.origins].some((origin) => verify(key, sessionInput(role, nonce, origin), signature))) {
+      this.node.conduct.refused();
+      this.node.conduct.count(key, 'session_signature');
       throw new NectaryError(
         'bad_signature',
         `the challenge signature does not verify: made with another key, by another version of nectary, or for another address than ${[...this.origins].join(', ')} (--public-url adds one)`,
@@ -398,6 +401,7 @@ export class NodeServer {
     }
     // Admission can be withdrawn while a token lives.
     this.mustBeAdmitted(session.key, session.role);
+    this.known.set(req, session.key);
     this.countCall(session.key);
     return session;
   }
@@ -412,6 +416,12 @@ export class NodeServer {
     throw new NectaryError('rate_limited', `this key made more than ${this.maxCallsPerMinute} calls in a minute`, {
       retryAfterS: Math.max(1, Math.ceil((minute.from_ms + MINUTE_MS - now) / 1000)),
     });
+  }
+
+  /** As `mustBeAdmitted`, for one that asks for a session: whoever runs the node is shown the key. */
+  private mustBeLetIn(key: KeyId, role: Role): void {
+    if (!this.isAdmitted(key, role)) this.node.conduct.turnAway(key, role);
+    this.mustBeAdmitted(key, role);
   }
 
   private mustBeAdmitted(key: KeyId, role: Role): void {
@@ -578,13 +588,6 @@ function ownEnvelope(session: Session, raw: unknown, jobId?: string): unknown {
   return raw;
 }
 
-/** Where a request asks to go. What is not a path of this node is the caller's mistake, not a fault here. */
-function target(asked: string): URL {
-  const url = asked.startsWith('/') && !asked.startsWith('//') && URL.canParse(asked, 'http://node') ? new URL(asked, 'http://node') : null;
-  if (url === null) throw new NectaryError('bad_request', 'the request does not ask for a path of this node');
-  return url;
-}
-
 function projectOf(query: URLSearchParams): KeyId {
   const project = query.get('project');
   if (!isKeyId(project)) throw new NectaryError('bad_request', 'a donor names the project of a blob: ?project=<key id>');
@@ -606,34 +609,6 @@ function seconds(value: string): number {
   return Number(value);
 }
 
-function parseJson(bytes: Uint8Array): unknown {
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(bytes).toString('utf8'));
-  } catch {
-    throw new NectaryError('bad_request', 'the body is not JSON');
-  }
-  if (holdsOver(value, MAX_JSON_VALUES)) {
-    throw new NectaryError('bad_request', `the body holds more than ${MAX_JSON_VALUES} values, more than any call needs`);
-  }
-  return value;
-}
-
-/** Whether there are more than `most` values in it. Stops counting there, and never goes deeper by calling itself. */
-function holdsOver(value: unknown, most: number): boolean {
-  const left: unknown[] = [value];
-  let seen = 0;
-  while (left.length > 0) {
-    const one = left.pop();
-    seen += 1;
-    if (typeof one !== 'object' || one === null) continue;
-    const inside = Array.isArray(one) ? one : Object.values(one);
-    if (seen + left.length + inside.length > most) return true;
-    for (const item of inside) left.push(item);
-  }
-  return false;
-}
-
 /** A part of a path as it was before it was written into a URL. */
 function decoded(part: string): string {
   try {
@@ -641,32 +616,6 @@ function decoded(part: string): string {
   } catch {
     throw new NectaryError('bad_request', 'the path is not written as a URL is');
   }
-}
-
-function readBody(req: IncomingMessage, limit: number, withinMs: number): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let over = false;
-    const late = AbortSignal.timeout(withinMs);
-    const cut = (): void => void req.destroy(new Error('the body took too long'));
-    late.addEventListener('abort', cut);
-    req.on('close', () => late.removeEventListener('abort', cut));
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length;
-      // A little over is answered, so an honest client reads why; past that the line is cut.
-      if (size > 2 * limit + 64 * 1024) {
-        req.destroy();
-        reject(new NectaryError('too_large', 'the body is over the limit', { details: { limit } }));
-      } else if (size > limit) over = true;
-      else if (!over) chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (over) reject(new NectaryError('too_large', 'the body is over the limit', { details: { limit } }));
-      else resolve(new Uint8Array(Buffer.concat(chunks)));
-    });
-    req.on('error', reject);
-  });
 }
 
 async function readInto(req: IncomingMessage, limit: number, intake: BlobIntake): Promise<void> {
@@ -722,12 +671,4 @@ function once(res: ServerResponse): Promise<void> {
     res.on('drain', go);
     res.on('close', go);
   });
-}
-
-function send(res: ServerResponse, status: number, type: string | null, body: Uint8Array | null): void {
-  if (res.headersSent || res.destroyed) return;
-  const headers: Record<string, string | number> = { 'content-length': body?.length ?? 0 };
-  if (type !== null) headers['content-type'] = type;
-  res.writeHead(status, headers);
-  res.end(body === null ? undefined : Buffer.from(body));
 }

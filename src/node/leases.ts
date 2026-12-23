@@ -10,6 +10,7 @@ import {
   type KeyId,
 } from '../protocol/index.ts';
 import { Admission } from './admission.ts';
+import { Conduct } from './conduct.ts';
 import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
@@ -68,6 +69,7 @@ export class Leases {
   private readonly deadlines: Deadlines;
   private readonly maxProjectBytes: number;
   private readonly admission: Admission;
+  private readonly conduct: Conduct;
 
   constructor(
     store: Store,
@@ -76,7 +78,9 @@ export class Leases {
     deadlines: Deadlines,
     options: Partial<LeaseOptions & QuotaOptions> = {},
     admission: Admission = new Admission(),
+    conduct: Conduct = new Conduct(clock),
   ) {
+    this.conduct = conduct;
     this.admission = admission;
     this.store = store;
     this.clock = clock;
@@ -312,6 +316,10 @@ export class Leases {
       this.deadlines.disarmStall(leaseId);
       this.deadlines.disarmHold(leaseId);
     } else this.deadlines.disarmLease(leaseId);
+    if (payload.status !== 'done') {
+      const how = payload.reason === undefined ? payload.status : `${payload.status} ${payload.reason}`;
+      for (const key of [lease.donor, lease.project]) this.conduct.count(key, how);
+    }
     if (next.state === 'queued') this.deadlines.armQueue(next);
     return resultAnswer(record);
   }

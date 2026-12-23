@@ -3,6 +3,8 @@
 
 import type { KeyId } from '../protocol/index.ts';
 
+export type Role = 'project' | 'donor';
+
 export interface Admitted {
   projects: KeyId[];
   donors: KeyId[];
