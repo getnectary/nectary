@@ -175,6 +175,8 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
     const nodeSide = wrapLink<NodeLink>(direct, async (method, _args, call) => {
       if (entry.cut) throw new NoReply('the donor is cut off');
       const reply = await host.call(call);
+      // Cut off while the node held the call: what it answered then went nowhere.
+      if (entry.cut) throw new NoReply('the donor is cut off');
       if (method !== 'claim') return reply;
       const honest = reply as ClaimReply;
       if (honest.lease !== null) entry.leases.push(honest.lease);

@@ -34,6 +34,8 @@ export interface Request {
   blob?: boolean;
   /** How long the node may hold the call on purpose (a long poll). */
   holdMs?: number;
+  /** Hangs up: the call ends with no reply. Not for a blob. */
+  cut?: AbortSignal;
 }
 
 export const DEFAULT_CALL_TIMEOUT_MS = 30_000;
@@ -140,7 +142,7 @@ export class HttpSession {
         redirect: 'error',
         body: body as BodyInit | undefined,
         ...(body instanceof ReadableStream ? { duplex: 'half' } : {}),
-        signal: isBlob ? line.signal : AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)),
+        signal: isBlob ? line.signal : AbortSignal.any([AbortSignal.timeout(this.timeoutMs + (request.holdMs ?? 0)), ...(request.cut === undefined ? [] : [request.cut])]),
       } as RequestInit);
       if (request.blob === true && response.ok && isOctets(response)) return download(response, this.maxBlobBytes, line);
       bytes = await readReply(response, MAX_REPLY_JSON_BYTES);
@@ -285,8 +287,9 @@ export class HttpNodeLink implements NodeLink {
     return this.http;
   }
 
-  async claim(claimId: string, offer: Offer): Promise<ClaimReply> {
-    return (await this.http.call({ method: 'POST', path: '/v1/claims', json: { claim_id: claimId, offer } })) as ClaimReply;
+  async claim(claimId: string, offer: Offer, waitMs = 0, cut?: AbortSignal): Promise<ClaimReply> {
+    const json = { claim_id: claimId, offer, ...(waitMs > 0 ? { wait_s: waitMs / 1000 } : {}) };
+    return (await this.http.call({ method: 'POST', path: '/v1/claims', json, holdMs: waitMs, ...(cut === undefined ? {} : { cut }) })) as ClaimReply;
   }
 
   async heartbeat(leaseId: string, beat: Beat): Promise<HeartbeatAnswer> {

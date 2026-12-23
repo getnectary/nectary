@@ -119,7 +119,8 @@ interface Session {
 const RoleSchema = z.enum(['project', 'donor']);
 const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema });
 const SessionBody = ChallengeBody.extend({ nonce: z.string().min(1).max(128), sig: z.string().min(1).max(256) });
-const ClaimBody = z.object({ claim_id: z.unknown(), offer: z.unknown() });
+/** `wait_s`: how long the claim may be held when there is nothing for it. A donor of before sends none, and is answered at once. */
+const ClaimBody = z.object({ claim_id: z.unknown(), offer: z.unknown(), wait_s: z.number().min(0).max(86_400).default(0) });
 const SHA256 = /^[0-9a-f]{64}$/;
 
 /** The decoded parts of a request a route needs. */
@@ -130,6 +131,8 @@ interface Call {
   body: () => Promise<unknown>;
   /** Hands the body on as it comes; stored only when all of it came and is what it is named. */
   into: (intake: BlobIntake) => Promise<void>;
+  /** Aborted once the line of the call is closed: nobody is there for an answer. */
+  gone: AbortSignal;
 }
 
 type Reply = { json: unknown } | { blob: Pieces } | { none: true };
@@ -175,7 +178,7 @@ export class NodeServer {
   private readonly routes: Route[];
   private server: Server | null = null;
   /**
-   * Long polls waiting on the node's clock for an event. A test on a virtual clock reads it to
+   * Long polls waiting on the node's clock, for an event or for a job. A test on a virtual clock reads it to
    * tell a request that is still travelling from one that waits for time to pass.
    */
   parked = 0;
@@ -253,9 +256,13 @@ export class NodeServer {
 
   /** One request. Never throws: every failure leaves as the error shape with its code's status. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    res.once('close', () => this.leave(req));
+    const line = new AbortController();
+    res.once('close', () => {
+      this.leave(req);
+      line.abort();
+    });
     try {
-      const reply = await this.dispatch(req);
+      const reply = await this.dispatch(req, line.signal);
       if ('json' in reply) send(res, 200, 'application/json', utf8(JSON.stringify(reply.json ?? null)));
       else if ('blob' in reply) await sendBlob(res, reply.blob);
       else send(res, 204, null, null);
@@ -316,7 +323,7 @@ export class NodeServer {
     else this.underWay.delete(key);
   }
 
-  private async dispatch(req: IncomingMessage): Promise<Reply> {
+  private async dispatch(req: IncomingMessage, gone: AbortSignal): Promise<Reply> {
     const url = target(req.url ?? '/');
     const method = req.method ?? 'GET';
     const body = (limit = MAX_JSON_BYTES) => readBody(req, limit, this.bodyMs).then((bytes) => parseJson(bytes));
@@ -338,6 +345,7 @@ export class NodeServer {
         query: url.searchParams,
         body,
         into: (intake) => readInto(req, this.maxBlobBytes, intake),
+        gone,
       });
     }
     throw new NectaryError('not_found', `no route ${method} ${url.pathname}`);
@@ -518,9 +526,11 @@ export class NodeServer {
         method: 'POST',
         path: /^\/v1\/claims$/,
         role: 'donor',
-        handle: async ({ session, body }) => {
-          const { claim_id, offer } = parseWire(ClaimBody, 'claim', await body());
-          return { json: leases().claim(session.key, claim_id as string, offer as never) };
+        handle: async ({ session, body, gone }) => {
+          const { claim_id, offer, wait_s } = parseWire(ClaimBody, 'claim', await body());
+          const reply = await this.park(this.node.claims.claim(session.key, claim_id as string, offer as never, Math.round(wait_s * 1000), gone));
+          this.mustBeAdmitted(session.key, session.role);
+          return { json: reply };
         },
       },
       {

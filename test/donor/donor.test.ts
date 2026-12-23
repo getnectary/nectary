@@ -331,12 +331,13 @@ describe('donor loop: a job from claim to result', () => {
     expect(w.donor.holdings()).toEqual([]);
   });
 
-  it('claims on a steady period with nothing to do and with no free slot, so the node sees it online', async () => {
+  it('always has a claim at the node with nothing to do, and claims on a steady period with no free slot, so it is seen online', async () => {
     const w = world({ script: { end: { kind: 'hang' } } });
     w.donor.start();
     await w.clock.advanceAsync(60_000);
+    // One that says whether the node answers, then one that waits there, made again as its time is up.
     const idleClaims = w.link.calls.filter((call) => call.call === 'claim').length;
-    expect(idleClaims).toBe(5);
+    expect(idleClaims).toBe(4);
 
     w.submit(commandJob(project, keys));
     await w.clock.advanceAsync(60_000);
@@ -1039,6 +1040,145 @@ describe('donor loop: several providers behind one agent CLI', () => {
     await w.clock.advanceAsync(2_000);
     expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'this donor does not have the model the job asks for' });
     expect(w.ran).toEqual([]);
+  });
+});
+
+describe('donor loop: a job taken at once', () => {
+  const claimsOf = (w: ReturnType<typeof world>) => w.link.calls.filter((call) => call.call === 'claim').length;
+  const QUICK: FakeScript = { end: { kind: 'finish', at_ms: 1_000, message: 'ok' } };
+
+  it('an idle donor has the job with no time gone by, however long it has waited', async () => {
+    const w = world();
+    w.donor.start();
+    for (const idle of [1_000, 24_000, 25_000, 40_000, 3_600_000]) {
+      await w.clock.advanceAsync(idle);
+      const sent = w.clock.nowMs();
+      const { job_id } = w.submit(commandJob(project, keys, { expires_at_ms: sent + 3_600_000 }));
+      await w.clock.advanceAsync(0);
+      expect(w.stateOf(job_id)).toBe('leased');
+      await w.clock.advanceAsync(60_000);
+      expect(w.results(job_id)[0]!.payload.started_at_ms).toBe(sent);
+    }
+  });
+
+  it('one told to ask seldom still always has a claim at a node that holds them', async () => {
+    const store = new MemoryStore();
+    const clock = new VirtualClock(T0);
+    const node = new Node(store, clock, new SeededRandom(5));
+    const donor = new Donor({ key: donorKey, box: donorKey.box, link: new DirectLink(node, store, donorKey.id), runner: new FakeRunner(clock, QUICK), workspaces: new Spaces(), policy: policy(), clock, random: new SeededRandom(13), claimEveryMs: 600_000 });
+    donor.start();
+    await clock.advanceAsync(100_000);
+    const draft = commandJob(project, keys);
+    node.jobs.submit(sealed('job', draft, project));
+    await clock.advanceAsync(1_000);
+    expect(node.jobs.status(project.id, draft.job_id).state).toBe('done');
+  });
+
+  it('a slot free again takes the next job in the queue at once, and one that comes later too', async () => {
+    const w = world({ script: QUICK });
+    w.donor.start();
+    const jobs = [1, 2, 3].map(() => w.submit(commandJob(project, keys)).job_id);
+    await w.clock.advanceAsync(3_000);
+    expect(jobs.map((id) => w.results(id)[0]?.payload.started_at_ms)).toEqual([T0, T0 + 1_000, T0 + 2_000]);
+    const late = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(1_000);
+    expect(w.stateOf(late.job_id)).toBe('done');
+  });
+
+  it('a node of before, which answers at once, is asked again every period and no more, and when a slot is free again', async () => {
+    const w = world({
+      script: QUICK,
+      link: (inner) => new Proxy(inner, { get: (target, name) => (name === 'claim' ? (id: string, offer: Parameters<NodeLink['claim']>[1]) => target.claim(id, offer) : Reflect.get(target, name, target)) }),
+    });
+    w.donor.start();
+    await w.clock.advanceAsync(1_000);
+    const first = claimsOf(w);
+    await w.clock.advanceAsync(10 * CLAIM_MS);
+    expect(claimsOf(w)).toBe(first + 10);
+    const [one, two] = [w.submit(commandJob(project, keys)), w.submit(commandJob(project, keys))];
+    await w.clock.advanceAsync(CLAIM_MS + 1_000);
+    expect([w.stateOf(one.job_id), w.stateOf(two.job_id)]).toEqual(['done', 'done']);
+  });
+
+  it('with no slot free it leaves no claim waiting there', async () => {
+    const w = world({ script: { end: { kind: 'hang' } } });
+    w.donor.start();
+    w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(CLAIM_MS + 1_000);
+    const { job_id } = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(60_000);
+    expect(w.stateOf(job_id)).toBe('queued');
+    expect(w.donor.holdings()).toHaveLength(1);
+  });
+
+  it('a follow-up that takes the slot ends the claim that offered it, and the slot is offered again after', async () => {
+    const w = world();
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(51_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    const { sha256 } = w.results(job.job_id)[0]!;
+    const more = { job_id: job.job_id, project: project.id, seq: 1, prev_result: sha256, instructions: 'Add a title.', expires_at_ms: T0 + 3_600_000 };
+    w.node.jobs.followup(sealed('followup', more, project));
+    await w.clock.advanceAsync(BEAT_MS);
+    expect(w.donor.holdings()).toMatchObject([{ phase: 'running' }]);
+    const other = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(1_000);
+    expect(w.stateOf(other.job_id)).toBe('queued');
+    await w.clock.advanceAsync(50_000);
+    expect(w.stateOf(other.job_id)).toBe('running');
+  });
+
+  it('a donor that stopped has no claim left there, so no job goes to it', async () => {
+    const w = world();
+    w.donor.start();
+    await w.clock.advanceAsync(5_000);
+    w.donor.stop();
+    await w.clock.advanceAsync(0);
+    const { job_id } = w.submit(commandJob(project, keys));
+    const claims = claimsOf(w);
+    await w.clock.advanceAsync(300_000);
+    expect(w.stateOf(job_id)).toBe('queued');
+    expect(claimsOf(w)).toBe(claims);
+  });
+
+  it('a line cut while the node held the claim loses nothing: the job waits, and is taken once the line is back', async () => {
+    const w = world();
+    w.donor.start();
+    await w.clock.advanceAsync(5_000);
+    w.link.reachable = false;
+    await w.clock.advanceAsync(1_000);
+    const { job_id } = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(60_000);
+    expect(w.node.jobs.status(project.id, job_id)).toMatchObject({ state: 'queued', attempts_used: 0 });
+    w.link.reachable = true;
+    await w.clock.advanceAsync(90_000);
+    expect(w.stateOf(job_id)).toBe('done');
+    expect(w.runner.runs).toHaveLength(1);
+  });
+
+  it('a lease whose answer was lost on the way is the same one when the claim is sent again', async () => {
+    const w = world();
+    w.donor.start();
+    await w.clock.advanceAsync(5_000);
+    w.link.loseReplies = 1;
+    const { job_id } = w.submit(commandJob(project, keys));
+    await w.clock.advanceAsync(90_000);
+    expect(w.node.jobs.status(project.id, job_id)).toMatchObject({ state: 'done', attempts_used: 1 });
+    expect(w.runner.runs).toHaveLength(1);
+  });
+
+  it('what it offers changing ends the claim, and the one made in its place says so', async () => {
+    let next: Policy | null = null;
+    const w = world({ newPolicy: () => { const given = next; next = null; return given; } });
+    w.donor.start();
+    await w.clock.advanceAsync(CLAIM_MS + 1_000);
+    next = policy({ slots: 4 });
+    await w.clock.advanceAsync(CLAIM_MS);
+    expect(w.store.getDonor(donorKey.id)!.offer.free_slots).toBe(4);
+    const sent = [1, 2, 3, 4].map(() => w.submit(commandJob(project, keys)).job_id);
+    await w.clock.advanceAsync(0);
+    expect(sent.map((id) => w.stateOf(id))).toEqual(['leased', 'leased', 'leased', 'leased']);
   });
 });
 

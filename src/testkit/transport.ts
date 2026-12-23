@@ -69,7 +69,7 @@ export class Transport {
   donor(inner: NodeLink, side = 'donor'): NodeLink {
     const cross = <T>(call: string, fn: () => Promise<T>) => this.cross(side, call, fn);
     return {
-      claim: (claimId: string, offer: Offer): Promise<ClaimReply> => cross('claim', () => inner.claim(claimId, offer)),
+      claim: (claimId: string, offer: Offer, waitMs?: number, cut?: AbortSignal): Promise<ClaimReply> => cross('claim', () => inner.claim(claimId, offer, waitMs, cut)),
       heartbeat: (leaseId: string, beat: Beat): Promise<HeartbeatAnswer> => cross('heartbeat', () => inner.heartbeat(leaseId, beat)),
       putBlob: (project: KeyId, sha256: string, body: Body): Promise<void> =>
         cross('putBlob', () => inner.putBlob(project, sha256, body)),

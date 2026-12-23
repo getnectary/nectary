@@ -93,10 +93,34 @@ export class Leases {
    * start. `gone`: as of this moment, so a repeat may differ.
    */
   claim(donor: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply {
+    return this.look(donor, rawClaimId, rawOffer) ?? this.nothing(donor, rawClaimId);
+  }
+
+  /** As `claim`, but null when there is nothing to say: the claim is left unanswered, and may be looked at again. */
+  look(donor: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply | null {
     const claimId = parseWire(ClaimIdSchema, 'claim_id', rawClaimId);
     const offer = parseWire(OfferSchema, 'offer', rawOffer);
-    const lease = this.lease(donor, claimId, offer);
-    return { lease, gone: this.gone(donor, offer.holding) };
+    // Even a claim that gets nothing tells the node the donor is there and what it can run: that
+    // is what status reports when a job waits.
+    const now = this.clock.nowMs();
+    this.store.putDonor({ donor, offer, seen_ms: now });
+    // A donor never reuses a claim_id once answered, so only a late network copy repeats one, and
+    // none arrives this late.
+    this.store.pruneClaims(now - 2 * this.leaseMs);
+    const answered = this.answered(donor, claimId);
+    const lease = answered === null ? this.grant(donor, claimId, offer) : answered.lease;
+    const gone = this.gone(donor, offer.holding);
+    if (answered === null && lease === null) {
+      if (gone.length === 0) return null;
+      this.nothing(donor, claimId);
+    }
+    return { lease, gone };
+  }
+
+  /** Answers a claim with no job, for good: the same one sent again gets the same. */
+  nothing(donor: KeyId, claimId: string): ClaimReply {
+    this.store.putClaim({ donor, claim_id: claimId, lease_id: null, at_ms: this.clock.nowMs() });
+    return { lease: null, gone: [] };
   }
 
   /**
@@ -115,14 +139,8 @@ export class Leases {
     });
   }
 
-  private lease(donor: KeyId, claimId: string, offer: CheckedOffer): ClaimAnswer | null {
-    // Even a claim that gets nothing tells the node the donor is there and what it can run: that
-    // is what status reports when a job waits.
-    const now = this.clock.nowMs();
-    this.store.putDonor({ donor, offer, seen_ms: now });
-    // A donor never reuses a claim_id once answered, so only a late network copy repeats one, and
-    // none arrives this late.
-    this.store.pruneClaims(now - 2 * this.leaseMs);
+  /** What the claim was answered before; null when it never was. */
+  private answered(donor: KeyId, claimId: string): { lease: ClaimAnswer | null } | null {
     const answered = this.store.getClaim(donor, claimId);
     const earlier =
       answered !== null
@@ -130,15 +148,14 @@ export class Leases {
           ? null
           : this.store.getLease(answered.lease_id)
         : this.store.findLeaseByClaim(donor, claimId);
-    if (answered !== null || earlier !== null) {
-      return earlier === null || earlier.status === 'ended' ? null : this.claimAnswer(earlier);
-    }
+    if (answered === null && earlier === null) return null;
+    return { lease: earlier === null || earlier.status === 'ended' ? null : this.claimAnswer(earlier) };
+  }
 
+  private grant(donor: KeyId, claimId: string, offer: CheckedOffer): ClaimAnswer | null {
+    const now = this.clock.nowMs();
     const job = this.pick(donor, offer);
-    if (job === null) {
-      this.store.putClaim({ donor, claim_id: claimId, lease_id: null, at_ms: now });
-      return null;
-    }
+    if (job === null) return null;
 
     const lease: LeaseRecord = {
       project: job.project,

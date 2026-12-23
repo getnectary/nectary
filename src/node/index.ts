@@ -7,6 +7,7 @@ export * from './store.ts';
 export * from './jobs.ts';
 export * from './lifecycle.ts';
 export * from './leases.ts';
+export * from './held-claims.ts';
 export * from './node.ts';
 export * from './events.ts';
 export * from './matching.ts';

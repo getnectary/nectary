@@ -94,6 +94,20 @@ describe('the link the donor watches', () => {
     await beat();
     expect(said).toEqual(['connected to the node', expect.stringContaining('does not answer'), 'the node answers again']);
   });
+
+  it('does not take a claim the donor itself hung up on for a node that does not answer', async () => {
+    const said: string[] = [];
+    const passed: unknown[] = [];
+    const inner = { claim: async (...args: unknown[]) => { passed.push(...args); throw new NoReply(); } } as unknown as NodeLink;
+    const { link, contact } = watchLink(inner, new VirtualClock(T0), new EventLog((line) => said.push(line)));
+    const cut = new AbortController();
+    cut.abort();
+    await expect(link.claim('c', {} as never, 25_000, cut.signal)).rejects.toBeInstanceOf(NoReply);
+    expect([contact.answers, said]).toEqual([null, []]);
+    expect(passed).toEqual(['c', {}, 25_000, cut.signal]);
+    await expect(link.claim('c', {} as never, 25_000, new AbortController().signal)).rejects.toBeInstanceOf(NoReply);
+    expect(contact.answers).toBe(false);
+  });
 });
 
 describe('node view', () => {

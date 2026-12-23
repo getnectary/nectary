@@ -43,7 +43,7 @@ const ending = (end: FakeScript['end'], output: FakeScript['output'] = []): Fake
 describe('commands: wait', () => {
   it('prints state changes and each new line of the work once, and exits 0 when the job is done', async () => {
     const w = world();
-    w.donor(donorA);
+    w.clock.after(10_000, () => w.donor(donorA));
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const { code, out } = await shell(w)(['wait', job_id], {}, null, 120_000);
     expect(code).toBe(EXIT.ok);
@@ -229,7 +229,7 @@ describe('commands: start to close', () => {
     w.donor(donorA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const run = shell(w, { cwd: dir, stdin: 'Add a title.' });
-    await w.clock.advanceAsync(45_000);
+    await w.clock.advanceAsync(25_000);
     expect((await run(['status', job_id])).out).toMatch(/^running: Running on donor /);
     expect((await run(['logs', job_id])).out).toBe('reading notes\n');
     await w.clock.advanceAsync(60_000);

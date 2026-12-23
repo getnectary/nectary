@@ -99,6 +99,9 @@ function restartable(path: string, clock: VirtualClock) {
     get leases() {
       return node.leases;
     },
+    get claims() {
+      return node.claims;
+    },
     get feed() {
       return node.feed;
     },

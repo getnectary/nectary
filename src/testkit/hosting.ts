@@ -83,6 +83,9 @@ export class NodeHost {
       get leases() {
         return host.node.leases;
       },
+      get claims() {
+        return host.node.claims;
+      },
       get feed() {
         return host.node.feed;
       },

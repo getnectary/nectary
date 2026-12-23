@@ -470,3 +470,63 @@ describe('node over HTTP: errors', () => {
     expect([reply.status, reply.json.error?.code]).toEqual([400, 'bad_request']);
   });
 });
+
+describe('node over HTTP: a claim that waits', () => {
+  const settled = async (what: () => boolean): Promise<void> => {
+    for (let turn = 0; turn < 2_000 && !what(); turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(what()).toBe(true);
+  };
+
+  it('is held as long as it asks, and answered with the job the moment one is submitted', async () => {
+    const w = await setup();
+    const claim = w.donor().claim('c1', OFFER, 25_000);
+    await settled(() => w.server.parked === 1);
+    const project = w.project();
+    await project.putBlob(NOTES.sha256, NOTES.bytes);
+    const draft = agentJob(projectA, keys);
+    await project.submit(sealed('job', draft, projectA));
+    expect((await claim).lease).not.toBeNull();
+    expect(w.clock.nowMs()).toBe(T0);
+    expect(w.server.parked).toBe(0);
+
+    const empty = w.donor(donorB).claim('c1', OFFER, 25_000);
+    await settled(() => w.server.parked === 1);
+    w.clock.advance(25_000);
+    expect(await empty).toEqual({ lease: null, gone: [] });
+  });
+
+  it('from a donor of before, which asks for no wait, is answered at once', async () => {
+    const w = await setup();
+    const token = await tokenFor(w.url, donorA, 'donor');
+    const { status, json } = await raw(w.url, 'POST', '/v1/claims', { token, json: { claim_id: 'c1', offer: OFFER } });
+    expect([status, json]).toEqual([200, { lease: null, gone: [] }]);
+    for (const wait_s of [-1, 'long', 1e9, null]) {
+      expect((await raw(w.url, 'POST', '/v1/claims', { token, json: { claim_id: 'c2', offer: OFFER, wait_s } })).json.error?.code).toBe('bad_request');
+    }
+  });
+
+  it('whose donor hung up is dropped: the job that comes next is given to nobody', async () => {
+    const w = await setup();
+    const cut = new AbortController();
+    const claim = w.donor().claim('c1', OFFER, 25_000, cut.signal);
+    await settled(() => w.server.parked === 1);
+    cut.abort();
+    await expect(claim).rejects.toBeInstanceOf(NoReply);
+    await settled(() => w.server.parked === 0);
+    const project = w.project();
+    await project.putBlob(NOTES.sha256, NOTES.bytes);
+    const draft = agentJob(projectA, keys);
+    await project.submit(sealed('job', draft, projectA));
+    expect(await project.status(draft.job_id)).toMatchObject({ state: 'queued', attempts_used: 0 });
+  });
+
+  it('whose donor is taken out while it waits is told so', async () => {
+    const w = await setup();
+    const claim = w.donor().claim('c1', OFFER, 25_000);
+    await settled(() => w.server.parked === 1);
+    const admitted = { projects: [projectA.id], donors: [donorB.id] };
+    w.server.admit(admitted);
+    w.node.admit(admitted);
+    expect(await codeOf(claim)).toBe('forbidden');
+  });
+});

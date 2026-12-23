@@ -10,21 +10,36 @@ import type { NodeServer } from '../node/index.ts';
 
 /** A request still in flight after this many event-loop turns is a hang, not a slow socket. */
 const MAX_TURNS = 200_000;
+const CALL_HEADER = 'x-loopback-call';
 
 export class Loopback {
   url = '';
   /** The node server requests go to; set once the node exists. */
   target: NodeServer | null = null;
   private inFlight = 0;
+  /** Calls their caller hung up on, until the node has seen the line close. */
+  private leaving = 0;
+  private calls = 0;
+  /** What to do when the line of a call that reached the server closes, by the number of the call. */
+  private readonly lines = new Map<string, () => void>();
   private server: Server | null = null;
 
   /** Counts every call from the moment it is sent until its reply body is read or it fails. */
   readonly fetch: Fetch = async (url, init) => {
     this.inFlight += 1;
+    const call = String((this.calls += 1));
     try {
-      const response = await globalThis.fetch(url, init);
+      const response = await globalThis.fetch(url, { ...init, headers: { ...(init.headers as Record<string, string>), [CALL_HEADER]: call } });
       const body = await response.arrayBuffer();
       return new Response(response.status === 204 ? null : body, { status: response.status, headers: response.headers });
+    } catch (thrown) {
+      if (init.signal?.aborted === true && this.lines.has(call)) {
+        this.leaving += 1;
+        this.lines.set(call, () => {
+          this.leaving -= 1;
+        });
+      }
+      throw thrown;
     } finally {
       this.inFlight -= 1;
     }
@@ -36,6 +51,15 @@ export class Loopback {
         res.writeHead(503).end();
         return;
       }
+      const call = String(req.headers[CALL_HEADER]);
+      this.lines.set(call, () => undefined);
+      res.once('close', () => {
+        // A turn later: by then the node has let go of what it held for that line.
+        setImmediate(() => {
+          this.lines.get(call)?.();
+          this.lines.delete(call);
+        });
+      });
       void this.target.handle(req, res);
     });
     this.server = server;
@@ -49,8 +73,8 @@ export class Loopback {
    */
   async quiet(): Promise<boolean> {
     let turn = 0;
-    for (; this.inFlight > (this.target?.parked ?? 0); turn += 1) {
-      if (turn >= MAX_TURNS) throw new Error(`${this.inFlight} request(s) still in flight on loopback`);
+    for (; this.leaving > 0 || this.inFlight > (this.target?.parked ?? 0); turn += 1) {
+      if (turn >= MAX_TURNS) throw new Error(`${this.inFlight + this.leaving} request(s) still in flight on loopback`);
       await new Promise((resolve) => setImmediate(resolve));
     }
     return turn > 0;

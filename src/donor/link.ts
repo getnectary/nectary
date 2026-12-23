@@ -10,7 +10,11 @@ import type { Arriving, Beat, Body, ClaimReply, HeartbeatAnswer, Offer, ResultAn
  * `NoReply`, and the node may or may not have applied it.
  */
 export interface NodeLink {
-  claim(claimId: string, offer: Offer): Promise<ClaimReply>;
+  /**
+   * `waitMs`: how long the node may hold a claim it has nothing for, until a job comes. A node of before
+   * does not, and answers at once. `cut`: hangs up on a claim that is held; it rejects with `NoReply`.
+   */
+  claim(claimId: string, offer: Offer, waitMs?: number, cut?: AbortSignal): Promise<ClaimReply>;
   heartbeat(leaseId: string, beat: Beat): Promise<HeartbeatAnswer>;
   putBlob(project: KeyId, sha256: string, body: Body): Promise<void>;
   /**

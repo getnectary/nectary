@@ -336,6 +336,21 @@ describe('the start commands', () => {
     expect(await Promise.all([bridge.exit(), donor.exit(), node.proc.exit()])).toEqual([0, 0, 0]);
   });
 
+  it('an idle donor starts each job as it is sent, however seldom it would ask', { timeout: 30_000 }, async () => {
+    const dir = workDir();
+    const project = keyFile(dir, 'p.key', 1);
+    const donorKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, project.id, donorKey.id);
+    const donor = start('donor', ['--node', node.url, '--key', donorKey.path, '--policy', policyFile(dir, project.id, 'host'), '--work', join(dir, 'work'), '--claim-every-ms', '60000']);
+    await donor.line(/connected to the node/);
+    const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]));
+    for (const code of [0, 3]) {
+      const started = await tool('start', { run: { kind: 'command', argv: [process.execPath, '-e', `process.exit(${code})`] } });
+      const view = (await tool('wait', { job_id: String(started.structuredContent.job_id), max_s: 10 })).structuredContent;
+      expect(view).toMatchObject({ settled: true, state: code === 0 ? 'done' : 'failed' });
+    }
+  });
+
   it.skipIf(!RELAY_HERE)('an agent job of a project that allows Docker only runs in a container, its key outside, through node, donor and bridge', { timeout: 60_000 }, async () => {
     const dir = workDir();
     const project = keyFile(dir, 'p.key', 1);

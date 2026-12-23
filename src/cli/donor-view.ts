@@ -26,13 +26,15 @@ export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: 
     contact.answers = answers;
     contact.since_ms = clock.nowMs();
   };
-  const seen = async <T>(call: Promise<T>): Promise<T> => {
+  const seen = async <T>(call: Promise<T>, cut?: AbortSignal): Promise<T> => {
     try {
       const answer = await call;
       mark(true);
       refused = '';
       return answer;
     } catch (thrown) {
+      // The donor hung up: that says nothing of the node.
+      if (cut?.aborted === true) throw thrown;
       // An error the node answered with is an answer.
       mark(!(thrown instanceof NoReply));
       // Not one call's trouble but the donor's: said once, or it would look connected and idle for ever.
@@ -46,7 +48,7 @@ export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: 
   return {
     contact,
     link: {
-      claim: (claimId, offer) => seen(link.claim(claimId, offer)),
+      claim: (claimId, offer, waitMs, cut) => seen(link.claim(claimId, offer, waitMs, cut), cut),
       heartbeat: (leaseId, beat) => seen(link.heartbeat(leaseId, beat)),
       putBlob: (project, sha256, bytes) => seen(link.putBlob(project, sha256, bytes)),
       getBlob: (project, sha256) => seen(link.getBlob(project, sha256)),

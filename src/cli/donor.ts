@@ -234,7 +234,7 @@ export function startDonor(options: DonorCommand): { donor: Donor; stop: () => v
   const inputs = new SealedInputs();
   const getBlob = inputs.source((project, sha256) => link.getBlob(project, sha256));
   const fetching: NodeLink = {
-    claim: (claimId, offer) => link.claim(claimId, offer),
+    claim: (claimId, offer, waitMs, cut) => link.claim(claimId, offer, waitMs, cut),
     heartbeat: (leaseId, beat) => link.heartbeat(leaseId, beat),
     putBlob: (project, sha256, bytes) => link.putBlob(project, sha256, bytes),
     getBlob,
@@ -296,7 +296,7 @@ export const OPTIONS = {
   codex: { type: 'string', default: 'codex', value: '<program>', help: 'the Codex CLI (default codex)' },
   'codex-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the codex CLI gets' },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
-  'claim-every-ms': { type: 'string', value: '<ms>', help: 'how often to ask the node for a job (default 15000)' },
+  'claim-every-ms': { type: 'string', value: '<ms>', help: 'how often to ask a node that does not hold the question until there is a job (default 15000)' },
   'beat-every-ms': { type: 'string', value: '<ms>', help: 'how often to send a heartbeat for running jobs (default 20000)' },
 } as const satisfies Options;
 

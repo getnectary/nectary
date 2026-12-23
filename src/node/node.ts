@@ -4,6 +4,7 @@ import { SUPPORTED_TYPES, type Envelope, type JobState } from '../protocol/index
 import type { Clock, Random } from '../ports.ts';
 import { Admission, type Admitted } from './admission.ts';
 import { EventFeed } from './events.ts';
+import { HeldClaims } from './held-claims.ts';
 import { Jobs } from './jobs.ts';
 import { DEFAULT_LEASE_MS, Leases, type LeaseOptions } from './leases.ts';
 import { Deadlines } from './lifecycle.ts';
@@ -29,6 +30,8 @@ export interface NodeOptions extends LeaseOptions, QuotaOptions {
 export class Node {
   readonly jobs: Jobs;
   readonly leases: Leases;
+  /** The donors' claims, those that wait for a job included. */
+  readonly claims: HeldClaims;
   readonly feed: EventFeed;
   private readonly deadlines: Deadlines;
   private readonly admission = new Admission();
@@ -60,6 +63,8 @@ export class Node {
     this.deadlines = new Deadlines(store, clock, this.onProblem);
     this.jobs = new Jobs(store, clock, this.deadlines, options, this.admission);
     this.leases = new Leases(store, clock, random, this.deadlines, options, this.admission);
+    this.claims = new HeldClaims(store, clock, this.leases, this.admission, this.leaseMs, this.onProblem);
+    this.deadlines.onQueued((job) => this.claims.queued(job));
     this.feed = new EventFeed(store, clock);
   }
 
@@ -123,6 +128,7 @@ export class Node {
         }
       }
     }
+    this.claims.admitted();
   }
 
   /** Whether it went through. What fails is said, and does not stop the work on the other jobs. */

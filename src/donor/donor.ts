@@ -35,7 +35,7 @@ import {
   type RetryPolicy,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import { CLI_OUT_REASONS, joined, piecesOf, type Body, type ClaimAnswer, type Progress } from '../node/index.ts';
+import { CLI_OUT_REASONS, joined, piecesOf, type Body, type ClaimAnswer, type ClaimReply, type Progress } from '../node/index.ts';
 import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
 import { AdapterPauses, pausedName, type Pause } from './pauses.ts';
@@ -106,7 +106,10 @@ export interface DonorOptions {
   onProblem?: (text: string) => void;
   clock: Clock;
   random: Random;
-  /** Well under the node's lease, so a donor with nothing to do still reads as online. */
+  /**
+   * How often to ask a node that does not hold claims, or any node with no slot free, and to look at what
+   * changed here. Well under the node's lease, so a donor with nothing to do still reads as online.
+   */
   claimEveryMs?: number;
   beatEveryMs?: number;
   retry?: RetryPolicy;
@@ -118,6 +121,11 @@ export interface DonorOptions {
 
 export const DEFAULT_CLAIM_EVERY_MS = 15_000;
 export const DEFAULT_BEAT_EVERY_MS = 20_000;
+/**
+ * How long the node is asked to hold a claim it has nothing for. Under half its lease, so the donor
+ * still reads as online if one is lost, and under what proxies and routers let a line be silent for.
+ */
+export const CLAIM_WAIT_MS = 25_000;
 const DEFAULT_KEEP_RESULTS = 1000;
 const DEFAULT_KEEP_HELD_MS = 3_600_000;
 /** What a heartbeat shows of the output: the last lines, not the whole log. */
@@ -222,6 +230,13 @@ export class Donor {
   private restored = false;
   private claimId: string | null = null;
   private claiming = false;
+  /** The claim the node may be holding: the offer it was made with, and how to hang up on it. */
+  private held: { offer: string; cut: AbortController } | null = null;
+  /** Whether the last claim was answered: one is held only then, so that a node out of reach shows at once. */
+  private nodeAnswers = false;
+  /** No slot was free when the donor last asked: it asks again as soon as one is. */
+  private full = false;
+  private reoffering = false;
   /** The cancel of each loop's next tick: one per loop, whatever the number of ticks. */
   private readonly loops = new Map<'claim' | 'beat', () => void>();
   /** Leases a refusal or an old result is being sent on, outside any work. */
@@ -272,6 +287,7 @@ export class Donor {
     this.running = false;
     for (const cancel of this.loops.values()) cancel();
     this.loops.clear();
+    this.held?.cut.abort();
   }
 
   /** Agent CLIs, or some of their models, that take no job for now, and why. */
@@ -309,6 +325,7 @@ export class Donor {
   private setPhase(work: Work, phase: Work['phase']): void {
     work.phase = phase;
     work.sinceMs = this.clock.nowMs();
+    this.reoffer();
   }
 
   private about(job: Job): { at_ms: number; job_id: string; project: KeyId } {
@@ -480,32 +497,98 @@ export class Donor {
   // ---- claim -----------------------------------------------------------------------------------
 
   /**
-   * One claim, retried with the same claim_id until the node answers: a claim whose reply was
-   * lost may have handed out a lease, and only the same claim_id gets it back. A claim that got a
-   * job is followed by another at once while slots are free, so a donor fills up in one go.
+   * Claims for as long as it is worth it. One that got a job is followed by another at once while slots
+   * are free, so a donor fills up in one go. So is one the node held until its time was up: an idle donor
+   * always has a claim waiting there. A node that answers with nothing at once, as one of before does,
+   * is asked again at the next period.
    */
   private async claimOnce(): Promise<void> {
     this.reloadPolicy();
     this.startWaiting();
     this.forgetExpired();
-    if (this.claiming) return;
+    if (this.claiming) return this.reoffer();
     this.claiming = true;
     try {
-      for (let round = 0; round < this.policy.slots + EXTRA_CLAIMS && this.running; round += 1) {
-        this.claimId ??= toHex(this.random.bytes(16));
-        const claimId = this.claimId;
-        const reply = await this.withRetry(() => this.link.claim(claimId, this.offer()));
-        this.claimId = null;
-        this.forget(reply.gone);
-        if (reply.lease === null) return;
-        this.take(reply.lease);
-        if (this.freeSlots() < 1) return;
+      for (let taken = 0; taken < this.policy.slots + EXTRA_CLAIMS; ) {
+        const askedAt = this.clock.nowMs();
+        const asked = await this.ask();
+        if (asked === null) return;
+        this.forget(asked.reply.gone);
+        if (asked.reply.lease !== null) {
+          // The claim may have waited for long: the job goes by the policy as it is now.
+          this.reloadPolicy();
+          this.take(asked.reply.lease);
+          if (this.freeSlots() < 1) return;
+          taken += 1;
+          continue;
+        }
+        const changed = asked.again || asked.offer !== JSON.stringify(this.offer());
+        const waited = this.clock.nowMs() - askedAt >= Math.min(this.claimEveryMs, CLAIM_WAIT_MS / 2);
+        if (!changed && !waited) return;
+        taken = 0;
       }
     } catch {
       // No answer after the retries: the next period tries again with the same claim_id.
     } finally {
       this.claiming = false;
+      this.full = this.freeSlots() < 1;
     }
+  }
+
+  /**
+   * One claim, retried with the same claim_id until the node answers: a claim whose reply was lost may
+   * have handed out a lease, and only the same claim_id gets it back. That goes for one this donor hung
+   * up on too, because what it offers changed. Null when the donor stopped. `again`: nothing for it, but
+   * the node was not asked to hold it, or was no longer holding it when the last offer came.
+   */
+  private async ask(): Promise<{ reply: ClaimReply; offer: string; again: boolean } | null> {
+    this.claimId ??= toHex(this.random.bytes(16));
+    const claimId = this.claimId;
+    let hungUp = false;
+    const asked = await this.withRetry(async () => {
+      while (this.running) {
+        const offer = this.offer();
+        const free = offer.free_slots > 0;
+        const held = { offer: JSON.stringify(offer), cut: new AbortController() };
+        // One with no free slot is answered at once: it only asks after the jobs it holds.
+        const waitMs = free && this.nodeAnswers ? CLAIM_WAIT_MS : 0;
+        if (waitMs > 0) this.held = held;
+        try {
+          const reply = await this.link.claim(claimId, offer, waitMs, held.cut.signal);
+          const again = hungUp || (free && !this.nodeAnswers);
+          this.nodeAnswers = true;
+          return { reply, offer: held.offer, again };
+        } catch (thrown) {
+          if (!held.cut.signal.aborted) {
+            this.nodeAnswers = false;
+            throw thrown;
+          }
+          hungUp = true;
+        } finally {
+          this.held = null;
+        }
+      }
+      return null;
+    });
+    if (asked !== null) this.claimId = null;
+    return asked;
+  }
+
+  /**
+   * The node matches jobs against the offer a claim was made with. When that has changed, the claim it
+   * holds is hung up on and made again; a slot free again after none was is offered at once. Looked at
+   * when what is going on now is done: a change may take several steps.
+   */
+  private reoffer(): void {
+    if (this.reoffering) return;
+    this.reoffering = true;
+    queueMicrotask(() => {
+      this.reoffering = false;
+      if (!this.running) return;
+      if (this.held !== null) {
+        if (this.held.offer !== JSON.stringify(this.offer())) this.held.cut.abort();
+      } else if (!this.claiming && this.full && this.freeSlots() > 0) this.inBackground(this.claimOnce(), 'claiming');
+    });
   }
 
   /**
@@ -1104,6 +1187,7 @@ export class Donor {
         // for the node to hand the job back, for a while.
         if (work.lease !== null && work.lease.id !== leaseId) continue;
         if (work.lease?.id === leaseId) work.lease = null;
+        this.reoffer();
         this.setTimer(work, 'held', this.keepHeldMs, () => {
           if (work.lease === null && work.phase === 'sending') this.drop(work);
         });
@@ -1213,6 +1297,7 @@ export class Donor {
       // The lease is over (or was never this donor's). Work still running goes on and is offered
       // to the node as held; a workspace kept only for a follow-up has nothing left to wait for.
       if (work.lease === lease) work.lease = null;
+      this.reoffer();
       if (work.phase === 'idle' || work.phase === 'waiting' || work.cancelled) this.drop(work);
     } finally {
       work.beating = false;
@@ -1377,6 +1462,7 @@ export class Donor {
     }
     this.dropWorkspace(work.job.job_id);
     this.startWaiting();
+    this.reoffer();
   }
 
   private dropWorkspace(jobId: string): void {

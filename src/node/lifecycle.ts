@@ -88,6 +88,7 @@ export class Deadlines {
   private readonly timers = new Map<string, () => void>();
   /** Deadlines whose work threw and has not gone through since: said once, not at every try. */
   private readonly failing = new Set<string>();
+  private readonly listeners: Array<(job: JobRecord) => void> = [];
 
   private readonly store: Store;
   private readonly clock: Clock;
@@ -99,8 +100,15 @@ export class Deadlines {
     this.onProblem = onProblem;
   }
 
+  /** Every way into the queue comes through here, for the job's expiry: so this is also where it is told. */
   armQueue(job: JobRecord): void {
     this.arm(queueKey(job), jobPayload(job).expires_at_ms, () => this.queueDue(job));
+    for (const listener of this.listeners) listener(job);
+  }
+
+  /** Told of each job that enters the queue, once it is stored there. */
+  onQueued(listener: (job: JobRecord) => void): void {
+    this.listeners.push(listener);
   }
 
   disarmQueue(job: JobRecord): void {
