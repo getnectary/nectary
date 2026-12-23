@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { containable, hostPolicyProblem } from '../../src/cli/donor.ts';
+import { containable, hostAdapters, hostPolicyProblem } from '../../src/cli/donor.ts';
 import {
   type BlobSource,
   DEFAULT_RELAY_IMAGE,
@@ -325,11 +325,11 @@ describe('where a job runs', () => {
   it('a CLI that works only with a login of its own loses its images, and the owner is told why', () => {
     const rules = policy({ adapters: ['claude', 'kimi', 'codex'], agent_images: { claude: [FAKE_IMAGE], kimi: [FAKE_IMAGE], codex: [FAKE_IMAGE] } });
     const env = { ANTHROPIC_AUTH_TOKEN: 'secret-key', ANTHROPIC_MODEL: 'm', MY_OTHER_KEY: 'other-secret' };
-    const { policy: left, notes } = containable(rules, { claude: { env }, codex: { env: { CODEX_API_KEY: 'k' } } });
+    const { policy: left, notes } = containable(rules, hostAdapters({ claude: { env }, codex: { env: { CODEX_API_KEY: 'k' } } }));
     expect(left.agent_images).toEqual({ claude: [FAKE_IMAGE], codex: [FAKE_IMAGE] });
     expect(notes).toEqual([expect.stringMatching(/claude in Docker does not get.*: MY_OTHER_KEY$/), expect.stringMatching(/kimi does not run in Docker: kimi uses a login of its own/)]);
     expect(notes.join('')).not.toMatch(/secret/);
-    const login = containable(rules, { claude: { env: { CLAUDE_CODE_OAUTH_TOKEN: 'secret-token' } } });
+    const login = containable(rules, hostAdapters({ claude: { env: { CLAUDE_CODE_OAUTH_TOKEN: 'secret-token' } } }));
     expect(login.policy.agent_images).toEqual({ claude: [FAKE_IMAGE] });
     expect(login.notes[0]).toMatch(/claude in Docker is given CLAUDE_CODE_OAUTH_TOKEN: a job can read it/);
     expect(login.notes.join('')).not.toMatch(/secret-token/);

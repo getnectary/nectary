@@ -8,7 +8,7 @@ type ReadResult = Omit<Result, 'reason'> & { reason?: SealedReason };
 import type { JobStatus, WaitReason } from '../node/index.ts';
 
 const WAIT_WORDS: Record<WaitReason, string> = {
-  denied_by_job: 'is not on the job\'s donor list',
+  denied_by_job: 'is not one the job may go to (left out when it started, by its deny list or for lack of the model asked for)',
   project_not_accepted: 'does not accept this project',
   kind_not_offered: 'does not run this kind of job',
   no_such_adapter: 'has none of the agent CLIs the job asks for',
@@ -16,7 +16,7 @@ const WAIT_WORDS: Record<WaitReason, string> = {
   no_such_image: 'does not have the image the job needs',
   not_enough_resources: 'has not the hardware the job needs',
   host_not_allowed: 'does not let a job reach the hosts this one needs',
-  adapter_paused: 'has the agent CLI the job asks for paused for now (rate limited or not logged in; workers says until when)',
+  adapter_paused: 'has the agent CLI, or the model, the job asks for paused for now (rate limited or not logged in; workers says until when)',
   refused_before: 'already refused this job',
   offline: 'is offline',
   busy: 'is busy with other work',
@@ -27,7 +27,7 @@ const REASON_WORDS: Record<SealedReason, string> = {
   sealed_unreadable: 'the donor could not open the job: it was not sealed for it',
   policy_project: 'the donor does not work for this project',
   policy_kind: 'the donor does not run this kind of job for this project',
-  policy_adapter: 'the donor has none of the agent CLIs the job asks for',
+  policy_adapter: 'the donor has none of the agent CLIs the job asks for, or not the model',
   policy_image: 'the donor does not allow the image',
   policy_sandbox: 'the donor does not allow the sandbox the job needs for this project',
   policy_egress: 'the donor does not let a job reach the hosts this one needs',

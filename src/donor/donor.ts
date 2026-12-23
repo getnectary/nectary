@@ -38,8 +38,8 @@ import type { Clock, Random } from '../ports.ts';
 import { CLI_OUT_REASONS, joined, piecesOf, type Body, type ClaimAnswer, type Progress } from '../node/index.ts';
 import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
-import { AdapterPauses, type Pause } from './pauses.ts';
-import { adaptersFor, misfitReason, offerFrom, type Policy } from './policy.ts';
+import { AdapterPauses, pausedName, type Pause } from './pauses.ts';
+import { adaptersFor, adaptersUp, misfitReason, modelsOf, offerFrom, pauseOn, providersOf, type Policy } from './policy.ts';
 import type { OutFile, RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 import { resultInfo, sealOutFile, sealedTail, SealedInputs, signResult, takeFollowup, takeJob, type AnyReason, type AnyResultDraft, type Sealing } from './sealed.ts';
 
@@ -274,7 +274,7 @@ export class Donor {
     this.loops.clear();
   }
 
-  /** Agent CLIs left out of the offer for now, and why. */
+  /** Agent CLIs, or some of their models, that take no job for now, and why. */
   paused(): Pause[] {
     return this.pauses.active(this.clock.nowMs());
   }
@@ -619,7 +619,7 @@ export class Donor {
     const reason = misfitReason(job, this.policy);
     if (reason !== null) {
       this.onEvent({ ...this.about(job), kind: 'refused', reason });
-      this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', reason)));
+      this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', reason, reason === 'policy_adapter' ? this.lacks(job) : '')));
       return;
     }
     if (unreadable !== null) {
@@ -629,11 +629,16 @@ export class Donor {
       this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', 'sealed_unreadable')));
       return;
     }
-    // Handed out just before this donor paused the CLI the job needs.
+    // Handed out just before this donor paused the CLI the job needs, or for a model of it that is out
+    // while others are not: the node cannot tell which one the job asks for.
     const pause = this.pauseFor(job);
+    if (pause !== null && this.mayGiveBack(job)) {
+      this.giveBack(job, lease, pause);
+      return;
+    }
     if (pause?.why === 'not_logged_in') {
       // Only a person can log it in again: the job goes to another donor, never back here.
-      const said = `${pause.adapter} is not logged in on this donor`;
+      const said = `${pausedName(pause)} is not logged in on this donor`;
       this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', 'policy_adapter', said)));
       return;
     }
@@ -648,12 +653,49 @@ export class Donor {
     this.begin(job, answer.job, lease, pause?.until_ms ?? null);
   }
 
-  /** The pause of the CLI the job would run on, when every CLI it accepts here is paused. */
+  /** Why no agent CLI here will do for the job, when it is for the model. */
+  private lacks(job: Job): string {
+    const { run } = job;
+    if (run.kind !== 'agent' || run.model === undefined || !run.adapters.some((name) => this.policy.adapters.includes(name))) return '';
+    return 'this donor does not have the model the job asks for';
+  }
+
+  /**
+   * Whether a job whose model is out is better back in the queue, where another donor may take it, than
+   * waiting here on its lease. Only while its CLI is on offer for other models, which is how it came. And
+   * once: a node of before hands it back at once, and each time costs the job an attempt.
+   */
+  private mayGiveBack(job: Job): boolean {
+    if (job.run.kind !== 'agent' || job.attempts < 2 || this.begun.get(job.job_id)?.cli_out === true) return false;
+    const up = adaptersUp(this.policy, this.paused());
+    return adaptersFor(job, this.policy).some((name) => up.includes(name));
+  }
+
+  /** The answer a run that met the same would give. The node hands the job here again only once the pause is over. */
+  private giveBack(job: Job, lease: Lease, pause: Pause): void {
+    const record: SeenJob = {
+      job_id: job.job_id,
+      sha256: this.jobSha(job),
+      until_ms: job.expires_at_ms + CLOCK_SKEW_MS,
+      starts: this.begun.get(job.job_id)?.starts ?? 0,
+      over: true,
+      cli_out: true,
+    };
+    this.begun.set(job.job_id, record);
+    this.inLedger(() => this.ledger.see(record));
+    const [reason, why] = pause.why === 'rate_limited' ? (['provider_rate_limited', 'is rate limited by its provider'] as const) : (['cli_not_logged_in', 'is not logged in'] as const);
+    const said = `not started: ${pausedName(pause)} ${why} on this donor`;
+    this.onEvent({ ...this.about(job), kind: 'refused', reason });
+    this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'failed', reason, said)));
+  }
+
+  /** The pause of what the job would run on, when every CLI it accepts here is paused for it. */
   private pauseFor(job: Job): Pause | null {
     if (job.run.kind !== 'agent') return null;
+    const { model } = job.run;
     const paused = this.paused();
     const usable = adaptersFor(job, this.policy);
-    const pauses = usable.map((name) => paused.find((pause) => pause.adapter === name));
+    const pauses = usable.map((name) => pauseOn(this.policy, name, model, paused));
     if (pauses.length === 0 || pauses.some((pause) => pause === undefined)) return null;
     // Waiting is worth it only for one that ends by itself; the soonest of those.
     const ending = pauses.filter((pause): pause is Pause => pause?.until_ms !== null && pause !== undefined);
@@ -769,7 +811,7 @@ export class Donor {
 
   private waitThenRun(work: Work, until: number): void {
     const pause = this.pauseFor(work.job);
-    work.tail = `nectary: waiting for ${pause?.adapter ?? 'the agent CLI'}: rate limited by its provider for another ${Math.ceil((until - this.clock.nowMs()) / 1000)}s\n`;
+    work.tail = `nectary: waiting for ${pause === null ? 'the agent CLI' : pausedName(pause)}: rate limited by its provider for another ${Math.ceil((until - this.clock.nowMs()) / 1000)}s\n`;
     work.timers.set(
       'wake',
       this.clock.after(Math.max(0, until - this.clock.nowMs()), () => {
@@ -822,9 +864,10 @@ export class Donor {
    */
   private runnable(job: Job, followup: boolean): Job {
     if (job.run.kind !== 'agent') return job;
+    const { model } = job.run;
     const listed = adaptersFor(job, this.policy);
-    const out = new Set(followup ? [] : this.paused().map((pause) => pause.adapter));
-    const ready = listed.filter((name) => !out.has(name));
+    const paused = followup ? [] : this.paused();
+    const ready = listed.filter((name) => pauseOn(this.policy, name, model, paused) === undefined);
     return { ...job, run: { ...job.run, adapters: ready.length > 0 ? ready : listed } };
   }
 
@@ -911,13 +954,15 @@ export class Donor {
     this.runOver(work.job.job_id, work.seq === 0 && reason !== undefined && CLI_OUT_REASONS.includes(reason));
   }
 
-  /** A provider that refused the run takes its adapter out of the offer; one that served it resets the backoff. */
+  /** A provider that refused the run takes its models out of the offer; one that served it resets the backoff. */
   private notePause(job: Job, draft: ResultDraft): void {
     if (job.run.kind !== 'agent') return;
     const adapter = draft.claimed?.adapter ?? adaptersFor(job, this.policy)[0];
     if (adapter === undefined) return;
-    if (draft.status === 'done') this.pauses.reached(adapter);
-    else this.pauses.note(adapter, draft.reason, this.clock.nowMs());
+    const model = job.run.model ?? modelsOf(this.policy, adapter)[0];
+    const models = providersOf(this.policy, adapter).find((provider) => model !== undefined && provider.models.includes(model))?.models;
+    if (draft.status === 'done') this.pauses.reached(adapter, models);
+    else this.pauses.note(adapter, draft.reason, this.clock.nowMs(), models);
   }
 
   /** The status and message the outcome stands for, before files are collected. */

@@ -15,8 +15,10 @@ export interface AgentTurn {
 }
 
 export interface AgentAdapter {
-  /** As jobs name it in `run.adapters`. */
+  /** As jobs name it in `run.adapters`. A CLI with several providers behind it is an adapter for each, all of this name. */
   readonly name: string;
+  /** The models it serves, the one for a job that names none first. Missing: any. */
+  readonly models?: readonly string[];
   /** argv for one turn, run in the job's `work` folder. Throws when it cannot honour the turn's `tools`. */
   command(turn: AgentTurn): string[];
   /** What the CLI gets on stdin. Default: the instructions as they are. */

@@ -5,7 +5,7 @@ import type { KeyId } from '../protocol/index.ts';
 import type { Admission } from './admission.ts';
 import { jobPayload } from './lifecycle.ts';
 import type { DonorRecord, JobRecord, Store } from './store.ts';
-import type { JobView } from './view.ts';
+import { readResult, type JobView } from './view.ts';
 import type { CheckedOffer } from './wire.ts';
 
 /** A reason the donor can never run the job as long as its offer stays the same. */
@@ -22,7 +22,7 @@ export type MisfitReason =
 /**
  * Why a known donor has not taken a queued job. After the misfits:
  * `adapter_paused`: it has an agent CLI the job asks for, but left it out for now (rate limited,
- * not logged in): it may take the job later;
+ * not logged in), or gave the job back because the model it asks for is: it may take the job later;
  * `refused_before`: it refused this job, and would again;
  * `offline`: not heard from for a lease period;
  * `busy`: its last claim had no free slot;
@@ -139,6 +139,22 @@ export function refusedBefore(store: Store, job: JobRecord, donor: KeyId): boole
   return store.listResults(job.project, job.job_id).some((result) => result.donor === donor && result.status === 'refused');
 }
 
+/**
+ * The donor gave the job back because its agent CLI could not reach the model, and says it still cannot. The
+ * CLI may be on offer all the same, for other models, and which one the job wants is sealed: the donor would
+ * only give it back again, and use up an attempt each time.
+ */
+export function stillOut(store: Store, job: JobRecord, payload: JobView, donor: KeyId, offer: CheckedOffer): boolean {
+  const { run } = payload;
+  if (run.kind !== 'agent') return false;
+  const out = (offer.paused ?? []).filter((pause) => run.adapters.includes(pause.adapter));
+  if (out.length === 0) return false;
+  const last = store.listResults(job.project, job.job_id).findLast((result) => result.donor === donor);
+  if (last?.status !== 'failed') return false;
+  const { reason } = readResult(last.envelope).view;
+  return out.some(({ why }) => reason === (why === 'rate_limited' ? 'provider_rate_limited' : 'cli_not_logged_in'));
+}
+
 /** Why each known donor has not taken the queued job, most lasting reason first. */
 export function waitReason(store: Store, job: JobRecord, payload: JobView, known: DonorRecord, nowMs: number, offlineAfterMs: number): WaitReason {
   const reason = misfit(payload, known.donor, known.offer);
@@ -146,6 +162,7 @@ export function waitReason(store: Store, job: JobRecord, payload: JobView, known
   if (reason !== null) return reason;
   if (refusedBefore(store, job, known.donor)) return 'refused_before';
   if (nowMs - known.seen_ms > offlineAfterMs) return 'offline';
+  if (stillOut(store, job, payload, known.donor, known.offer)) return 'adapter_paused';
   if (known.offer.free_slots < 1 && !holds(store, job, known)) return 'busy';
   return 'ready';
 }

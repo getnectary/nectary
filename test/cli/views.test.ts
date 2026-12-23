@@ -55,6 +55,8 @@ describe('donor view', () => {
     expect(shown).toContain('no answer for 1m 5s');
     expect(shown).toContain('claude paused: rate limited, back in 1m');
     expect(shown).toContain('kimi paused: not logged in');
+    const some = snapshot({ paused: [{ adapter: 'claude', models: ['deepseek-pro', 'deepseek-flash'], why: 'rate_limited', until_ms: T0 + 125_000 }] });
+    expect(text(donorScreen(some, undefined, false))).toContain('claude (deepseek-pro, deepseek-flash) paused: rate limited, back in 1m');
   });
 
   it('fits a narrow and short terminal, still showing the end of the output', () => {

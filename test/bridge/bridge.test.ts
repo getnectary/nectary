@@ -355,10 +355,10 @@ describe('bridge: status, wait, logs, workers', () => {
     });
     await w.clock.advanceAsync(1_000);
     const workers = await w.bridge.workers();
-    expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: 'deepseek-chat' }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
+    expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: ['deepseek-chat'] }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
     expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\. What it declares of itself .* is under donor_said\.$/);
     expect(workers[0]!.summary).not.toMatch(/deepseek|RTX|make/);
-    expect(workers[0]!.donor_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake is deepseek-chat; its agents may run: Bash(make:*)');
+    expect(workers[0]!.donor_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake has deepseek-chat; its agents may run: Bash(make:*)');
     expect(JSON.stringify(workers)).not.toContain('their-tool');
   });
 
@@ -443,7 +443,7 @@ describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
     expect(worker?.summary).toMatch(/fake: rate limited by its provider, so it takes no fake job for another 4m \d+s\.$/);
     const view = await w.bridge.status(second.job_id);
     expect(view).toMatchObject({ state: 'queued', reason: 'donors_paused' });
-    expect(view.summary).toContain('has the agent CLI the job asks for paused for now');
+    expect(view.summary).toContain('has the agent CLI, or the model, the job asks for paused for now');
 
     const done = await w.during(w.bridge.wait(second.job_id, 600_000), 600_000);
     expect(done).toMatchObject({ state: 'done' });
@@ -799,3 +799,109 @@ function rewrite(envelope: Envelope, change: (payload: Record<string, unknown>) 
   const payload = JSON.parse(fromUtf8(fromBase64Url(envelope.payload)!)) as Record<string, unknown>;
   return { ...envelope, payload: toBase64Url(utf8(JSON.stringify(change(payload)))) };
 }
+
+describe('bridge: the model a job asks for', () => {
+  const asks = (model: string, adapters = ['fake']): Run => ({ kind: 'agent', instructions: 'x', adapters, model });
+  const LIMITED: FakeScript = { end: { kind: 'crash', at_ms: 1_000, error: 'You have hit your usage limit', reason: 'provider_rate_limited' } };
+
+  it('the job leaves out the donors that do not have it, by what each says, and the one that has it runs it', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA, policy: { models: { fake: ['sonnet', 'haiku'] } } });
+    const b = w.donor({ key: donorB, policy: { models: { fake: ['deepseek-pro', 'deepseek-flash'] } } });
+    await w.clock.advanceAsync(1_000);
+    expect((await w.bridge.workers()).map((worker) => worker.models)).toEqual([{ fake: ['sonnet', 'haiku'] }, { fake: ['deepseek-pro', 'deepseek-flash'] }]);
+    const { job_id } = await w.bridge.start({ run: asks('deepseek-flash') });
+    expect(w.jobOf(job_id).donors).toEqual({ allow: [donorA.id, donorB.id], deny: [donorA.id] });
+    expect(await w.during(w.bridge.wait(job_id, 120_000), 120_000)).toMatchObject({ state: 'done' });
+    expect([a.runner.runs.length, b.runner.runs.length]).toEqual([0, 1]);
+  });
+
+  it('one no accepted donor has is refused at once, saying which there are, and never reaches the node', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { models: { fake: ['sonnet', 'haiku'] } } });
+    await w.clock.advanceAsync(1_000);
+    // donorB has never been seen: it does not make a wrong name wait for it.
+    await expect(w.bridge.start({ run: asks('sonet') })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor this project accepts has the model sonet for fake\./), details: { models: { fake: ['sonnet', 'haiku'] } } });
+    await expect(w.bridge.start({ run: asks('sonnet', ['other']) })).rejects.toMatchObject({ code: 'bad_request', details: { models: { other: [] } } });
+    await expect(w.bridge.start({ run: asks('sonnet'), deny: [donorA.id] })).resolves.toMatchObject({ job_id: expect.any(String) });
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('goes to a donor that names no model, which takes any, and is not looked at when no donor was ever seen', async () => {
+    const w = world();
+    const early = await w.bridge.start({ run: asks('anything') });
+    expect(w.jobOf(early.job_id).donors.deny).toEqual([]);
+    w.donor({ key: donorA });
+    w.donor({ key: donorB, policy: { models: { fake: ['sonnet'] } } });
+    await w.clock.advanceAsync(1_000);
+    const { job_id } = await w.bridge.start({ run: asks('anything') });
+    expect(w.jobOf(job_id).donors.deny).toEqual([donorB.id]);
+  });
+
+  it('reads the one name a donor of before sends as a list of one', async () => {
+    const w = world();
+    w.node.leases.claim(donorA.id, 'by-hand', { kinds: ['agent'], adapters: ['fake'], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1, models: { fake: 'deepseek-pro' } });
+    expect((await w.bridge.workers())[0]!.models).toEqual({ fake: ['deepseek-pro'] });
+    await expect(w.bridge.start({ run: asks('sonnet') })).rejects.toMatchObject({ code: 'bad_request' });
+    await w.bridge.start({ run: asks('deepseek-pro') });
+  });
+
+  it('a start repeated while the first still asks the node makes one job', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { models: { fake: ['sonnet'] } } });
+    await w.clock.advanceAsync(1_000);
+    const [one, two] = await Promise.all([1, 2].map(() => w.bridge.start({ run: asks('sonnet'), requestId: 'same' })));
+    expect(two).toEqual(one);
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('a model whose provider is out waits for it while the others of the same CLI go on, and workers says which', async () => {
+    const w = world();
+    const providers = { fake: [{ models: ['sonnet'] }, { env: 'deepseek.env', models: ['deepseek-pro', 'deepseek-flash'] }] };
+    const seen: string[] = [];
+    let limited = true;
+    w.donor({
+      key: donorA,
+      policy: { providers },
+      script: (job) => {
+        const model = job.run.kind === 'agent' ? (job.run.model ?? '') : '';
+        seen.push(model);
+        return model.startsWith('deepseek') && limited ? LIMITED : SUMMARY;
+      },
+    });
+    await w.clock.advanceAsync(1_000);
+    const first = await w.bridge.start({ run: asks('deepseek-pro'), attempts: 1 });
+    await w.clock.advanceAsync(20_000);
+    expect(await w.bridge.status(first.job_id)).toMatchObject({ state: 'failed', reason: 'provider_rate_limited' });
+    limited = false;
+
+    const flash = await w.bridge.start({ run: asks('deepseek-flash') });
+    const sonnet = await w.bridge.start({ run: asks('sonnet') });
+    await w.clock.advanceAsync(90_000);
+    expect(seen).toEqual(['deepseek-pro', 'sonnet']);
+    expect(await w.bridge.status(sonnet.job_id)).toMatchObject({ state: 'done' });
+    expect(await w.bridge.status(flash.job_id)).toMatchObject({ state: 'queued', reason: 'donors_paused', attempts_used: 1 });
+    const [worker] = await w.bridge.workers();
+    expect(worker).toMatchObject({ adapters: ['fake'], paused: [{ adapter: 'fake', why: 'rate_limited', models: ['deepseek-pro', 'deepseek-flash'] }] });
+    expect(worker!.summary).toMatch(/fake, some of its models \(in paused\): rate limited by its provider, so it takes no job for them for another \d+m/);
+    expect(worker!.summary).not.toMatch(/deepseek|sonnet/);
+    expect(worker!.donor_said).toBe('adapter fake has sonnet, deepseek-pro, deepseek-flash; paused of fake: deepseek-pro, deepseek-flash');
+
+    expect(await w.during(w.bridge.wait(flash.job_id, 600_000), 600_000)).toMatchObject({ state: 'done' });
+    expect(seen).toEqual(['deepseek-pro', 'sonnet', 'deepseek-flash']);
+  });
+
+  it('a job given back for a model that is out goes to another donor that has it, at once', async () => {
+    const w = world();
+    const providers = { fake: [{ models: ['sonnet'] }, { env: 'deepseek.env', models: ['deepseek-pro'] }] };
+    const a = w.donor({ key: donorA, policy: { providers }, script: LIMITED });
+    await w.clock.advanceAsync(1_000);
+    const { job_id } = await w.bridge.start({ run: asks('deepseek-pro') });
+    await w.clock.advanceAsync(20_000);
+    expect(await w.bridge.status(job_id)).toMatchObject({ state: 'queued', attempts_used: 1 });
+    const b = w.donor({ key: donorB, policy: { providers } });
+    await w.clock.advanceAsync(60_000);
+    expect(await w.bridge.status(job_id)).toMatchObject({ state: 'done', attempts_used: 2 });
+    expect([a.runner.runs.length, b.runner.runs.length]).toEqual([1, 1]);
+  });
+});

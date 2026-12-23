@@ -22,6 +22,8 @@ export interface KimiAdapterOptions {
   home: string;
   /** Variables the donor adds, e.g. a provider of its own (`KIMI_MODEL_NAME`, `KIMI_MODEL_BASE_URL`…). */
   env?: Record<string, string>;
+  /** The models it serves this way, the default first. Default: any, and the CLI's own default. */
+  models?: string[];
 }
 
 /** Work ends with the turn: nothing scheduled or left in the background holds the job open. */
@@ -40,6 +42,7 @@ const NO_SKILLS = '/nonexistent/nectary-no-skills';
 
 export class KimiAdapter implements AgentAdapter {
   readonly name = 'kimi';
+  readonly models?: readonly string[];
   private readonly bin: string;
   private readonly home: string;
   private readonly extraEnv: Record<string, string>;
@@ -47,6 +50,7 @@ export class KimiAdapter implements AgentAdapter {
   constructor(options: KimiAdapterOptions) {
     this.bin = options.bin ?? 'kimi';
     this.home = options.home;
+    if (options.models !== undefined) this.models = options.models;
     this.extraEnv = { ...options.env };
   }
 
@@ -57,7 +61,8 @@ export class KimiAdapter implements AgentAdapter {
   command(turn: AgentTurn): string[] {
     mustAllowAnyCommand('kimi', turn.tools);
     const argv = [this.bin, `--prompt=${withNote(turn)}`, '--output-format', 'stream-json', '--skills-dir', NO_SKILLS];
-    if (turn.model !== undefined) argv.push(`--model=${turn.model}`);
+    // The one its variables name is a provider of its own to the CLI, with no alias to ask for it by.
+    if (turn.model !== undefined && turn.model !== this.extraEnv.KIMI_MODEL_NAME) argv.push(`--model=${turn.model}`);
     if (turn.session !== null) argv.push(`--session=${turn.session}`);
     return argv;
   }

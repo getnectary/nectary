@@ -961,6 +961,87 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
   });
 });
 
+describe('donor loop: several providers behind one agent CLI', () => {
+  const LIMITED: FakeScript = { end: { kind: 'crash', at_ms: 1_000, error: 'You have hit your usage limit', reason: 'provider_rate_limited' } };
+  const providers = { fake: [{ models: ['sonnet'] }, { env: 'deepseek.env', models: ['deepseek'] }] };
+  const day = T0 + 24 * 3_600_000;
+  const asks = (model?: string, over: Partial<JobDraft> = {}) =>
+    agentJob(project, keys, { run: { kind: 'agent', instructions: 'x', adapters: ['fake'], ...(model === undefined ? {} : { model }) }, expires_at_ms: day, attempts: 3, ...over });
+  /** The provider of `model` is limited for its first run; what ran, by model. */
+  function limitedOnce(model: string, link?: (inner: DirectLink) => NodeLink, onEvent?: (event: DonorEvent) => void) {
+    const ran: string[] = [];
+    const script = (job: Parameters<FakeRunner['run']>[0]): FakeScript => {
+      const named = job.run.kind === 'agent' ? (job.run.model ?? '(none)') : 'command';
+      ran.push(named);
+      return named === model && ran.filter((one) => one === model).length === 1 ? LIMITED : SUMMARY;
+    };
+    return { ...world({ script, policy: { providers, keep_idle_ms: 0 }, ...(link === undefined ? {} : { link }), ...(onEvent === undefined ? {} : { onEvent }) }), ran };
+  }
+
+  it('gives a job for the one that is out back to the queue without running it, holding no slot, and runs it when the pause ends', async () => {
+    const events: DonorEvent[] = [];
+    const w = limitedOnce('deepseek', undefined, (event) => events.push(event));
+    const first = w.submit(asks('deepseek', { attempts: 1 }));
+    w.donor.start();
+    await w.clock.advanceAsync(2_000);
+    expect(w.stateOf(first.job_id)).toBe('failed');
+    const late = w.submit(asks('deepseek'));
+    const other = w.submit(asks('sonnet'));
+    await w.clock.advanceAsync(100_000);
+    expect(w.ran).toEqual(['deepseek', 'sonnet']);
+    expect(w.stateOf(other.job_id)).toBe('done');
+    expect(w.results(late.job_id).map(({ payload }) => payload)).toMatchObject([{ status: 'failed', reason: 'provider_rate_limited', message: 'not started: fake (deepseek) is rate limited by its provider on this donor' }]);
+    expect(w.stateOf(late.job_id)).toBe('queued');
+    expect(w.donor.holdings()).toEqual([]);
+    expect(events.filter((event) => event.job_id === late.job_id)).toMatchObject([{ kind: 'refused', reason: 'provider_rate_limited' }]);
+    await w.clock.advanceAsync(400_000);
+    expect(w.stateOf(late.job_id)).toBe('done');
+    expect(w.ran).toEqual(['deepseek', 'sonnet', 'deepseek']);
+  });
+
+  it('a job that names no model is of the first provider: it waits for that one, and is not run on another', async () => {
+    const w = limitedOnce('(none)');
+    w.submit(asks(undefined, { attempts: 1 }));
+    w.donor.start();
+    await w.clock.advanceAsync(2_000);
+    expect(w.donor.paused()).toMatchObject([{ adapter: 'fake', models: ['sonnet'] }]);
+    const job = w.submit(asks());
+    await w.clock.advanceAsync(60_000);
+    expect(w.stateOf(job.job_id)).toBe('queued');
+    expect(w.ran).toEqual(['(none)']);
+    await w.clock.advanceAsync(400_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+  });
+
+  it('gives it back once: handed the job again at once, as a node of before does, it keeps it and waits', async () => {
+    let tap!: TapLink;
+    const w = limitedOnce('deepseek', (inner) => (tap = new TapLink(inner)));
+    w.submit(asks('deepseek', { attempts: 1 }));
+    w.donor.start();
+    await w.clock.advanceAsync(2_000);
+    const job = w.submit(asks('deepseek'));
+    await w.clock.advanceAsync(CLAIM_MS);
+    expect(w.stateOf(job.job_id)).toBe('queued');
+    const offer = { kinds: ['agent' as const], adapters: ['fake'], sandboxes: ['docker' as const], images: [], resources: { cpu: 8, memory_mb: 16_384 }, projects: [project.id], free_slots: 1 };
+    tap.offered.push(w.node.leases.claim(donorKey.id, 'a-node-of-before', offer).lease!);
+    await w.clock.advanceAsync(2 * CLAIM_MS);
+    expect(w.donor.holdings()).toMatchObject([{ job_id: job.job_id, phase: 'waiting' }]);
+    await w.clock.advanceAsync(400_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.results(job.job_id)).toHaveLength(2);
+    expect(w.ran).toEqual(['deepseek', 'deepseek']);
+  });
+
+  it('refuses a model it does not have, whatever the node matched, and says that it is the model', async () => {
+    const w = limitedOnce('none');
+    const job = w.submit(asks('opus'));
+    w.donor.start();
+    await w.clock.advanceAsync(2_000);
+    expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'this donor does not have the model the job asks for' });
+    expect(w.ran).toEqual([]);
+  });
+});
+
 describe('donor loop: a policy changed while it runs', () => {
   function editable(script?: FakeScript, start: Partial<Policy> = {}, onEvent?: (event: DonorEvent) => void) {
     let next: Policy | null = null;

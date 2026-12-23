@@ -73,14 +73,14 @@ export interface WorkerInfo {
   free_slots: number;
   kinds: Array<'agent' | 'command'>;
   adapters: string[];
-  /** Agent CLIs it has but leaves out for now, and why. */
-  paused: Array<{ adapter: string; why: 'rate_limited' | 'not_logged_in'; until_ms: number | null }>;
+  /** Agent CLIs it has but leaves out for now, and why; with `models`, only those of the CLI. */
+  paused: Array<{ adapter: string; why: 'rate_limited' | 'not_logged_in'; until_ms: number | null; models?: string[] }>;
   /** What the donor gives one job. */
   resources?: CheckedOffer['resources'];
   /** What agents may run without asking for this project. Absent: the donor does not say. */
   agent_tools?: string[];
-  /** The model behind each agent CLI, as the donor declares it. */
-  models?: Record<string, string>;
+  /** The models of each agent CLI, as the donor declares them, in the form it sent: a name, or a list. */
+  models?: Record<string, string | string[]>;
   /** This project's `command` jobs may name any public image there. */
   any_image?: true;
   /** What its default image carries, as it declares it. */

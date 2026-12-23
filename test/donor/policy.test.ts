@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentToolsFor, misfitReason, offerFrom, parsePolicy, sandboxFor, type Policy } from '../../src/donor/index.ts';
+import { adaptersFor, agentToolsFor, misfitReason, offerFrom, parsePolicy, sandboxFor, type Policy } from '../../src/donor/index.ts';
 import { JobSchema, NectaryError, type JobDraft } from '../../src/protocol/index.ts';
 import { agentJob, commandJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 
@@ -200,5 +200,55 @@ describe('donor policy: a job that asks for hardware', () => {
 
   it('runs where its system is: linux in Docker, the machine\'s own outside', () => {
     expect([sandboxFor(asks({ os: 'linux' }), mac), sandboxFor(asks({ os: 'macos' }), mac), sandboxFor(asks({}), mac)]).toEqual(['docker', 'host', 'docker']);
+  });
+});
+
+describe('donor policy: the models of each agent CLI', () => {
+  const asks = (model?: string, adapters = ['fake']) => agent({ run: { kind: 'agent', instructions: 'x', adapters, ...(model === undefined ? {} : { model }) } });
+  const two = { fake: [{ models: ['sonnet', 'haiku'] }, { env: 'deepseek.env', models: ['deepseek-pro'] }] };
+  const out = (models: string[]) => ({ adapter: 'fake', models, why: 'rate_limited' as const, until_ms: 1_000 });
+
+  it('refuses a model it does not list with policy_adapter, takes those it lists, and any for a CLI that lists none', () => {
+    for (const rules of [policy({ models: { fake: ['sonnet', 'deepseek-pro'] } }), policy({ providers: two })]) {
+      expect([asks(), asks('sonnet'), asks('deepseek-pro'), asks('opus')].map((job) => misfitReason(job, rules))).toEqual([null, null, null, 'policy_adapter']);
+    }
+    const spare = policy({ adapters: ['fake', 'spare'], agent_images: { fake: [IMAGE], spare: [IMAGE] }, models: { fake: 'sonnet' } });
+    expect(misfitReason(asks('opus', ['fake', 'spare']), spare)).toBeNull();
+    expect(adaptersFor(asks('opus', ['fake', 'spare']), spare)).toEqual(['spare']);
+  });
+
+  it('offers them, the default first: a name when there is one, as a node of before takes it, and a list when there are more', () => {
+    expect(offerFrom(policy({ models: { fake: 'sonnet' } }), 1, []).models).toEqual({ fake: 'sonnet' });
+    expect(offerFrom(policy({ models: { fake: ['sonnet'] } }), 1, []).models).toEqual({ fake: 'sonnet' });
+    expect(offerFrom(policy({ providers: two }), 1, []).models).toEqual({ fake: ['sonnet', 'haiku', 'deepseek-pro'] });
+    expect(offerFrom(policy(), 1, [])).not.toHaveProperty('models');
+    // Nothing of where a provider's key is goes out.
+    expect(JSON.stringify(offerFrom(policy({ providers: two }), 1, []))).not.toContain('env');
+  });
+
+  it('keeps on offer a CLI with one provider out, and leaves it out once all are', () => {
+    const rules = policy({ providers: two });
+    expect(offerFrom(rules, 1, [], [out(['deepseek-pro'])])).toMatchObject({ adapters: ['fake'], images: [IMAGE], paused: [out(['deepseek-pro'])] });
+    expect(offerFrom(rules, 1, [], [out(['deepseek-pro']), out(['sonnet', 'haiku'])]).adapters).toEqual([]);
+  });
+
+  it('refuses a file that leaves open which provider a model is of, or names one the CLI could not take', () => {
+    const problem = (more: Record<string, unknown>): string => {
+      const { agent_images: _images, ...rules } = policy();
+      try {
+        parsePolicy({ ...rules, images: [], ...more });
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return 'parsed';
+    };
+    expect(problem({ providers: two })).toBe('parsed');
+    expect(problem({ models: { fake: 'sonnet' } })).toBe('parsed');
+    expect(problem({ models: { fake: ['a', 'b', 'a'] } })).toMatch(/models\.fake: a is there twice/);
+    expect(problem({ providers: { fake: [{ models: ['a'] }, { env: 'x', models: ['a'] }] } })).toMatch(/providers\.fake: a is there twice/);
+    expect(problem({ providers: { fake: [{ models: ['a'] }, { models: ['b'] }] } })).toMatch(/only one may go without env/);
+    expect(problem({ providers: two, models: { fake: 'a' } })).toMatch(/keep one of the two/);
+    expect(problem({ providers: { fake: [{ env: 'x', models: Array.from({ length: 40 }, (_, n) => `a${n}`) }, { models: Array.from({ length: 40 }, (_, n) => `b${n}`) }] } })).toMatch(/64 models at most/);
+    for (const name of ['--yolo', 'DeepSeek V4', '']) expect(problem({ models: { fake: [name] } })).toMatch(/^invalid policy\.models/);
   });
 });

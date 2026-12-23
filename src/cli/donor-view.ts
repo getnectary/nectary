@@ -2,7 +2,7 @@
 // the last lines they printed. It runs on the donor's own machine, so the output may show.
 
 import { reasonWords } from '../bridge/index.ts';
-import { NoReply, type DonorEvent, type DonorSnapshot, type NodeLink } from '../donor/index.ts';
+import { NoReply, pausedName, type DonorEvent, type DonorSnapshot, type NodeLink } from '../donor/index.ts';
 import { fingerprint, NectaryError, type ErrorCode } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { ago, short, type EventLog, type Line, type Size } from './screen.ts';
@@ -96,7 +96,7 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
   lines.push({ text: `slots: ${snapshot.free_slots} free of ${policy.slots}   agents: ${policy.adapters.join(', ') || 'none'}` });
   for (const pause of snapshot.paused) {
     const until = pause.until_ms === null ? 'not logged in: log it in and restart the donor' : `rate limited, back in ${ago(pause.until_ms - now)}`;
-    lines.push({ text: `${pause.adapter} paused: ${until}`, style: 'bad' });
+    lines.push({ text: `${pausedName(pause)} paused: ${until}`, style: 'bad' });
   }
 
   lines.push({ text: '' }, { text: 'Projects', style: 'title' });

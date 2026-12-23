@@ -35,6 +35,8 @@ export interface ClaudeAdapterOptions {
    * The worker can read them (a command it runs sees them): for trusted projects only.
    */
   env?: Record<string, string>;
+  /** The models it serves this way, the default first. Default: any, and the CLI's own default. */
+  models?: string[];
 }
 
 const PROVIDER = 'https://api.anthropic.com';
@@ -92,6 +94,7 @@ export function noteFor(tools: string[], permissionMode: string): string {
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly name = 'claude';
+  readonly models?: readonly string[];
   private readonly bin: string;
   private readonly home: string;
   private readonly configDir: string | null;
@@ -101,6 +104,7 @@ export class ClaudeAdapter implements AgentAdapter {
   constructor(options: ClaudeAdapterOptions) {
     this.bin = options.bin ?? 'claude';
     this.home = options.home;
+    if (options.models !== undefined) this.models = options.models;
     this.configDir = options.configDir ?? null;
     this.permissionMode = options.permissionMode ?? 'acceptEdits';
     this.extraEnv = { ...options.env };

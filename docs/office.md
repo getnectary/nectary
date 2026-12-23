@@ -29,6 +29,8 @@ tar xzf nectary.tgz
 `--egress github.com` lets jobs in Docker reach a host. `join` prints a line to run on the machine of the node, once:
 `nectary accept <key id>`. Until then the donor says it is refused, and goes on asking. Later starts: `nectary donor`.
 
+Which models a machine has, and several providers behind one agent CLI: `docs/models.md`.
+
 A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the donor offers only that.
 
 ## Two nodes

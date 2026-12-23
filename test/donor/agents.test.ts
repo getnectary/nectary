@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { hostPolicyProblem, installedProblem } from '../../src/cli/donor.ts';
+import { containable, hostAdapters, hostPolicyProblem, installedProblem } from '../../src/cli/donor.ts';
 import {
   ANY_COMMAND,
   ClaudeAdapter,
@@ -213,5 +213,80 @@ describe('an agent CLI in a container', () => {
     for (const adapter of [new ClaudeAdapter({ home }), new KimiAdapter({ home }), new CodexAdapter({ home })]) expect(adapter.contained!()).toMatch(/login of its own/);
     expect(new ClaudeAdapter({ home, env: { ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'b' } }).contained()).toMatch(/both/);
     expect(new ClaudeAdapter({ home, env: { ANTHROPIC_API_KEY: 'a', ANTHROPIC_CUSTOM_HEADERS: 'x: b' } }).contained()).toMatch(/ANTHROPIC_CUSTOM_HEADERS/);
+  });
+});
+
+describe('several providers behind one agent CLI', () => {
+  const FAKE = { first: { recording: join(RECORDINGS, 'claude', 'done.jsonl'), out: 'x\n' }, followup: { recording: join(RECORDINGS, 'claude', 'followup.jsonl'), out: 'y\n' } };
+  const calls = (home: string) => readFileSync(join(home, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { argv: string[]; env: string[] });
+  const modelOf = ({ argv }: { argv: string[] }) => argv[argv.indexOf('--model') + 1];
+
+  it('a job runs with the variables of the provider of its model, the first when it names none, and its follow-up stays there', async () => {
+    const home = tempDir();
+    chmodSync(FAKE_CLI, 0o755);
+    writeFileSync(join(home, 'fake-claude.json'), JSON.stringify(FAKE));
+    const own = new ClaudeAdapter({ home, bin: FAKE_CLI, models: ['sonnet', 'haiku'] });
+    const other = new ClaudeAdapter({ home, bin: FAKE_CLI, models: ['deepseek'], env: { ANTHROPIC_AUTH_TOKEN: 't' } });
+    let adapters = [own, other];
+    const runner = new HostRunner({ clock: systemClock, adapters: () => adapters });
+    const workspaces = new DiskWorkspaces({ root: tempDir(), blobs: () => Promise.reject(new Error('no blobs')), random: systemRandom });
+    const turn = async (job: Job, space: DiskWorkspace, followup?: Parameters<HostRunner['run']>[3]) => {
+      expect(await runner.run(job, space, () => undefined, followup).outcome).toMatchObject({ kind: 'exited', code: 0 });
+      const last = calls(home).at(-1)!;
+      return [modelOf(last), last.env.includes('ANTHROPIC_AUTH_TOKEN')];
+    };
+    const jobOf = (model?: string): Job => JobSchema.parse({ ...agentJob(project, keys), run: { kind: 'agent', instructions: 'x', adapters: ['claude'], ...(model === undefined ? {} : { model }) }, inputs: [], needs: { sandbox: 'host' } });
+    const [named, unnamed] = [jobOf('deepseek'), jobOf()];
+    const spaces = [named, unnamed].map((job) => workspaces.create(job.job_id) as DiskWorkspace);
+    expect(await turn(named, spaces[0]!)).toEqual(['deepseek', true]);
+    expect(await turn(unnamed, spaces[1]!)).toEqual(['sonnet', false]);
+
+    // The owner puts the other provider first meanwhile.
+    adapters = [other, own];
+    const followup = { job_id: unnamed.job_id, project: project.id, seq: 1, prev_result: 'a'.repeat(64), instructions: 'more', expires_at_ms: unnamed.expires_at_ms };
+    expect(await turn(unnamed, spaces[1]!, followup)).toEqual(['sonnet', false]);
+
+    const lost = await runner.run(jobOf('opus'), workspaces.create('f'.repeat(32)) as DiskWorkspace, () => undefined).outcome;
+    expect(lost).toMatchObject({ kind: 'crashed', error: expect.stringContaining('no adapter for claude with the model opus') });
+  });
+
+  it('the donor makes one of each CLI for each provider of the policy, with the variables of its file', () => {
+    const rules = (more: Record<string, unknown>) =>
+      parsePolicy({ projects: {}, adapters: ['claude'], resources: { cpu: 1, memory_mb: 512 }, max_wall_s: 60, max_out_bytes: 1000, slots: 1, keep_idle_ms: 0, ...more });
+    const several = rules({ providers: { claude: [{ models: ['sonnet'] }, { env: 'deepseek.env', models: ['deepseek'] }] }, agent_images: { claude: ['x@sha256:1'] } });
+    const files: Record<string, Record<string, string>> = { 'deepseek.env': { ANTHROPIC_BASE_URL: 'https://deepseek.example', ANTHROPIC_AUTH_TOKEN: 'secret-key' } };
+    const envOf = (path: string) => files[path] ?? {};
+    const claudes = (env: Record<string, string>) => hostAdapters({ claude: { env } }, several, envOf).filter(({ name }) => name === 'claude');
+    expect(claudes({ MINE: '1' }).map((adapter) => [adapter.models, adapter.env().MINE, adapter.env().ANTHROPIC_BASE_URL])).toEqual([
+      [['sonnet'], '1', undefined],
+      [['deepseek'], undefined, 'https://deepseek.example'],
+    ]);
+    expect(hostAdapters({}, rules({ models: { claude: 'sonnet' } })).map(({ name, models }) => [name, models])).toEqual([['claude', ['sonnet']], ['kimi', undefined], ['codex', undefined]]);
+
+    // In Docker only when every one of them can be kept outside.
+    expect(containable(several, claudes({ ANTHROPIC_API_KEY: 'k' })).policy.agent_images).toHaveProperty('claude');
+    const { policy: left, notes } = containable(several, claudes({}));
+    expect(left.agent_images).toEqual({});
+    expect(notes).toEqual([expect.stringMatching(/claude does not run in Docker: claude \(sonnet\): claude uses a login of its own/)]);
+    expect(hostPolicyProblem(rules({ providers: { kimi: [{ models: ['k'] }] } }))).toMatch(/providers\.kimi: kimi is not among adapters/);
+  });
+
+  it('an env file that others can read, or that is not there, is refused by name and never by its content', () => {
+    const dir = tempDir();
+    const file = join(dir, 'open.env');
+    writeFileSync(file, 'ANTHROPIC_AUTH_TOKEN=secret-key\n', { mode: 0o644 });
+    chmodSync(file, 0o644);
+    const with_ = (env: string) => parsePolicy({ projects: {}, adapters: ['claude'], providers: { claude: [{ env, models: ['m'] }] }, resources: { cpu: 1, memory_mb: 512 }, max_wall_s: 60, max_out_bytes: 1000, slots: 1, keep_idle_ms: 0 });
+    for (const [path, why] of [[file, /open\.env: others can read it.*chmod 600/], [join(dir, 'gone.env'), /gone\.env: ENOENT/]] as const) {
+      expect(() => hostAdapters({}, with_(path))).toThrow(why);
+      expect(() => hostAdapters({}, with_(path))).not.toThrow(/secret-key/);
+    }
+  });
+
+  it('kimi is not asked by name for the model its variables define, which it knows by no name', () => {
+    const adapter = new KimiAdapter({ home: '/home/donor', env: { KIMI_MODEL_NAME: 'kimi-k2' } });
+    const argv = (model: string) => adapter.command({ instructions: 'x', session: null, tools: [ANY_COMMAND], model }).join(' ');
+    expect(argv('kimi-k2')).not.toContain('--model');
+    expect(argv('kimi-k3')).toContain('--model=kimi-k3');
   });
 });

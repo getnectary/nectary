@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
-import { GpuSchema, MAX_IMAGE_NOTES, missingHardware, type Offer } from '../node/index.ts';
+import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, type Offer } from '../node/index.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -27,6 +27,17 @@ export interface ProjectPolicy {
    * asks for a GPU gets the cards whole, and an agent needs its CLI inside: those keep to the owner's lists.
    */
   images?: 'any';
+}
+
+/** One provider behind an agent CLI. */
+export interface Provider {
+  /**
+   * The variables that take the CLI to it: a file of NAME=value lines only its owner may read, its path from the
+   * folder of the policy. Without one: the CLI as the donor was started with it, its own login or `--claude-env`.
+   */
+  env?: string;
+  /** The models it serves, by the names the CLI takes. */
+  models: string[];
 }
 
 export interface Policy {
@@ -69,8 +80,13 @@ export interface Policy {
     /** Several jobs at once may use the same card. Needed to list `gpus` with more than one slot. */
     share_gpus?: boolean;
   };
-  /** The model behind each agent CLI, told to the projects: a name, when the CLI's own does not say it. */
-  models?: Record<string, string>;
+  /**
+   * The models of each agent CLI, by the names the CLI takes: told to the projects, and a job that asks for
+   * another is refused. The first is the one a job that names none gets. A CLI that is not here takes any name.
+   */
+  models?: Record<string, string | string[]>;
+  /** In place of `models`, for a CLI with several providers behind it: the first model of the first is the one a job that names none gets. */
+  providers?: Record<string, Provider[]>;
   /** Hosts a job may reach besides the provider, or `any`. */
   egress: 'any' | string[];
   /**
@@ -106,8 +122,8 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
   const project = policy.projects[job.project];
   if (project === undefined) return 'policy_project';
   if (!project.kinds.includes(job.run.kind)) return 'policy_kind';
-  if (job.run.kind === 'agent' && listedAdapters(job, policy).length === 0) return 'policy_adapter';
   if (job.run.kind === 'agent' && job.run.model !== undefined && !MODEL_NAME.test(job.run.model)) return 'policy_adapter';
+  if (job.run.kind === 'agent' && listedAdapters(job, policy).length === 0) return 'policy_adapter';
   const sandbox = job.needs.sandbox;
   if (sandbox === 'any' ? project.sandboxes.length === 0 : !project.sandboxes.includes(sandbox)) return 'policy_sandbox';
   // An image runs in Docker and nowhere else.
@@ -170,8 +186,41 @@ function wantsGpu(job: Job): boolean {
   return gpu === true || (gpus ?? []).length > 0;
 }
 
+/** The agent CLIs the job accepts that this donor drives, those that do not have the model it asks for aside. */
 function listedAdapters(job: Job, policy: Policy): string[] {
-  return job.run.kind === 'agent' ? job.run.adapters.filter((adapter) => policy.adapters.includes(adapter)) : [];
+  const { run } = job;
+  if (run.kind !== 'agent') return [];
+  return run.adapters.filter((adapter) => {
+    const models = modelsOf(policy, adapter);
+    return policy.adapters.includes(adapter) && (run.model === undefined || models.length === 0 || models.includes(run.model));
+  });
+}
+
+/** The providers behind an agent CLI, the one to prefer first. None: the policy names no model of it, so it takes any. */
+export function providersOf(policy: Policy, adapter: string): Provider[] {
+  const several = policy.providers?.[adapter];
+  if (several !== undefined) return several;
+  const models = policy.models?.[adapter];
+  return models === undefined ? [] : [{ models: typeof models === 'string' ? [models] : models }];
+}
+
+/** The models of an agent CLI, the one a job that names none gets first. Empty: it takes any. */
+export function modelsOf(policy: Policy, adapter: string): string[] {
+  return providersOf(policy, adapter).flatMap((provider) => provider.models);
+}
+
+/** The pause that keeps `model` of an agent CLI from running now; with none named, that of the model the job would get. */
+export function pauseOn(policy: Policy, adapter: string, model: string | undefined, paused: Pause[]): Pause | undefined {
+  const wanted = model ?? modelsOf(policy, adapter)[0];
+  return paused.find((pause) => pause.adapter === adapter && (pause.models === undefined || wanted === undefined || pause.models.includes(wanted)));
+}
+
+/** The agent CLIs with something to run on now: one is out only when every provider of it is. */
+export function adaptersUp(policy: Policy, paused: Pause[]): string[] {
+  return policy.adapters.filter((adapter) => {
+    const models = modelsOf(policy, adapter);
+    return (models.length === 0 ? [undefined] : models).some((model) => pauseOn(policy, adapter, model, paused) === undefined);
+  });
 }
 
 /** The agent CLIs, among those the job accepts, that may run it here. */
@@ -202,20 +251,25 @@ function lendsGpu(has: Policy['resources']): boolean {
 /** What the donor tells the node it can run. The node only matches on it; the policy still decides. */
 export function offerFrom(policy: Policy, freeSlots: number, holding: string[], paused: Pause[] = []): Offer {
   const projects = Object.values(policy.projects);
-  const out = new Set(paused.map((pause) => pause.adapter));
+  const up = adaptersUp(policy, paused);
+  const models = policy.adapters.flatMap((adapter): Array<[string, string | string[]]> => {
+    const names = modelsOf(policy, adapter);
+    // One alone goes as a name, as it always did: a node of before takes it, and refuses a list.
+    return names.length === 0 ? [] : [[adapter, names.length === 1 ? names[0]! : names]];
+  });
   const any = Object.entries(policy.projects).flatMap(([id, project]) => (project.images === 'any' && project.kinds.includes('command') && project.sandboxes.includes('docker') ? [id] : []));
   const { share_gpus: _own, ...resources } = policy.resources;
   return {
     kinds: unique(projects.flatMap((project) => project.kinds)),
-    adapters: policy.adapters.filter((adapter) => !out.has(adapter)),
+    adapters: up,
     paused: paused.map((pause) => ({ ...pause })),
     sandboxes: unique(projects.flatMap((project) => project.sandboxes)),
-    images: unique([...policy.images, ...policy.adapters.filter((adapter) => !out.has(adapter)).flatMap((adapter) => policy.agent_images?.[adapter] ?? [])]),
+    images: unique([...policy.images, ...up.flatMap((adapter) => policy.agent_images?.[adapter] ?? [])]),
     resources: { ...resources, ...(lendsGpu(resources) ? { gpu: true } : {}) },
     agent_tools: Object.fromEntries(
       Object.entries(policy.projects).flatMap(([id, project]) => (project.kinds.includes('agent') ? [[id, [...(project.agent_tools ?? [])]]] : [])),
     ),
-    ...(policy.models === undefined ? {} : { models: { ...policy.models } }),
+    ...(models.length === 0 ? {} : { models: Object.fromEntries(models) }),
     ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
     ...(any.length === 0 ? {} : { any_image: any }),
     projects: Object.keys(policy.projects),
@@ -242,6 +296,9 @@ const agentTool = z
 export function agentToolsFor(policy: Policy, job: Job): string[] {
   return [...(policy.projects[job.project]?.agent_tools ?? [])];
 }
+
+const modelName = z.string().max(128).regex(MODEL_NAME, 'a model, by the name the CLI takes: claude-sonnet-5-6');
+const modelNames = z.array(modelName).min(1).max(MAX_MODELS);
 
 const PolicySchema = z.object({
   projects: z.record(
@@ -271,7 +328,8 @@ const PolicySchema = z.object({
     gpus: z.array(GpuSchema).max(16).optional(),
     share_gpus: z.boolean().optional(),
   }),
-  models: z.record(z.string(), z.string().min(1).max(128)).optional(),
+  models: z.record(z.string(), z.union([modelName, modelNames])).optional(),
+  providers: z.record(z.string(), z.array(z.object({ env: z.string().min(1).optional(), models: modelNames })).min(1)).optional(),
   egress: z.union([z.literal('any'), z.array(z.string())]).default([]),
   agent_images: z.record(z.string(), z.array(z.string()).min(1)).optional(),
   relay_image: z.string().optional(),
@@ -291,8 +349,27 @@ export function parsePolicy(raw: unknown): Policy {
     if ((resources.gpus ?? []).length > 0 && slots > 1 && resources.share_gpus !== true) {
       throw new NectaryError('bad_request', 'invalid policy.resources.gpus: with more than one slot two jobs could get the same card: set slots to 1, or share_gpus to true to allow it');
     }
-    return parsed.data as Policy;
+    const policy = parsed.data as Policy;
+    const problem = modelsProblem(policy);
+    if (problem !== null) throw new NectaryError('bad_request', `invalid policy.${problem}`);
+    return policy;
   }
   const issue = parsed.error.issues[0];
   throw new NectaryError('bad_request', `invalid policy.${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'wrong shape'}`);
+}
+
+/** What leaves open which provider a model is of, or null. */
+function modelsProblem(policy: Policy): string | null {
+  for (const [adapter, providers] of Object.entries(policy.providers ?? {})) {
+    if (policy.models?.[adapter] !== undefined) return `providers.${adapter}: its models are under models too: keep one of the two`;
+    if (providers.filter(({ env }) => env === undefined).length > 1) return `providers.${adapter}: only one may go without env: give each of the others its file`;
+  }
+  for (const adapter of new Set([...Object.keys(policy.models ?? {}), ...Object.keys(policy.providers ?? {})])) {
+    const field = policy.providers?.[adapter] === undefined ? 'models' : 'providers';
+    const models = modelsOf(policy, adapter);
+    const twice = models.find((model, index) => models.indexOf(model) !== index);
+    if (twice !== undefined) return `${field}.${adapter}: ${twice} is there twice`;
+    if (models.length > MAX_MODELS) return `${field}.${adapter}: ${MAX_MODELS} models at most`;
+  }
+  return null;
 }

@@ -22,6 +22,9 @@ export const ClaimIdSchema = z.string().min(1).max(128);
 /** A card the donor lends. */
 export const GpuSchema = z.object({ model: z.string().min(1).max(128), memory_mb: z.number().int().positive() });
 const adapterName = z.string().regex(/^[a-z0-9-]{1,32}$/);
+/** Most models a donor may name of one agent CLI. */
+export const MAX_MODELS = 64;
+const modelName = z.string().min(1).max(128);
 
 export const OfferSchema = z.object({
   kinds: z.array(z.enum(['agent', 'command'])).max(8),
@@ -48,7 +51,8 @@ export const OfferSchema = z.object({
   holding: z.array(z.string().regex(/^[0-9a-f]{32}$/)).max(64).default([]),
   /**
    * Agent CLIs the donor has but leaves out of `adapters` for now: rate limited until `until_ms`,
-   * or not logged in (null: until a person fixes it). Only so a project can be told why.
+   * or not logged in (null: until a person fixes it). So that a project can be told why, and a job the
+   * donor gave back for it does not go to it again meanwhile.
    */
   paused: z
     .array(
@@ -56,14 +60,19 @@ export const OfferSchema = z.object({
         adapter: z.string().regex(/^[a-z0-9-]{1,32}$/),
         why: z.enum(['rate_limited', 'not_logged_in']),
         until_ms: z.number().int().nonnegative().nullable(),
+        /** Only these models of it are out: with others left, the CLI stays in `adapters`. */
+        models: z.array(modelName).max(MAX_MODELS).optional(),
       }),
     )
     .max(64)
     .optional(),
   /** What agents may run without asking, per project: each project is told of its own only. */
   agent_tools: z.record(z.string().refine(isKeyId, 'not a key id'), z.array(z.string().max(256)).max(64)).optional(),
-  /** The model behind each agent CLI, as the donor declares it: nobody can check it. */
-  models: z.record(adapterName, z.string().min(1).max(128)).optional(),
+  /**
+   * The models of each agent CLI, as the donor declares them: nobody can check them. The first is the one a
+   * job that names none gets. A name alone is a list of one: all that a donor of before sends.
+   */
+  models: z.record(adapterName, z.union([modelName, z.array(modelName).min(1).max(MAX_MODELS)])).optional(),
   /** Projects whose `command` jobs may name any public image, not only those in `images`; the donor pulls it. */
   any_image: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
   /** What a job that names no image finds in the donor's, as the donor declares it: nobody can check it. */

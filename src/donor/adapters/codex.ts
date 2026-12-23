@@ -25,6 +25,8 @@ export interface CodexAdapterOptions {
   env?: Record<string, string>;
   /** Set where a container holds the CLI: the provider's base URL. Its own sandbox does not start in one. */
   containedAt?: string;
+  /** The models it serves this way, the default first. Default: any, and the CLI's own default. */
+  models?: string[];
 }
 
 const PROVIDER = 'https://api.openai.com/v1';
@@ -51,6 +53,7 @@ export function codexVersionProblem(version: string): string | null {
 
 export class CodexAdapter implements AgentAdapter {
   readonly name = 'codex';
+  readonly models?: readonly string[];
   private readonly bin: string;
   private readonly home: string;
   private readonly extraEnv: Record<string, string>;
@@ -59,6 +62,7 @@ export class CodexAdapter implements AgentAdapter {
   constructor(options: CodexAdapterOptions) {
     this.bin = options.bin ?? 'codex';
     this.home = options.home;
+    if (options.models !== undefined) this.models = options.models;
     this.extraEnv = { ...options.env };
     this.containedAt = options.containedAt ?? null;
   }

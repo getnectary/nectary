@@ -6,8 +6,8 @@
 // marks `docker` (`command` jobs only) and directly on this machine for those it marks `host`;
 // `command` jobs as given, `agent` jobs through the agent CLIs the policy
 // lists: `claude`, `kimi`, `codex` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
-// behind it; owner-only file; `--claude-config-dir`: the login to use, when it is not the one in
-// ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
+// behind it; owner-only file; several of them behind one CLI go in the policy, under `providers`;
+// `--claude-config-dir`: the login to use, when it is not the one in ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
 // Before anything else it builds the general image, if a project may run `command` jobs in Docker and this
 // machine lacks it or has an older one (docs/general-image.md; `"general_image": false` in the policy: never).
 // Prints the donor's key id, which the node's operator admits, then shows its jobs: live on a
@@ -15,7 +15,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
 import {
@@ -42,7 +42,9 @@ import {
   HostRunner,
   HttpNodeLink,
   parsePolicy,
+  pausedName,
   PolicyFile,
+  providersOf,
   SealedInputs,
   type Ledger,
   type NodeLink,
@@ -67,42 +69,65 @@ export const HOST_ADAPTERS = ['claude', 'kimi', 'codex'];
 const RUN_ANY_COMMAND = ['kimi', 'codex'];
 
 export interface HostAgents {
-  claude?: Omit<ClaudeAdapterOptions, 'home'>;
-  kimi?: Omit<KimiAdapterOptions, 'home'>;
-  codex?: Omit<CodexAdapterOptions, 'home'>;
+  claude?: Omit<ClaudeAdapterOptions, 'home' | 'models'>;
+  kimi?: Omit<KimiAdapterOptions, 'home' | 'models'>;
+  codex?: Omit<CodexAdapterOptions, 'home' | 'models'>;
 }
 
-function hostAdapters(agents: HostAgents): AgentAdapter[] {
+/**
+ * The agent CLIs of this machine: `agents` as the donor was started with them, and of one with several
+ * providers in the policy, an adapter for each. Throws, naming the file, when `envOf` cannot use one.
+ */
+export function hostAdapters(agents: HostAgents, policy?: Policy, envOf: (path: string) => Record<string, string> = envFile): AgentAdapter[] {
   const home = homedir();
-  return [new ClaudeAdapter({ ...agents.claude, home }), new KimiAdapter({ ...agents.kimi, home }), new CodexAdapter({ ...agents.codex, home })];
+  const all = (name: string, make: (own: { env?: Record<string, string>; models?: string[] }) => AgentAdapter): AgentAdapter[] => {
+    const providers = policy === undefined ? [] : providersOf(policy, name);
+    if (providers.length === 0) return [make({})];
+    return providers.map(({ env, models }) => make({ models, ...(env === undefined ? {} : { env: envOf(env) }) }));
+  };
+  return [
+    ...all('claude', (own) => new ClaudeAdapter({ ...agents.claude, ...own, home })),
+    ...all('kimi', (own) => new KimiAdapter({ ...agents.kimi, ...own, home })),
+    ...all('codex', (own) => new CodexAdapter({ ...agents.codex, ...own, home })),
+  ];
 }
 
 /**
  * The policy without the images of the agent CLIs that cannot work in a container as this donor has
- * them set up, so that none of their jobs is taken for Docker, and what to tell the owner.
+ * them set up, so that none of their jobs is taken for Docker, and what to tell the owner. A CLI with
+ * several providers works in one only if it does with each: where a job runs is settled by its CLI alone.
  */
-export function containable(policy: Policy, agents: HostAgents): { policy: Policy; notes: string[] } {
+export function containable(policy: Policy, adapters: AgentAdapter[]): { policy: Policy; notes: string[] } {
   const notes: string[] = [];
   const images = Object.entries(policy.agent_images ?? {}).filter(([name]) => {
-    const contained = hostAdapters(agents).find((adapter) => adapter.name === name)?.contained?.();
-    if (contained === undefined) return true;
-    if (typeof contained === 'string') {
-      notes.push(`agent_images.${name} is not used, so ${name} does not run in Docker: ${contained}`);
+    const own = adapters.filter((adapter) => adapter.name === name);
+    const each = own.map((adapter) => ({
+      called: pausedName({ adapter: name, ...(own.length > 1 && adapter.models !== undefined ? { models: [...adapter.models] } : {}) }),
+      contained: adapter.contained?.(),
+    }));
+    const cannot = each.find(({ contained }) => typeof contained === 'string');
+    if (cannot !== undefined) {
+      notes.push(`agent_images.${name} is not used, so ${name} does not run in Docker: ${own.length > 1 ? `${cannot.called}: ` : ''}${String(cannot.contained)}`);
       return false;
     }
-    if ('secrets' in contained) {
-      notes.push(`${name} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for projects you trust`);
+    for (const { called, contained } of each) {
+      if (contained === undefined || typeof contained === 'string') continue;
+      if ('secrets' in contained) {
+        notes.push(`${called} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for projects you trust`);
+      }
+      if (contained.left.length > 0) notes.push(`${called} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
     }
-    if (contained.left.length > 0) notes.push(`${name} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
     return true;
   });
   return { policy: policy.agent_images === undefined ? policy : { ...policy, agent_images: Object.fromEntries(images) }, notes };
 }
 
-/** The runner of this machine: jobs run in Docker or directly, as the policy says, in folders under `work`. */
-export function hostRunner(work: string, agents: HostAgents = {}, policy?: () => Policy, onProblem?: (text: string) => void): RunnerFactory {
+/**
+ * The runner of this machine: jobs run in Docker or directly, as the policy says, in folders under `work`.
+ * `adapters` is asked as each run starts: they change with the policy.
+ */
+export function hostRunner(work: string, adapters: () => AgentAdapter[] = () => hostAdapters({}), policy?: () => Policy, onProblem?: (text: string) => void): RunnerFactory {
   return (clock, link) => {
-    const adapters = hostAdapters(agents);
     const host = new HostRunner({
       clock,
       adapters,
@@ -162,6 +187,8 @@ export function hostPolicyProblem(policy: Policy): string | null {
   }
   const unlisted = Object.keys(policy.agent_images ?? {}).find((name) => !policy.adapters.includes(name));
   if (unlisted !== undefined) return `agent_images.${unlisted}: ${unlisted} is not among adapters`;
+  const idle = Object.keys(policy.providers ?? {}).find((name) => !policy.adapters.includes(name));
+  if (idle !== undefined) return `providers.${idle}: ${idle} is not among adapters`;
   const unknown = policy.adapters.find((adapter) => !HOST_ADAPTERS.includes(adapter));
   if (unknown !== undefined) return `adapters: this donor drives ${HOST_ADAPTERS.join(', ')} only, not ${unknown}`;
   const loose = policy.adapters.find((adapter) => RUN_ANY_COMMAND.includes(adapter));
@@ -236,14 +263,21 @@ export function startDonor(options: DonorCommand): { donor: Donor; stop: () => v
   return { donor, stop: () => donor.stop() };
 }
 
-/** A file of variables for an agent CLI: it may hold a provider's token, so only its owner may read it. */
-function readEnvFile(path: string | undefined): Record<string, string> {
-  if (path === undefined) return {};
+/** A file of variables for an agent CLI: it may hold a provider's token, so only its owner may read it. Throws, naming it. */
+function envFile(path: string): Record<string, string> {
   try {
-    if ((statSync(path).mode & 0o077) !== 0) fail(`${path}: others can read it; it may hold a token: chmod 600 ${path}`);
+    if ((statSync(path).mode & 0o077) !== 0) throw new Error(`others can read it; it may hold a token: chmod 600 ${path}`);
     return parseClaudeEnv(readFileSync(path, 'utf8'));
   } catch (error) {
-    fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function readEnvFile(path: string | undefined): Record<string, string> {
+  try {
+    return path === undefined ? {} : envFile(path);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -299,16 +333,22 @@ export async function main(argv: string[]): Promise<void> {
   // On the screen a line of stderr would be drawn over.
   const say = (line: string): void => (live.live ? live.log.add(systemClock.nowMs(), line) : void process.stderr.write(`${line}\n`));
   let file: PolicyFile;
+  // As the policy in use sets them up: their env files are read with it, so a bad one refuses the policy, not a job.
+  let adapters: AgentAdapter[] = [];
+  const besidePolicy = dirname(resolve(values.policy));
   try {
     file = new PolicyFile({
       name: values.policy,
       read: () => readFileSync(values.policy, 'utf8'),
       parse: (text) => {
         const written = parsePolicy(JSON.parse(text));
-        const { policy, notes } = host ? containable(written, agents) : { policy: written, notes: [] };
+        if (!host) return written;
+        const made = hostAdapters(agents, written, (path) => envFile(resolve(besidePolicy, path)));
+        const { policy, notes } = containable(written, made);
         for (const note of notes) say(`${values.policy}: ${note}`);
-        const problem = host ? (hostPolicyProblem(policy) ?? installedProblem(policy, values.codex)) : null;
+        const problem = hostPolicyProblem(policy) ?? installedProblem(policy, values.codex);
         if (problem !== null) throw new Error(problem);
+        adapters = made;
         return policy;
       },
       say,
@@ -321,7 +361,7 @@ export async function main(argv: string[]): Promise<void> {
   if (values.runner === undefined) {
     runner = hostRunner(
       resolve(values.work),
-      agents,
+      () => adapters,
       () => file.current,
       onProblem,
     );

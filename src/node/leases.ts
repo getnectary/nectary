@@ -14,7 +14,7 @@ import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type Q
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
-import { keptFor, misfit, refusedBefore } from './matching.ts';
+import { keptFor, misfit, refusedBefore, stillOut } from './matching.ts';
 import { readResult, type ResultView } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
@@ -350,7 +350,7 @@ export class Leases {
       .listProjects()
       .filter((project) => this.admission.project(project) && offer.projects.includes(project))
       .flatMap((project) => this.store.listJobs(project, ['queued']))
-      .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor))
+      .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor) && !stillOut(this.store, job, jobPayload(job), donor, offer))
       .filter((job) => (keptFor(this.store, job, now, this.leaseMs, this.admission)?.donor ?? donor) === donor);
     candidates.sort((a, b) => a.submitted_at_ms - b.submitted_at_ms);
     const held = candidates.find(

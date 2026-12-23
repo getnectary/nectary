@@ -23,6 +23,7 @@ export const STILL_EVERY_MS = 60_000;
 export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
 
   start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
+                                      a model by a name that workers shows; without it, the first of the donor's
   start [flags] -- <command> [args]                                    start a command job
         --file <from>[=<to>]   pass a file or folder (repeatable); the last = splits, so a name
                                with = in it ends in one: --file 'a=b=' is the file a=b

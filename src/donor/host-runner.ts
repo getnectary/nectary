@@ -12,7 +12,7 @@ import { constants as os } from 'node:os';
 import { join } from 'node:path';
 import { NectaryError, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { AgentAdapter, AgentReader } from './adapters/adapter.ts';
+import type { AgentAdapter, AgentReader, AgentTurn } from './adapters/adapter.ts';
 import { savedSession, saveSession, turnFor } from './agent-turn.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
@@ -23,8 +23,8 @@ export interface HostRunnerOptions {
   path?: string;
   /** Between asking the work to stop and killing what is left. */
   graceMs?: number;
-  /** Agent CLIs this donor drives. Without one, agent jobs end `crashed`. */
-  adapters?: AgentAdapter[];
+  /** Agent CLIs this donor drives, as they are set up when a run starts. Without one, agent jobs end `crashed`. */
+  adapters?: AgentAdapter[] | (() => AgentAdapter[]);
   /** What an agent may run for a job, from the donor's policy. Default: nothing. */
   toolsFor?: (job: Job) => string[];
 }
@@ -40,15 +40,14 @@ interface Plan {
   argv: string[];
   env: Record<string, string>;
   stdin: string | null;
-  reader: AgentReader | null;
-  adapter: AgentAdapter | null;
+  agent: { adapter: string; turn: AgentTurn; reader: AgentReader } | null;
 }
 
 export class HostRunner implements Runner {
   private readonly clock: Clock;
   private readonly path: string;
   private readonly graceMs: number;
-  private readonly adapters: AgentAdapter[];
+  private readonly adapters: () => AgentAdapter[];
   private readonly toolsFor: (job: Job) => string[];
 
   constructor(options: HostRunnerOptions) {
@@ -56,12 +55,13 @@ export class HostRunner implements Runner {
     this.clock = options.clock;
     this.path = options.path ?? process.env.PATH ?? '/usr/bin:/bin';
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
-    this.adapters = options.adapters ?? [];
+    const adapters = options.adapters ?? [];
+    this.adapters = typeof adapters === 'function' ? adapters : () => adapters;
   }
 
   /** The adapter names this runner can drive, for the donor's policy to check against. */
   get adapterNames(): string[] {
-    return this.adapters.map((adapter) => adapter.name);
+    return this.adapters().map((adapter) => adapter.name);
   }
 
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle {
@@ -157,8 +157,8 @@ export class HostRunner implements Runner {
         started.stdin?.end(plan.stdin);
       }
       const streams = [
-        { stream: started.stdout, read: (text: string) => plan.reader?.stdout(text) ?? text },
-        { stream: started.stderr, read: (text: string) => plan.reader?.stderr(text) ?? text },
+        { stream: started.stdout, read: (text: string) => plan.agent?.reader.stdout(text) ?? text },
+        { stream: started.stderr, read: (text: string) => plan.agent?.reader.stderr(text) ?? text },
       ];
       for (const { stream, read } of streams) {
         const decoder = new TextDecoder();
@@ -178,11 +178,10 @@ export class HostRunner implements Runner {
       });
       started.on('close', () => {
         kill?.();
-        if (plan.reader !== null && plan.adapter !== null && plan.reader.session !== null) {
-          saveSession(space, { adapter: plan.adapter.name, session: plan.reader.session, where: 'host' });
-        }
+        const { agent } = plan;
+        if (agent !== null && agent.reader.session !== null) saveSession(space, agent, agent.reader.session, 'host');
         if (stopped) settle({ kind: 'stopped' });
-        else if (plan.reader !== null) settle(plan.reader.end(exitCode ?? 0));
+        else if (agent !== null) settle(agent.reader.end(exitCode ?? 0));
         else settle({ kind: 'exited', code: exitCode ?? 0, message: tail });
       });
     })();
@@ -192,9 +191,9 @@ export class HostRunner implements Runner {
 
   private plan(job: Job, space: DiskWorkspace, followup: Followup | undefined, tools: string[]): Plan {
     const run = job.run;
-    if (run.kind === 'command') return { argv: run.argv, env: {}, stdin: null, reader: null, adapter: null };
-    const { adapter, turn } = turnFor(job, this.adapters, space, 'host', tools, followup);
-    return { argv: adapter.command(turn), env: adapter.env(), stdin: adapter.stdin?.(turn) ?? turn.instructions, reader: adapter.reader(), adapter };
+    if (run.kind === 'command') return { argv: run.argv, env: {}, stdin: null, agent: null };
+    const { adapter, turn } = turnFor(job, this.adapters(), space, 'host', tools, followup);
+    return { argv: adapter.command(turn), env: adapter.env(), stdin: adapter.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: adapter.reader() } };
   }
 
   /** Has the adapter forget the session of the job in `dir`: called when the folder is dropped. */
@@ -202,7 +201,7 @@ export class HostRunner implements Runner {
     const saved = savedSession(dir);
     // One of a container lived in the job's own folder.
     if (saved === null || saved.where !== 'host') return;
-    this.adapters.find((adapter) => adapter.name === saved.adapter)?.forget?.(saved.session, join(dir, 'work'));
+    this.adapters().find((adapter) => adapter.name === saved.adapter)?.forget?.(saved.session, join(dir, 'work'));
   }
 
   /** Why this runner will not run the job, or null. The donor's policy decides first; this backs it. */

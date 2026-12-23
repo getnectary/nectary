@@ -25,7 +25,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import type { AgentAdapter, AgentReader, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
+import type { AgentAdapter, AgentReader, AgentTurn, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
 import { saveSession, turnFor } from './agent-turn.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
@@ -50,8 +50,8 @@ export interface DockerRunnerOptions {
   graceMs?: number;
   /** How the job's proxy looks up and judges addresses, for tests. */
   egress?: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
-  /** Agent CLIs this donor drives. Without one, agent jobs end `crashed`. */
-  adapters?: AgentAdapter[];
+  /** Agent CLIs this donor drives, as they are set up when a run starts. Without one, agent jobs end `crashed`. */
+  adapters?: AgentAdapter[] | (() => AgentAdapter[]);
   /** Told what docker itself said when it failed, for the donor's log: never sent to a project. */
   onProblem?: (text: string) => void;
 }
@@ -95,7 +95,7 @@ interface Plan {
   argv: string[];
   env: Record<string, string>;
   stdin: string | null;
-  agent: { name: string; reader: AgentReader } | null;
+  agent: { adapter: string; turn: AgentTurn; reader: AgentReader } | null;
 }
 
 type Print = (chunk: string, from: 'stdout' | 'stderr') => void;
@@ -108,7 +108,7 @@ export class DockerRunner implements Runner {
   private readonly docker: string;
   private readonly graceMs: number;
   private readonly egress: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
-  private readonly adapters: AgentAdapter[];
+  private readonly adapters: () => AgentAdapter[];
   private readonly guests: GuestImages;
 
   constructor(options: DockerRunnerOptions) {
@@ -119,7 +119,8 @@ export class DockerRunner implements Runner {
     this.docker = options.docker ?? 'docker';
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
     this.egress = options.egress ?? {};
-    this.adapters = options.adapters ?? [];
+    const adapters = options.adapters ?? [];
+    this.adapters = typeof adapters === 'function' ? adapters : () => adapters;
     this.guests = new GuestImages({
       file: join(this.root, 'guest-images.json'),
       clock: this.clock,
@@ -301,7 +302,7 @@ export class DockerRunner implements Runner {
         },
         plan.stdin,
       );
-      if (agent !== null && agent.reader.session !== null) saveSession(workspace, { adapter: agent.name, session: agent.reader.session, where: 'docker' });
+      if (agent !== null && agent.reader.session !== null) saveSession(workspace, agent, agent.reader.session, 'docker');
       if (stopped) return fetched({ kind: 'stopped' });
       const state = await this.state(name);
       if (state === null || state.Status !== 'exited') {
@@ -343,14 +344,14 @@ export class DockerRunner implements Runner {
     }
     const able = dockerAdaptersFor(job, policy);
     if (able.length === 0) throw new Error(`this donor has no image to run ${job.run.adapters.join(', ')} in`);
-    const { adapter, turn } = turnFor(job, this.adapters.filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
+    const { adapter, turn } = turnFor(job, this.adapters().filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
     const contained = adapter.contained?.() ?? `${adapter.name} cannot run in a container`;
     if (typeof contained === 'string') throw new Error(contained);
     const image = job.needs.image ?? policy.agent_images?.[adapter.name]?.[0] ?? '';
     const ready = (at: InsideContainer | null): Plan => {
       if (at === null) throw new Error('no way to the provider');
       const inside = contained.inside(at);
-      return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { name: adapter.name, reader: inside.reader() } };
+      return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: inside.reader() } };
     };
     return { image, contained, ready };
   }

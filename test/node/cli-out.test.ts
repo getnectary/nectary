@@ -82,3 +82,34 @@ it('any other failure still ends the job, whatever attempts are left', () => {
   w.node.leases.result(w.claim(donorA)!.lease_id, w.result(donorA, { status: 'failed', reason: 'agent_crashed' }));
   expect(w.status().state).toBe('failed');
 });
+
+describe('a donor that gave the job back for a model that is out, its CLI still on offer for others', () => {
+  const limited = (more: Partial<Offer> = {}): Partial<Offer> => ({ paused: [{ adapter: 'fake', why: 'rate_limited', until_ms: T0 + 300_000, models: ['deepseek'] }], ...more });
+  const given = (reason: 'provider_rate_limited' | 'cli_not_logged_in') => {
+    const w = setup();
+    w.node.leases.result(w.claim(donorA)!.lease_id, w.result(donorA, { status: 'failed', reason }));
+    return w;
+  };
+
+  it('does not get it again until that pause is over, and status says so; another donor gets it at once', () => {
+    const w = given('provider_rate_limited');
+    expect(w.claim(donorA, limited())).toBeNull();
+    expect(w.status()).toMatchObject({ state: 'queued', attempts_used: 1, waiting: { runnable_by: 1, donors: [{ donor: donorA.id, reason: 'adapter_paused' }] } });
+    w.clock.advance(60_001);
+    expect(w.status().waiting?.donors).toMatchObject([{ donor: donorA.id, reason: 'offline' }]);
+    expect(w.claim(donorB, limited())).not.toBeNull();
+    expect(given('provider_rate_limited').claim(donorA)).not.toBeNull();
+  });
+
+  it('a pause of another kind, or of a CLI the job does not accept, does not keep it from the job', () => {
+    expect(given('cli_not_logged_in').claim(donorA, limited())).not.toBeNull();
+    const other = limited({ adapters: ['fake', 'other'], paused: [{ adapter: 'other', why: 'rate_limited', until_ms: T0 + 300_000 }] });
+    expect(given('provider_rate_limited').claim(donorA, other)).not.toBeNull();
+  });
+
+  it('workers hands on its models as it sent them, a name or a list, and which are out', () => {
+    const w = setup();
+    w.claim(donorA, limited({ models: { fake: ['sonnet', 'deepseek'], other: 'kimi-k2' } }));
+    expect(w.node.jobs.workers(project.id)[0]).toMatchObject({ models: { fake: ['sonnet', 'deepseek'], other: 'kimi-k2' }, paused: [{ models: ['deepseek'] }] });
+  });
+});

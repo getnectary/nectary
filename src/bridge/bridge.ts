@@ -190,14 +190,17 @@ export interface WorkerView {
   free_slots: number;
   kinds: string[];
   adapters: string[];
-  /** Agent CLIs the donor has but left out for now, and why. */
+  /** Agent CLIs the donor has but left out for now, and why; with `models`, only those of the CLI. */
   paused: WorkerInfo['paused'];
   /** What the donor gives one job, and what it tells of its machine. */
   resources?: WorkerInfo['resources'];
   /** What agents may run without asking for this project, in the CLI's rule syntax. Empty: no command. */
   agent_tools?: string[];
-  /** The model behind each agent CLI, as the donor declares it: not checked. */
-  models?: Record<string, string>;
+  /**
+   * The models of each agent CLI, as the donor declares them: not checked. The first is the one a job that
+   * names none gets. A CLI that is not here takes any name.
+   */
+  models?: Record<string, string[]>;
   /** A command job may name any public image there, pinned by digest. */
   any_image?: true;
   /** What a job that names no image finds there, as the donor declares it. */
@@ -344,12 +347,42 @@ export class Bridge {
   // ---- start -------------------------------------------------------------------------------------
 
   async start(spec: StartSpec): Promise<StartAnswer> {
-    // A request id unknown here may be one another bridge on the same journal already started.
-    if (spec.requestId !== undefined && !this.requests.has(spec.requestId)) this.reload();
-    const known = spec.requestId === undefined ? undefined : this.requests.get(spec.requestId);
-    const entry = known ?? this.begin(spec);
+    let entry = this.requested(spec);
+    if (entry === undefined) {
+      const lacking = await this.lacking(spec);
+      // The same request may have come again while the node was asked.
+      entry = this.requested(spec) ?? this.begin(lacking.length === 0 ? spec : { ...spec, deny: [...(spec.deny ?? []), ...lacking] });
+    }
     await this.submit(entry);
     return { job_id: entry.job.job_id };
+  }
+
+  /** The job a start with the same request id made. One unknown here may be of another bridge on the same journal. */
+  private requested({ requestId }: StartSpec): Started | undefined {
+    if (requestId === undefined) return undefined;
+    if (!this.requests.has(requestId)) this.reload();
+    return this.requests.get(requestId);
+  }
+
+  /**
+   * The accepted donors that do not have the model a job asks for, by what each says of itself: the job
+   * leaves them out, since the model travels sealed and the node cannot tell. With none that has it the
+   * job would only wait until it expired, so it is refused here, saying what there is. A donor the node
+   * has never seen counts for neither: it checks the job itself when it comes.
+   */
+  private async lacking({ run, deny = [] }: StartSpec): Promise<KeyId[]> {
+    if (run.kind !== 'agent' || run.model === undefined) return [];
+    const { adapters, model } = run;
+    const workers = (await this.workersWithin(this.callMs)).filter((worker) => worker.last_seen_ms !== null && !deny.includes(worker.donor));
+    const clis = workers.map((worker) => ({
+      donor: worker.donor,
+      // One paused is still one it has: the job may wait for it.
+      has: adapters.filter((name) => worker.adapters.includes(name) || worker.paused.some((pause) => pause.adapter === name)).map((name) => ({ name, models: worker.models?.[name] })),
+    }));
+    const lacks = clis.filter(({ has }) => !has.some(({ models }) => models === undefined || models.includes(model)));
+    if (workers.length === 0 || lacks.length < clis.length) return lacks.map(({ donor }) => donor);
+    const offered = Object.fromEntries(adapters.map((name) => [name, [...new Set(clis.flatMap(({ has }) => has.flatMap((cli) => (cli.name === name ? (cli.models ?? []) : []))))]]));
+    throw new NectaryError('bad_request', `no donor this project accepts has the model ${said(model, 128)} for ${adapters.join(', ')}. The models they say they have are under details.models`, { details: { models: offered } });
   }
 
   /** Makes the job and notes it, before the node hears of it. */
@@ -988,7 +1021,11 @@ export class Bridge {
 
   /** The accepted donors and what each offers now, including those the node has never seen. */
   async workers(): Promise<WorkerView[]> {
-    const seen = await this.call('list the workers', () => this.link.workers(), this.readMs);
+    return this.workersWithin(this.readMs);
+  }
+
+  private async workersWithin(limitMs: number): Promise<WorkerView[]> {
+    const seen = await this.call('list the workers', () => this.link.workers(), limitMs);
     return this.donors.map((donor) => {
       const known = seen.find((worker) => worker.donor === donor);
       const name = donorName(donor);
@@ -1008,16 +1045,17 @@ export class Bridge {
       const ago = duration(this.clock.nowMs() - known.last_seen_ms);
       // Adapter names are a donor's too, but of a shape that holds no sentence: letters, digits and dashes, 32 at most.
       const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}`)].join(', ') || 'nothing';
-      const paused = known.paused ?? [];
-      const pauses = paused.map((pause) => ` ${this.pauseWords(pause)}.`).join('');
+      const paused = (known.paused ?? []).map((pause) => ({ ...pause, ...(pause.models === undefined ? {} : { models: pause.models.map((model) => said(model, 128)) }) }));
+      const pauses = paused.map((pause) => ` ${this.pauseWords(pause, known.adapters.includes(pause.adapter))}.`).join('');
       // Only the fields the bridge knows, and each text of the donor's cleaned and cut.
       const resources = known.resources === undefined ? undefined : { ...known.resources, ...(known.resources.gpus === undefined ? {} : { gpus: known.resources.gpus.map((gpu) => ({ model: said(gpu.model, 128), memory_mb: gpu.memory_mb })) }) };
       const agent_tools = known.agent_tools?.map((tool) => said(tool, 256));
-      const models = known.models === undefined ? undefined : Object.fromEntries(Object.entries(known.models).map(([adapter, model]) => [adapter, said(model, 128)]));
+      const models = known.models === undefined ? undefined : Object.fromEntries(Object.entries(known.models).map(([adapter, names]) => [adapter, [names].flat().map((model) => said(model, 128))]));
       const image_notes = known.image_notes === undefined ? undefined : said(known.image_notes);
       const declared = [
         ...(resources?.gpus ?? []).map((gpu) => `GPU ${gpu.model} with ${gpu.memory_mb} MB`),
-        ...Object.entries(models ?? {}).map(([adapter, model]) => `adapter ${adapter} is ${model}`),
+        ...Object.entries(models ?? {}).map(([adapter, names]) => `adapter ${adapter} has ${names.join(', ')}`),
+        ...paused.flatMap(({ adapter, models: out }) => (out === undefined || !known.adapters.includes(adapter) ? [] : [`paused of ${adapter}: ${out.join(', ')}`])),
         ...(image_notes === undefined ? [] : [`default image: ${image_notes}`]),
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
@@ -1044,12 +1082,15 @@ export class Bridge {
     });
   }
 
-  private pauseWords(pause: WorkerInfo['paused'][number]): string {
+  /** `partly`: the CLI goes on with other models. Which are out is the donor's text: it is in `paused`. */
+  private pauseWords(pause: WorkerInfo['paused'][number], partly: boolean): string {
+    const what = partly ? `${pause.adapter}, some of its models (in paused)` : pause.adapter;
+    const none = partly ? 'no job for them' : `no ${pause.adapter} job`;
     if (pause.why === 'not_logged_in') {
-      return `${pause.adapter}: not logged in on the donor, so it takes no ${pause.adapter} job until someone logs it in and restarts the donor`;
+      return `${what}: not logged in on the donor, so it takes ${none} until someone logs it in and restarts the donor`;
     }
     const left = pause.until_ms === null ? '' : ` for another ${duration(Math.max(0, pause.until_ms - this.clock.nowMs()))}`;
-    return `${pause.adapter}: rate limited by its provider, so it takes no ${pause.adapter} job${left}`;
+    return `${what}: rate limited by its provider, so it takes ${none}${left}`;
   }
 
   // ---- journal -----------------------------------------------------------------------------------

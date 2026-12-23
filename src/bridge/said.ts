@@ -103,6 +103,8 @@ const state = z.enum(JOB_STATES);
 const ms = z.number().finite();
 const count = z.number().int().nonnegative();
 const adapter = z.string().regex(/^[a-z0-9-]{1,32}$/);
+const model = z.string().max(128);
+const models = z.array(model).max(1024);
 
 const WAIT_REASONS = [
   'denied_by_job',
@@ -176,7 +178,7 @@ const WorkersReply = z
       free_slots: count,
       kinds: z.array(z.enum(['agent', 'command'])).max(8),
       adapters: z.array(adapter).max(64),
-      paused: z.array(z.object({ adapter, why: z.enum(['rate_limited', 'not_logged_in']), until_ms: ms.nullable() })).max(64).optional(),
+      paused: z.array(z.object({ adapter, why: z.enum(['rate_limited', 'not_logged_in']), until_ms: ms.nullable(), models: models.optional() })).max(64).optional(),
       resources: z
         .object({
           cpu: count.optional(),
@@ -188,7 +190,7 @@ const WorkersReply = z
         })
         .optional(),
       agent_tools: z.array(z.string().max(256)).max(64).optional(),
-      models: z.record(adapter, z.string().max(128)).optional(),
+      models: z.record(adapter, z.union([model, models])).optional(),
       any_image: z.literal(true).optional(),
       image_notes: z.string().max(1024).optional(),
     }),

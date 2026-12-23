@@ -37,3 +37,19 @@ describe('adapter pauses', () => {
     expect(pauses.active(0)).toEqual([]);
   });
 });
+
+describe('adapter pauses: several providers behind one CLI', () => {
+  it('takes out the models of the provider that failed only, and counts the limits of each apart', () => {
+    const pauses = new AdapterPauses();
+    pauses.note('claude', 'provider_rate_limited', 0, ['deepseek-pro', 'deepseek-flash']);
+    pauses.note('claude', 'provider_rate_limited', 0, ['deepseek-pro', 'deepseek-flash']);
+    pauses.note('claude', 'provider_rate_limited', 0, ['sonnet']);
+    pauses.reached('claude', ['sonnet']);
+    expect(pauses.active(0)).toEqual([
+      { adapter: 'claude', models: ['deepseek-pro', 'deepseek-flash'], why: 'rate_limited', until_ms: 10 * MIN },
+      { adapter: 'claude', models: ['sonnet'], why: 'rate_limited', until_ms: 5 * MIN },
+    ]);
+    pauses.note('claude', 'provider_rate_limited', 0, ['deepseek-pro', 'deepseek-flash']);
+    expect(pauses.active(0)[0]!.until_ms).toBe(20 * MIN);
+  });
+});
