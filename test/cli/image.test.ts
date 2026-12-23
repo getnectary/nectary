@@ -21,10 +21,11 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function machine(policy: Record<string, unknown> = {}) {
+/** `beside`: a second donor on the same machine, with a policy of its own and the same docker. */
+function machine(policy: Record<string, unknown> = {}, beside?: { command: ImageCommand; dir: string }) {
   const dir = mkdtempSync(join(tmpdir(), 'nectary-image-'));
   dirs.push(dir);
-  const at = { ...standInDocker(dir), policy: join(dir, 'policy.json'), folder: join(dir, 'general') };
+  const at = { ...(beside === undefined ? standInDocker(dir) : { docker: beside.command.docker!, state: join(beside.dir, 'state.json') }), policy: join(dir, 'policy.json'), folder: join(dir, 'general') };
   mkdirSync(at.folder);
   const rules = { projects: { [project]: { kinds: ['command'], sandboxes: ['docker'] } }, resources: { cpu: 1, memory_mb: 512 }, max_wall_s: 60, max_out_bytes: 1_000, slots: 1, keep_idle_ms: 0, ...policy };
   writeFileSync(at.policy, JSON.stringify(rules), { mode: 0o600 });
@@ -103,6 +104,45 @@ describe('the general image', { timeout: 30_000 }, () => {
     expect(Object.keys(m.state().images)).not.toContain(old);
   });
 
+  it('two donors on one machine: a build of one takes nothing from the other, whether their images are the same or not', () => {
+    const one = machine();
+    const other = machine({}, one);
+    const digestOf = (m: typeof one) => m.policy().images[0]!.split('@')[1]!;
+    one.dockerfile(1);
+    buildImage(one.command);
+    // The same version with other bytes, as when docker's cache was made again.
+    other.dockerfile(1, 'gcc 12, make', 'RUN date');
+    buildImage(other.command);
+    expect(Object.keys(one.state().images).sort()).toEqual([digestOf(one), digestOf(other)].sort());
+    expect(digestOf(one)).not.toBe(digestOf(other));
+
+    // Now the same one for both: it stays for the one that still names it, and goes when nobody does.
+    one.dockerfile(1, 'gcc 12, make', 'RUN date');
+    buildImage(one.command);
+    const shared = digestOf(other);
+    expect(Object.keys(one.state().images)).toEqual([shared]);
+    one.dockerfile(2);
+    buildImage(one.command);
+    expect(Object.keys(one.state().images)).toContain(shared);
+    other.dockerfile(2);
+    buildImage(other.command);
+    expect(Object.keys(one.state().images)).toEqual([digestOf(one)]);
+  });
+
+  it('a file saved by one donor and loaded by another on the same machine leaves each with its own', () => {
+    const one = machine();
+    const other = machine({}, one);
+    one.dockerfile(1);
+    buildImage(one.command);
+    const file = join(one.dir, 'general.tar');
+    saveImage(file, one.command);
+    loadImage(file, other.command);
+    expect(Object.keys(one.state().tags)).toHaveLength(2);
+    one.dockerfile(2);
+    buildImage(one.command);
+    expect(Object.keys(one.state().images)).toContain(other.policy().images[0]!.split('@')[1]);
+  });
+
   it('a build that fails, or an image with no version or digest, leaves the policy and its image as they were', () => {
     const m = machine();
     m.dockerfile(1);
@@ -164,6 +204,7 @@ describe('the general image', { timeout: 30_000 }, () => {
     const before = other.text();
     expect(() => loadImage(file, other.command)).toThrow(/for arm64 machines and this one is amd64/);
     expect(other.text()).toBe(before);
+    expect(other.state().images).toEqual({});
     expect(() => saveImage(file, other.command)).toThrow(/no general image: run build first/);
   });
 

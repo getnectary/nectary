@@ -39,7 +39,7 @@ if (one === 'build') {
   delete state.tags[args[2]];
   drop();
 } else if (one === 'images') {
-  for (const [tag, digest] of Object.entries(state.tags)) if (tag.startsWith(two + ':')) console.log(tag.slice(two.length + 1) + ' ' + digest);
+  for (const [tag, digest] of Object.entries(state.tags)) if (tag.startsWith(two + ':')) console.log(flag('--format').replace('{{.Tag}}', tag.slice(two.length + 1)).replace('{{.Digest}}', digest));
 } else if (one === 'save') {
   const digest = state.tags[args[3]];
   fs.writeFileSync(flag('--output'), JSON.stringify({ tag: args[3], digest, image: state.images[digest] }));

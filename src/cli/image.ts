@@ -6,6 +6,7 @@
 // is missing or the Dockerfile is newer (`prepareImage`). A running donor takes an edited policy up by itself.
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +16,6 @@ import { MAX_IMAGE_NOTES } from '../node/index.ts';
 import { fail, isMain } from './common.ts';
 
 const NAME = 'nectary-general';
-/** Only while an image is being built: one in use is never under a tag that moves. */
-const NEW = `${NAME}:new`;
 const FOLDER = fileURLToPath(new URL('../../images/general', import.meta.url));
 
 interface Image {
@@ -56,17 +55,30 @@ function inspect(docker: Docker, name: string): Image {
   return { pinned, digest: pinned.slice(pinned.indexOf('@') + 1), version, words: found?.Config?.Labels?.['nectary.notes'] ?? '', arch: found?.Architecture ?? '' };
 }
 
-/** Under a tag of its own, by its digest. */
-const tagOf = (image: Image): string => `${NAME}:${image.version}-${image.digest.slice('sha256:'.length, 'sha256:'.length + 12)}`;
+const short = (image: Image): string => image.digest.slice('sha256:'.length, 'sha256:'.length + 12);
+
+/**
+ * How the tags of one donor end, known by its policy. A machine may have several donors, and docker keeps an
+ * image while a tag names it: each donor has a tag of its own on the image it uses, and takes away no other's.
+ */
+const ownEnd = (policy: string): string => `-${createHash('sha256').update(realpathSync(policy)).digest('hex').slice(0, 8)}`;
+const ownTag = (image: Image, policy: string): string => `${NAME}:${image.version}-${short(image)}${ownEnd(policy)}`;
+
+/** Gives the image under `from`, a tag of the moment, this donor's own tag in its place. */
+function keep(docker: Docker, from: string, image: Image, policy: string): void {
+  docker(['tag', from, ownTag(image, policy)]);
+  docker(['image', 'rm', from]);
+}
 
 export function buildImage(command: ImageCommand): void {
   const docker = dockerOf(command);
   readPolicy(command.policy);
   // No provenance: it holds the time of the build, and the same image would have another digest each time.
-  docker(['build', '--provenance=false', '--sbom=false', '--tag', NEW, command.folder ?? FOLDER], true);
-  const image = inspect(docker, NEW);
-  docker(['tag', NEW, tagOf(image)]);
-  docker(['image', 'rm', NEW]);
+  // Only while it is being built: an image in use is never under a tag that moves.
+  const made = `${NAME}:new${ownEnd(command.policy)}`;
+  docker(['build', '--provenance=false', '--sbom=false', '--tag', made, command.folder ?? FOLDER], true);
+  const image = inspect(docker, made);
+  keep(docker, made, image, command.policy);
   adopt(docker, image, command);
 }
 
@@ -75,7 +87,14 @@ export function saveImage(file: string, command: ImageCommand): void {
   const pinned = generalIn(readPolicy(command.policy))[0];
   if (pinned === undefined) throw new Error(`${command.policy} lists no general image: run build first`);
   const image = inspect(docker, pinned);
-  docker(['save', '--output', file, tagOf(image)], true);
+  // The file goes to other donors: it carries a tag that is nobody's.
+  const passed = `${NAME}:saved-${short(image)}`;
+  docker(['tag', pinned, passed]);
+  try {
+    docker(['save', '--output', file, passed], true);
+  } finally {
+    docker(['image', 'rm', passed]);
+  }
   command.say(`${file}: general ${image.version}, ${image.digest}, for ${image.arch} machines`);
 }
 
@@ -87,7 +106,11 @@ export function loadImage(file: string, command: ImageCommand): void {
   if (name === undefined) throw new Error(`${file} holds no general image; docker says: ${said}`);
   const image = inspect(docker, name);
   const here = docker(['version', '--format', '{{.Server.Arch}}']);
-  if (image.arch !== here) throw new Error(`the image is for ${image.arch} machines and this one is ${here}: build it here instead`);
+  if (image.arch !== here) {
+    docker(['image', 'rm', name]);
+    throw new Error(`the image is for ${image.arch} machines and this one is ${here}: build it here instead`);
+  }
+  keep(docker, name, image, command.policy);
   adopt(docker, image, command);
 }
 
@@ -160,7 +183,7 @@ function readPolicy(path: string): RawPolicy {
 
 const generalIn = (policy: RawPolicy): string[] => (policy.images ?? []).filter((image) => image.startsWith(`${NAME}@`));
 
-/** Puts the image first in the policy, then lets go of the earlier ones. In that order: a job that starts meanwhile finds its image. */
+/** Puts the image first in the policy, then lets go of this donor's earlier ones. In that order: a job that starts meanwhile finds its image. */
 function adopt(docker: Docker, image: Image, { policy: path, say }: ImageCommand): void {
   const policy = readPolicy(path);
   const before = generalIn(policy);
@@ -173,9 +196,9 @@ function adopt(docker: Docker, image: Image, { policy: path, say }: ImageCommand
   if (JSON.stringify(next) !== JSON.stringify(policy)) replace(path, `${JSON.stringify(next, null, 2)}\n`);
   say(`${path}: a job that names no image runs in ${image.pinned} (${next.image_notes})`);
 
-  const others = docker(['images', NAME, '--format', '{{.Tag}} {{.Digest}}']).split('\n').map((line) => line.split(' '));
-  for (const [tag, digest] of others) {
-    if (tag === undefined || digest === undefined || tag === '<none>' || digest === image.digest) continue;
+  const tags = docker(['images', NAME, '--format', '{{.Tag}}']).split('\n');
+  for (const tag of tags) {
+    if (!tag.endsWith(ownEnd(path)) || `${NAME}:${tag}` === ownTag(image, path)) continue;
     try {
       // Not forced: docker keeps one a container still uses.
       docker(['image', 'rm', `${NAME}:${tag}`]);

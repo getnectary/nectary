@@ -35,7 +35,8 @@ By hand, when you want it:
 
 3. After a change of the `Dockerfile` (or an update that brings one), start the donor again, or run `build`. The new image takes
    the first place; the old one leaves the policy, and docker, unless a job is still running in it: then the
-   next `build` takes it away. With nothing changed, neither the image nor the policy changes.
+   next `build` takes it away. With nothing changed, neither the image nor the policy changes. Several donors on one
+   machine each keep their own: the tag in docker ends with a mark of the policy it belongs to.
 
 Your own words in `image_notes` stay through a build; only the version in front of them moves.
 
