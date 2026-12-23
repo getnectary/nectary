@@ -16,7 +16,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import {
-  asNectaryError,
   ERROR_CODES,
   errorToWire,
   fromBase64Url,
@@ -66,6 +65,15 @@ const MAX_DROPPED_BYTES = 64 * 1024 * 1024;
 const SILENT_MS = 60_000;
 /** A body that is not a blob is small: one that takes longer to come is held back on purpose. */
 const BODY_MS = 60_000;
+/**
+ * Values a JSON body may hold, lists and objects counted with what is in them. The largest honest body, a job
+ * that names some thousands of blobs, is far under it. The schemas behind check every item of a list before
+ * its length (zod before 4.6.6, GHSA-mrhx-c7xc-m3w5): a megabyte of them cost a fifth of a second and 150 MB.
+ */
+export const MAX_JSON_VALUES = 20_000;
+/** The same fault is said to the operator once in this long, however many calls meet it. */
+const SAME_FAULT_MS = 60_000;
+const MAX_FAULTS_KEPT = 100;
 
 /**
  * What a client signs to open a session. Its own prefix, so a signature made here can never pass
@@ -97,6 +105,8 @@ export interface NodeServerOptions {
   publicUrls?: string[];
   /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
   tls?: { cert: string; key: string };
+  /** Told of a call that failed for a reason of the node's own, for its log: the caller is not told what. */
+  onProblem?: (text: string) => void;
 }
 
 interface Session {
@@ -156,6 +166,9 @@ export class NodeServer {
   private readonly underWay = new Map<KeyId, number>();
   private readonly callers = new WeakMap<IncomingMessage, KeyId>();
   private readonly tls: { cert: string; key: string } | null;
+  private readonly onProblem: (text: string) => void;
+  /** When each fault was last said. */
+  private readonly faults = new Map<string, number>();
   /** The origins a session signature may name. */
   private readonly origins = new Set<string>();
   private readonly sessions = new Map<string, Session>();
@@ -182,6 +195,7 @@ export class NodeServer {
     this.maxCallsAtOnce = options.maxCallsAtOnce ?? DEFAULT_MAX_CALLS_AT_ONCE;
     this.bodyMs = options.bodyMs ?? BODY_MS;
     this.tls = options.tls ?? null;
+    this.onProblem = options.onProblem ?? (() => undefined);
     for (const url of options.publicUrls ?? []) this.origins.add(new URL(url).origin);
     this.challengeKey = options.random.bytes(32);
     this.routes = this.table();
@@ -246,7 +260,7 @@ export class NodeServer {
       else if ('blob' in reply) await sendBlob(res, reply.blob);
       else send(res, 204, null, null);
     } catch (thrown) {
-      const error = asNectaryError(thrown);
+      const error = thrown instanceof NectaryError ? thrown : this.fault(req, thrown);
       send(res, ERROR_CODES[error.code].http, 'application/json', utf8(JSON.stringify(errorToWire(error))));
     }
     // Refused before its body was read, e.g. with no session: what still comes is dropped, up to
@@ -263,6 +277,24 @@ export class NodeServer {
         if (left < 0) req.destroy();
       });
     }
+  }
+
+  /**
+   * What went wrong inside is for whoever runs the node: a message of the store or of the runtime names files
+   * and versions, and a caller, admitted or not, has no use for them.
+   */
+  private fault(req: IncomingMessage, thrown: unknown): NectaryError {
+    // Written by the caller, read on the operator's screen: printable, short, and no query.
+    const where = `${req.method ?? ''} ${(req.url ?? '').split('?')[0]!}`.replace(/[^\x21-\x7e]+/g, ' ').slice(0, 120);
+    const text = `a call failed, ${where}: ${thrown instanceof Error ? thrown.message : String(thrown)}`;
+    const now = this.clock.nowMs();
+    const last = this.faults.get(text);
+    if (last === undefined || now - last >= SAME_FAULT_MS) {
+      if (this.faults.size >= MAX_FAULTS_KEPT) this.faults.clear();
+      this.faults.set(text, now);
+      this.onProblem(text);
+    }
+    return new NectaryError('internal', 'the node failed on this call and its operator is told: try again later');
   }
 
   /** One more call of this key is under way, until its answer has gone. */
@@ -285,7 +317,7 @@ export class NodeServer {
   }
 
   private async dispatch(req: IncomingMessage): Promise<Reply> {
-    const url = new URL(req.url ?? '/', 'http://node');
+    const url = target(req.url ?? '/');
     const method = req.method ?? 'GET';
     const body = (limit = MAX_JSON_BYTES) => readBody(req, limit, this.bodyMs).then((bytes) => parseJson(bytes));
     if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body(MAX_AUTH_BYTES)) };
@@ -536,6 +568,13 @@ function ownEnvelope(session: Session, raw: unknown, jobId?: string): unknown {
   return raw;
 }
 
+/** Where a request asks to go. What is not a path of this node is the caller's mistake, not a fault here. */
+function target(asked: string): URL {
+  const url = asked.startsWith('/') && !asked.startsWith('//') && URL.canParse(asked, 'http://node') ? new URL(asked, 'http://node') : null;
+  if (url === null) throw new NectaryError('bad_request', 'the request does not ask for a path of this node');
+  return url;
+}
+
 function projectOf(query: URLSearchParams): KeyId {
   const project = query.get('project');
   if (!isKeyId(project)) throw new NectaryError('bad_request', 'a donor names the project of a blob: ?project=<key id>');
@@ -558,11 +597,31 @@ function seconds(value: string): number {
 }
 
 function parseJson(bytes: Uint8Array): unknown {
+  let value: unknown;
   try {
-    return JSON.parse(Buffer.from(bytes).toString('utf8'));
+    value = JSON.parse(Buffer.from(bytes).toString('utf8'));
   } catch {
     throw new NectaryError('bad_request', 'the body is not JSON');
   }
+  if (holdsOver(value, MAX_JSON_VALUES)) {
+    throw new NectaryError('bad_request', `the body holds more than ${MAX_JSON_VALUES} values, more than any call needs`);
+  }
+  return value;
+}
+
+/** Whether there are more than `most` values in it. Stops counting there, and never goes deeper by calling itself. */
+function holdsOver(value: unknown, most: number): boolean {
+  const left: unknown[] = [value];
+  let seen = 0;
+  while (left.length > 0) {
+    const one = left.pop();
+    seen += 1;
+    if (typeof one !== 'object' || one === null) continue;
+    const inside = Array.isArray(one) ? one : Object.values(one);
+    if (seen + left.length + inside.length > most) return true;
+    for (const item of inside) left.push(item);
+  }
+  return false;
 }
 
 /** A part of a path as it was before it was written into a URL. */

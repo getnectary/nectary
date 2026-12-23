@@ -14,7 +14,7 @@ import { Admission } from './admission.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
 import { waiting, type Waiting } from './matching.ts';
-import { DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_KEPT_JOBS, DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
 import { readFollowup, readJob, readResult } from './view.ts';
@@ -92,6 +92,7 @@ const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
 export class Jobs {
   private readonly leaseMs: number;
   private readonly maxOpenJobs: number;
+  private readonly maxKeptJobs: number;
   private readonly maxProjectBytes: number;
 
   private readonly store: Store;
@@ -112,6 +113,7 @@ export class Jobs {
     this.deadlines = deadlines;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
     this.maxOpenJobs = options.maxOpenJobs ?? DEFAULT_MAX_OPEN_JOBS;
+    this.maxKeptJobs = options.maxKeptJobs ?? DEFAULT_MAX_KEPT_JOBS;
     this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
   }
 
@@ -139,10 +141,16 @@ export class Jobs {
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the job', { details: { sha256: missing } });
     }
-    const open = this.store.listJobs(payload.project, UNFINISHED).length;
+    const open = this.store.countJobs(payload.project, UNFINISHED);
     if (open >= this.maxOpenJobs) {
       throw new NectaryError('quota_exceeded', `the project has ${open} jobs waiting or running, the most this node takes`, {
         details: { limit: this.maxOpenJobs },
+      });
+    }
+    const kept = this.store.countJobs(payload.project);
+    if (kept >= this.maxKeptJobs) {
+      throw new NectaryError('quota_exceeded', `the node keeps ${kept} jobs of this project, the most it takes: close those that are done with, and a closed one goes some days later`, {
+        details: { limit: this.maxKeptJobs },
       });
     }
     const job: JobRecord = {

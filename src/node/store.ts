@@ -169,6 +169,8 @@ export interface Store {
   getJob(project: KeyId, jobId: string): JobRecord | null;
   /** Of those states only, when given: a claim has no use for the closed ones. */
   listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[];
+  /** How many `listJobs` would give, with none of them read. */
+  countJobs(project: KeyId, states?: readonly JobState[]): number;
   /** Projects with at least one job, in the order they first appeared. */
   listProjects(): KeyId[];
   /**
@@ -326,6 +328,10 @@ export class MemoryStore implements Store {
 
   listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[] {
     return [...this.jobs.values()].filter((job) => job.project === project && (states === undefined || states.includes(job.state))).map((job) => structuredClone(job));
+  }
+
+  countJobs(project: KeyId, states?: readonly JobState[]): number {
+    return [...this.jobs.values()].filter((job) => job.project === project && (states === undefined || states.includes(job.state))).length;
   }
 
   listProjects(): KeyId[] {

@@ -33,7 +33,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
-async function setup(options: Partial<NodeOptions> = {}, store: Store = new MemoryStore(), limits: { maxCallsPerMinute?: number; maxCallsAtOnce?: number; bodyMs?: number } = {}) {
+async function setup(options: Partial<NodeOptions> = {}, store: Store = new MemoryStore(), limits: { maxCallsPerMinute?: number; maxCallsAtOnce?: number; bodyMs?: number; onProblem?: (text: string) => void } = {}) {
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(7), options);
   const server = new NodeServer({ node, clock, random: new SeededRandom(8), admitted: { projects: [project.id], donors: [donor.id] }, ...limits });
@@ -50,6 +50,12 @@ async function post(url: string, path: string, json: unknown): Promise<{ status:
 const challenge = async (url: string, key: TestKey) => (await post(url, '/v1/auth/challenge', { key: key.id, role: 'project' })).json.nonce as string;
 const answer = (url: string, key: TestKey, nonce: string) =>
   post(url, '/v1/auth/session', { key: key.id, role: 'project', nonce, sig: toBase64Url(key.sign(sessionInput('project', nonce, new URL(url).origin))) });
+
+/** The body that opens a session for a donor's key. */
+const signIn = async (url: string, key: TestKey) => {
+  const nonce = (await post(url, '/v1/auth/challenge', { key: key.id, role: 'donor' })).json.nonce as string;
+  return { key: key.id, role: 'donor', nonce, sig: toBase64Url(key.sign(sessionInput('donor', nonce, new URL(url).origin))) };
+};
 
 const codeOf = async (promise: Promise<unknown>): Promise<string> =>
   promise.then(
@@ -129,6 +135,68 @@ describe('a caller with no session', () => {
   });
 });
 
+/** What the node answers to these bytes, sent as they are. */
+const raw = (url: string, text: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const { hostname, port } = new URL(url);
+    const socket = connect(Number(port), hostname, () => socket.write(text));
+    let got = '';
+    socket.on('data', (chunk) => (got += String(chunk)));
+    socket.on('close', () => resolve(got));
+    socket.on('error', reject);
+  });
+
+describe('a request for what is not a path of the node', () => {
+  it.each(['//', 'http://[', '*', '//elsewhere/v1/workers'])('%s is the caller\'s mistake, not a fault of the node', async (asked) => {
+    const said: string[] = [];
+    const w = await setup({}, new MemoryStore(), { onProblem: (text) => said.push(text) });
+    const answer = await raw(w.url, `GET ${asked} HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n`);
+    expect(answer.split('\r\n')[0]).toBe('HTTP/1.1 400 Bad Request');
+    expect(answer).toContain('"code":"bad_request"');
+    expect(said).toEqual([]);
+  });
+});
+
+describe('a fault inside the node', () => {
+  const FAULT = 'SQLITE_IOERR: disk I/O error, /home/nectary/.nectary/node/node.db';
+
+  it('is said to its operator, once however many calls meet it, and the caller learns nothing of it', async () => {
+    const said: string[] = [];
+    const w = await setup({}, new MemoryStore(), { onProblem: (text) => said.push(text) });
+    const token = String((await answer(w.url, project, await challenge(w.url, project))).json.token);
+    w.store.listDonors = () => {
+      throw new Error(FAULT);
+    };
+    const ask = async () => {
+      const response = await fetch(`${w.url}/v1/workers?x=\u001b[2J`, { headers: { authorization: `Bearer ${token}` } });
+      return [response.status, await response.text()] as const;
+    };
+    const [status, body] = await ask();
+    expect(status).toBe(500);
+    expect(JSON.parse(body)).toMatchObject({ error: { code: 'internal', retryable: true, details: {} } });
+    for (const word of ['SQLITE', 'nectary/', 'node.db']) expect(body).not.toContain(word);
+    await ask();
+    expect(said).toEqual([`a call failed, GET /v1/workers: ${FAULT}`]);
+    // Still failing a minute later: said again, so that it is not taken for over.
+    w.clock.advance(60_000);
+    await ask();
+    expect(said).toHaveLength(2);
+  });
+
+  it('what the caller wrote reaches the operator\'s screen as plain text, and cut', async () => {
+    const said: string[] = [];
+    const w = await setup({}, new MemoryStore(), { onProblem: (text) => said.push(text) });
+    const token = String((await answer(w.url, project, await challenge(w.url, project))).json.token);
+    w.store.getJob = () => {
+      throw new Error(FAULT);
+    };
+    await fetch(`${w.url}/v1/jobs/${encodeURIComponent('\u001b[2J\n') + 'a'.repeat(500)}`, { headers: { authorization: `Bearer ${token}` } });
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^[\x20-\x7e]+$/);
+    expect(said[0]!.length).toBeLessThan(200 + FAULT.length);
+  });
+});
+
 describe('an admitted key', () => {
   it('keeps a bounded number of sessions: the oldest goes, and its client opens another by itself', async () => {
     const w = await setup();
@@ -163,6 +231,27 @@ describe('an admitted key', () => {
     await w.link.workers();
   });
 
+  it('a body of more values than any call needs is refused before anything looks into it', async () => {
+    const w = await setup();
+    const token = String((await post(w.url, '/v1/auth/session', await signIn(w.url, donor))).json.token);
+    const claim = async (offer: unknown) => {
+      const began = performance.now();
+      const response = await fetch(`${w.url}/v1/claims`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ claim_id: 'c1', offer }) });
+      return { status: response.status, text: await response.text(), ms: performance.now() - began };
+    };
+    for (const offer of [
+      { ...OFFER, holding: Array<string>(250_000).fill('x') },
+      { ...OFFER, resources: { gpus: Array<object>(330_000).fill({}) } },
+      { ...OFFER, agent_tools: Object.fromEntries(Array.from({ length: 300 }, (_, n) => [`k${n}`, Array<number>(1_000).fill(0)])) },
+    ]) {
+      const refused = await claim(offer);
+      expect([refused.status, refused.text.length < 300, refused.text.includes('values')]).toEqual([400, true, true]);
+    }
+    // As long as an honest one gets: every list full.
+    const full = { ...OFFER, images: Array.from({ length: 1024 }, (_, n) => `image-${n}`), egress: Array.from({ length: 1024 }, (_, n) => `host${n}.example`), holding: Array<string>(64).fill('a'.repeat(32)) };
+    expect((await claim(full)).status).toBe(200);
+  });
+
   it('a path that is not written as a URL is answered bad_request', async () => {
     const w = await setup();
     await w.link.workers();
@@ -182,6 +271,29 @@ describe('an admitted key', () => {
     await w.link.submit(first!);
     await w.link.cancel(seal('cancel', { project: project.id, job_id: drafts[0]!.job_id }, project));
     await w.link.submit(third!);
+  });
+});
+
+describe('the jobs a project leaves behind', () => {
+  it('are so many and no more, finished ones too, and room comes back when the node deletes them', async () => {
+    const w = await setup({ maxOpenJobs: 2, maxKeptJobs: 3, retentionMs: 1_000 });
+    const start = async () => {
+      const draft = commandJob(project, keys);
+      await w.link.submit(sealed('job', draft, project));
+      return draft.job_id;
+    };
+    const ids: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      ids.push(await start());
+      await w.link.cancel(seal('cancel', { project: project.id, job_id: ids[n]! }, project));
+    }
+    expect(await codeOf(start())).toBe('quota_exceeded');
+    // Closing is not enough: the record stays until the node's retention has passed.
+    for (const id of ids) await w.link.close(id);
+    expect(await codeOf(start())).toBe('quota_exceeded');
+    w.clock.advance(2_000);
+    expect(w.node.prune()).toBe(3);
+    await start();
   });
 });
 

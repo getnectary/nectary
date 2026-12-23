@@ -1,7 +1,7 @@
 // What only a store on disk can show: a node rebuilt over the same file, after `recover()`, carries
 // on with what the one before had. The suite every store must pass is in store.test.ts.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -50,6 +50,26 @@ function sqlite(path: string): SqliteStore {
   open.push(store);
   return store;
 }
+
+describe.skipIf(process.platform === 'win32')('the file of the store', () => {
+  const modes = (path: string) => [path, `${path}-wal`, `${path}-shm`].map((file) => (statSync(file).mode & 0o777).toString(8));
+
+  it('is for its owner only, and so are the files SQLite keeps beside it', () => {
+    const path = dbFile();
+    sqlite(path).putBlob(project.id, sha256Hex(utf8('x')), utf8('x'));
+    expect(modes(path)).toEqual(['600', '600', '600']);
+  });
+
+  it('one that others could read is closed to them when the node opens it', () => {
+    const path = dbFile();
+    const first = new SqliteStore(path);
+    first.putBlob(project.id, sha256Hex(utf8('x')), utf8('x'));
+    for (const file of [path, `${path}-wal`, `${path}-shm`]) chmodSync(file, 0o644);
+    sqlite(path);
+    expect(modes(path)).toEqual(['600', '600', '600']);
+    first.close();
+  });
+});
 
 const POLICY: Policy = {
   projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },

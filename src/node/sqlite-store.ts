@@ -8,6 +8,7 @@
 // SQL transaction.
 
 import { createHash } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, openSync } from 'node:fs';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { NectaryError, type JobState, type KeyId } from '../protocol/index.ts';
 import { joined, PIECE_BYTES, piecesOf, type Pieces } from './blob.ts';
@@ -77,6 +78,12 @@ export class SqliteStore implements Store {
 
   /** `path` is a file, made if missing, or `:memory:`. */
   constructor(path: string) {
+    if (path !== ':memory:') {
+      // Every job, key id and blob of the node is in it: for its owner only, whatever the folder lets others do.
+      // SQLite gives the files it makes beside it the mode of this one.
+      closeSync(openSync(path, 'a', 0o600));
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(file)) chmodSync(file, 0o600);
+    }
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
@@ -160,6 +167,12 @@ export class SqliteStore implements Store {
       return this.many<JobRecord>(`SELECT data FROM jobs WHERE project = ? AND json_extract(data, '$.state') IN (${marks}) ORDER BY rowid`, project, ...states);
     }
     return this.many<JobRecord>('SELECT data FROM jobs WHERE project = ? ORDER BY rowid', project);
+  }
+
+  countJobs(project: KeyId, states?: readonly JobState[]): number {
+    if (states === undefined) return Number(this.row('SELECT COUNT(*) AS jobs FROM jobs WHERE project = ?', project)?.jobs ?? 0);
+    const marks = states.map(() => '?').join(', ');
+    return Number(this.row(`SELECT COUNT(*) AS jobs FROM jobs WHERE project = ? AND json_extract(data, '$.state') IN (${marks})`, project, ...states)?.jobs ?? 0);
   }
 
   listProjects(): KeyId[] {

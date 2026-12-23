@@ -260,6 +260,13 @@ describe.each(STORES)('%s', (_name, make) => {
     expect(store.listJobs(projectB.id, ['queued'])).toEqual([]);
   });
 
+  it('counts the jobs it would list', () => {
+    const store = make();
+    for (const state of ['queued', 'closed', 'running', 'queued'] as const) store.putJob({ ...jobRecord(), state });
+    expect([store.countJobs(projectA.id), store.countJobs(projectA.id, ['queued', 'running']), store.countJobs(projectA.id, ['done'])]).toEqual([4, 3, 0]);
+    expect([store.countJobs(projectB.id), store.countJobs(projectB.id, ['queued'])]).toEqual([0, 0]);
+  });
+
   describe('blobs', () => {
     const bytes = utf8('hello world\n');
     const name = sha256Hex(bytes);

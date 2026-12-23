@@ -10,9 +10,15 @@ export interface QuotaOptions {
   maxOpenJobs: number;
   /** Bytes of inputs and results kept for one project. */
   maxProjectBytes: number;
+  /**
+   * Jobs of one project the node keeps, finished and closed ones too, until it deletes them. A job is up to
+   * 256 KiB that no other limit counts: without this, one sent and cancelled over and over fills the disk.
+   */
+  maxKeptJobs: number;
 }
 
 export const DEFAULT_MAX_OPEN_JOBS = 1_000;
+export const DEFAULT_MAX_KEPT_JOBS = 10_000;
 export const DEFAULT_MAX_PROJECT_BYTES = 10 * 1024 ** 3;
 
 /** Bytes of uploads still coming, by project and by who sends them: several at once must not pass a limit together. */

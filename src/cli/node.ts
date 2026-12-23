@@ -55,6 +55,7 @@ export async function startNode(options: NodeCommand): Promise<{ url: string; no
     admitted: { projects: options.projects, donors: options.donors },
     ...(options.tls === undefined ? {} : { tls: options.tls }),
     ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
+    ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
   });
   const url = await server.listen(options.port, options.host);
   const { newAdmitted, admittedEveryMs = DEFAULT_ADMITTED_EVERY_MS } = options;
