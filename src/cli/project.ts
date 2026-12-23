@@ -12,7 +12,7 @@ import { fail, loadIdentity } from './common.ts';
 
 export const DEFAULT_DIR = '.nectary';
 /** The node and donors the bridge was last started with, so the plain commands need no flags. */
-const CONFIG = 'bridge.json';
+export const CONFIG = 'bridge.json';
 
 export interface ProjectFlags {
   dir: string;
@@ -29,14 +29,12 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
   const saved = readConfig(values.dir);
   const node = values.node ?? saved?.node;
   const donors = values.donor.length > 0 ? values.donor : (saved?.donors ?? []);
-  if (node === undefined) fail('--node <url> is required');
-  if (donors.length === 0) fail('--donor <key id> is required: the donors this project accepts');
+  if (node === undefined) fail('--node <url> is required, or a project made with nectary init');
+  // One made by `nectary init` accepts nobody yet: its donors come into its file while the bridge runs.
+  if (donors.length === 0 && saved === null) fail('--donor <key id> is required: the donors this project accepts');
   const bad = donors.find((key) => !isKeyId(key));
   if (bad !== undefined) fail(`not a key id: ${bad}`);
-  mkdirSync(values.dir, { recursive: true, mode: 0o700 });
-  // The directory holds the project key: never let it reach the project's history.
-  const ignore = join(values.dir, '.gitignore');
-  if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
+  prepareDir(values.dir);
   const keyFile = values.key ?? join(values.dir, 'project.key');
   const { key, secrets } = loadIdentity(keyFile, systemRandom);
   if (keep) saveConfig(values.dir, node, donors);
@@ -70,7 +68,14 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
   return { bridge, project: key.id, own: [resolve(values.dir), resolve(keyFile)] };
 }
 
-function saveConfig(dir: string, node: string, donors: string[]): void {
+export function prepareDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // The directory holds the project key: never let it reach the project's history.
+  const ignore = join(dir, '.gitignore');
+  if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
+}
+
+export function saveConfig(dir: string, node: string, donors: string[]): void {
   const path = join(dir, CONFIG);
   // Whole or not at all: a command may read it while the bridge starts.
   const temp = `${path}.${process.pid}.tmp`;
@@ -78,7 +83,7 @@ function saveConfig(dir: string, node: string, donors: string[]): void {
   renameSync(temp, path);
 }
 
-function readConfig(dir: string): { node: string; donors: string[] } | null {
+export function readConfig(dir: string): { node: string; donors: string[] } | null {
   const path = join(dir, CONFIG);
   if (!existsSync(path)) return null;
   try {

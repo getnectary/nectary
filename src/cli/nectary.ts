@@ -6,12 +6,14 @@
 // It only works out the flags: each command is the one of its own file here, which still runs by
 // itself with nothing remembered.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { arch, availableParallelism, homedir, platform, totalmem } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { systemRandom } from '../runtime/index.ts';
 import { fail, loadKey } from './common.ts';
+import { DEFAULT_DIR } from './project.ts';
+import { accept, firstPolicy, init, invite, joinProject, projectDirFor } from './setup.ts';
 
 const HELP = `Usage: nectary <command> [flags]
 
@@ -21,11 +23,24 @@ const HELP = `Usage: nectary <command> [flags]
   jobs      start, follow and collect a project's jobs; nectary jobs --help
   image     build, save or load the general image of a donor
 
+  init      makes the project of this machine; --here: one for this folder only; --node <url>: a node elsewhere
+  invite    prints the line that a machine joins with
+  join      <code>  lends this machine to the project of that code, and starts the donor the first time
+              --host  jobs may run directly on this machine; needed without Docker
+              --agent claude|kimi|codex  lends that agent CLI, with your login; repeatable
+              --any-command  the agent may run any command;  --egress <host>  jobs may reach it; repeatable
+              --no-start  only writes the files
+  accept    <key id>  lets in the donor that join printed
+
 node, donor and image keep their files in ~/.nectary/node and ~/.nectary/donor (--home <dir> for another place
 than ~/.nectary) and take the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are remembered, in
-node.json and donor.json there: edit the file to take one out. bridge and jobs use .nectary in this folder.
+node.json and donor.json there: edit the file to take one out. bridge and jobs use .nectary in this folder if it is
+a project, else the one of nectary init, in ~/.nectary/project.
 
-A donor, the first time:   nectary donor --node <url>     makes its key and a policy that lets nobody in
+Two nodes on one machine, or a donor for two: NECTARY_HOME=<dir>, one for each; it is --home for every command, bridge
+and jobs too. Each node needs a --listen port of its own.
+
+From nothing: init and node on one machine, invite there, join on each other one, accept with what join prints.
 A donor, from then on:     nectary donor
 A node:                    nectary node                   lets in the keys that ~/.nectary/node/admitted.json lists
 `;
@@ -99,28 +114,6 @@ function toArgv(values: Record<string, Value>): string[] {
     if (typeof value === 'boolean') return value ? [`--${name}`] : [];
     return (Array.isArray(value) ? value : [value]).map((item) => `--${name}=${item}`);
   });
-}
-
-/** A policy that lets nobody in: which projects this machine works for is its owner's to write. Half the machine for a job. */
-function firstPolicy(): Record<string, unknown> {
-  const os = ({ linux: 'linux', darwin: 'macos', win32: 'windows' } as Record<string, string>)[platform()];
-  const cpu = ({ x64: 'amd64', arm64: 'arm64' } as Record<string, string>)[arch()];
-  return {
-    projects: {},
-    adapters: [],
-    images: [],
-    resources: {
-      cpu: Math.max(1, Math.floor(availableParallelism() / 2)),
-      memory_mb: Math.max(512, Math.floor(totalmem() / 2 / 1024 / 1024)),
-      ...(cpu === undefined ? {} : { arch: cpu }),
-      ...(os === undefined ? {} : { os }),
-    },
-    egress: [],
-    max_wall_s: 7200,
-    max_out_bytes: 200 * 1024 * 1024,
-    slots: 1,
-    keep_idle_ms: 30 * 60 * 1000,
-  };
 }
 
 function folder(home: string, name: string): string {
@@ -199,18 +192,39 @@ async function run(argv: string[]): Promise<void> {
     process.exitCode = command === undefined ? 2 : 0;
     return;
   }
-  if (command === 'bridge') return (await import('./bridge.ts')).main(words);
-  if (command === 'jobs') return (await import('./jobs.ts')).main(words, 'nectary jobs');
-  if (command !== 'node' && command !== 'donor' && command !== 'image') fail(`no command ${command}; nectary --help lists them`);
+  if (command === 'bridge') return (await import('./bridge.ts')).main(inProject(words));
+  if (command === 'jobs') return (await import('./jobs.ts')).main(words.length === 0 ? words : inProject(words), 'nectary jobs');
+  if (!['node', 'donor', 'image', 'init', 'invite', 'join', 'accept'].includes(command)) fail(`no command ${command}; nectary --help lists them`);
   if (words.includes('--help')) {
     process.stdout.write(HELP);
     return;
   }
   const { home, rest } = takeHome(words);
+  if (command === 'init') return init(rest, home, { program: realpathSync(process.argv[1]!), usual: home === join(homedir(), '.nectary') });
+  if (command === 'invite') return invite(rest, home);
+  if (command === 'accept') return accept(rest, home);
+  if (command === 'join') {
+    const { fresh, start } = joinProject(rest, home);
+    if (!start) return;
+    if (fresh) return donor([], home);
+    process.stdout.write('A donor that runs here takes it up by itself; if none does: nectary donor\n');
+    return;
+  }
   if (command === 'node') return node(rest, home);
   if (command === 'donor') return donor(rest, home);
   const named = rest.some((word) => word === '--policy' || word.startsWith('--policy='));
   (await import('./image.ts')).main(named ? rest : [...rest, `--policy=${donorPolicy(home)}`]);
+}
+
+/** The words of `bridge` or `jobs`, with the project they are for when they name none. */
+function inProject(words: string[]): string[] {
+  const at = words.indexOf('--');
+  const own = at < 0 ? words : words.slice(0, at);
+  // With a node or a donor of its own the command sets up this folder, as ever.
+  if (own.some((word) => /^--(dir|node|donor|key)(=|$)/.test(word))) return words;
+  const dir = projectDirFor(defaultHome(), process.cwd());
+  if (dir === join(process.cwd(), DEFAULT_DIR)) return words;
+  return [...own, `--dir=${dir}`, ...words.slice(own.length)];
 }
 
 /** The policy the donor of this machine was last started with. */
@@ -223,9 +237,15 @@ function donorPolicy(home: string): string {
   return join(home, 'donor', 'policy.json');
 }
 
+/** Another home is another node, donor and project on the same machine, with nothing in common. */
+function defaultHome(): string {
+  const named = process.env.NECTARY_HOME;
+  return named === undefined || named === '' ? join(homedir(), '.nectary') : resolve(named);
+}
+
 function takeHome(words: string[]): { home: string; rest: string[] } {
   const at = words.findIndex((word) => word === '--home' || word.startsWith('--home='));
-  if (at < 0) return { home: join(homedir(), '.nectary'), rest: words };
+  if (at < 0) return { home: defaultHome(), rest: words };
   const joined = words[at]!.startsWith('--home=');
   const value = joined ? words[at]!.slice('--home='.length) : words[at + 1];
   if (value === undefined || value === '') fail('--home takes a folder');

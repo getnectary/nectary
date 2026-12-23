@@ -300,8 +300,8 @@ export class Bridge {
   private cursor = 0;
 
   constructor(options: BridgeOptions) {
-    if (options.donors.length === 0) {
-      // An empty allow list means "any donor" to the node: never what trust by default wants.
+    if (options.donors.length === 0 && options.newDonors === undefined) {
+      // None can come later either. (A job with none to take it is refused when it starts: see `allowed`.)
       throw new NectaryError('bad_request', 'the bridge needs at least one accepted donor');
     }
     this.key = options.key;
