@@ -4,12 +4,11 @@ For a queen that wants the whole suite run without loading its own machine. A `c
 dependencies go in, the reports come back in `out/`. The example is this repository (Node, pnpm, vitest); what is
 particular to it is said.
 
-`jobs` below is `node src/cli/jobs.ts` with the flags of the bridge (`docs/second-machine.md`, step 4). With the MCP
-tools the same words are the fields of `start`.
+With the MCP tools the same words are the fields of `start`.
 
 ## 1. Look at the donor first
 
-`jobs workers`: online, runs `command`, the machine (here `linux amd64`) and what its default image holds. That system
+`nectary jobs workers`: online, runs `command`, the machine (here `linux amd64`) and what its default image holds. That system
 is the one the dependencies must be for, not yours.
 
 ## 2. The dependencies, for the donor's system
@@ -54,7 +53,7 @@ exit $code
 ## 4. Send it
 
 ```sh
-jobs start --file <project>=tree --file <deps>/node_modules=deps --file check.sh \
+nectary jobs start --file <project>=tree --file <deps>/node_modules=deps --file check.sh \
   --exclude .git --exclude node_modules --exclude .nectary --exclude .mcp.json --exclude settings.local.json \
   --needs '{"sandbox":"docker","resources":{"arch":"amd64","cpu":16,"memory_mb":16384},"max_wall_s":900,"stall_s":300}' \
   -- sh check.sh
@@ -71,13 +70,13 @@ jobs start --file <project>=tree --file <deps>/node_modules=deps --file check.sh
 
 ## 5. Read what came back
 
-`jobs wait <job>` ends with 0 when every check passed and 1 when one did not. A suite that fails is a job that ends
+`nectary jobs wait <job>` ends with 0 when every check passed and 1 when one did not. A suite that fails is a job that ends
 `failed` with `command_exit_nonzero`: it did its work, and its files are there all the same.
 
 ```sh
-jobs result <job>                              # the summary, and each file with its hash
-jobs get <job> tests.txt --to <path>           # each failure in full
-jobs close <job>                               # once read
+nectary jobs result <job>                              # the summary, and each file with its hash
+nectary jobs get <job> tests.txt --to <path>           # each failure in full
+nectary jobs close <job>                               # once read
 ```
 
 `tests.json` has every test with its state, for a program. Before believing a failure, run that test on your machine:

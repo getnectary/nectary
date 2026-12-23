@@ -31,13 +31,13 @@ function env(home: string, docker = false) {
   return { ...process.env, NECTARY_HOME: home, PATH: `${bin}:${process.env.PATH}` };
 }
 
-export function nectary(home: string, args: string[], { cwd = home, docker = false } = {}) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [NECTARY, ...args], { cwd, env: env(home, docker), encoding: 'utf8', timeout: 20_000, input: '' });
+export function nectary(home: string, args: string[], { cwd = home, docker = false, program = NECTARY } = {}) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [program, ...args], { cwd, env: env(home, docker), encoding: 'utf8', timeout: 20_000, input: '' });
   return { code: status, out: stdout, err: stderr };
 }
 
-export function up(home: string, args: string[], pattern: RegExp): Promise<{ child: ChildProcess; line: string; said: () => string }> {
-  const child = spawn(process.execPath, [NECTARY, ...args], { cwd: home, env: env(home), stdio: ['ignore', 'pipe', 'pipe'] });
+export function up(home: string, args: string[], pattern: RegExp, program = NECTARY): Promise<{ child: ChildProcess; line: string; said: () => string }> {
+  const child = spawn(process.execPath, [program, ...args], { cwd: home, env: env(home), stdio: ['ignore', 'pipe', 'pipe'] });
   running.push(child);
   return new Promise((resolve, reject) => {
     let said = '';

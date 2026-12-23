@@ -4,7 +4,8 @@
 #
 #   sh scripts/remote-test.sh        exits 0 when all passed; the reports stay in $CACHE/last
 #
-# NECTARY_JOBS: the jobs command to use, one program. Default: the one of the trial node, on the owner's Mac.
+# It goes to a donor of this machine's project (docs/office.md) that is Linux on amd64.
+# NECTARY_JOBS: a program to use in place of `nectary jobs`, for a project kept somewhere else.
 set -eu
 
 if [ "${1:-}" = --inside ]; then
@@ -20,9 +21,11 @@ if [ "${1:-}" = --inside ]; then
 fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-jobs=${NECTARY_JOBS:-$HOME/.nectary/trial40/jobs}
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/nectary-remote-test
 cd "$root"
+nectary_jobs() {
+  if [ -n "${NECTARY_JOBS:-}" ]; then "$NECTARY_JOBS" "$@"; else node "$root/src/cli/nectary.ts" jobs "$@"; fi
+}
 
 # The dependencies for the donor's system, made again only when what they come from changes.
 key=$(cat package.json pnpm-lock.yaml pnpm-workspace.yaml | shasum -a 256 | cut -c1-16)
@@ -38,22 +41,22 @@ if [ ! -d "$deps" ]; then
   trap - EXIT
 fi
 
-job=$("$jobs" start --file "$root=tree" --file "$deps/node_modules=deps" \
-  --exclude .git --exclude node_modules --exclude .nectary --exclude .mcp.json --exclude settings.local.json --exclude legacy \
+job=$(nectary_jobs start --file "$root=tree" --file "$deps/node_modules=deps" \
+  --exclude .git --exclude node_modules --exclude .nectary --exclude .mcp.json --exclude settings.local.json \
   --needs '{"sandbox":"docker","resources":{"arch":"amd64","cpu":16,"memory_mb":16384},"max_wall_s":900,"stall_s":300}' \
   --json -- sh tree/scripts/remote-test.sh --inside |
   node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () => console.log(JSON.parse(t).job_id))')
 echo "job $job"
 
 code=0
-"$jobs" wait "$job" || code=$?
-"$jobs" result "$job" || true
+nectary_jobs wait "$job" || code=$?
+nectary_jobs result "$job" || true
 mkdir -p "$CACHE/last"
 kept=yes
 for file in types.txt tests.txt; do
-  "$jobs" get "$job" "$file" --to "$CACHE/last/$file" --force > /dev/null || kept=no
+  nectary_jobs get "$job" "$file" --to "$CACHE/last/$file" --force > /dev/null || kept=no
 done
 # Closed, the node forgets the results: only once they are here.
-if [ "$kept" = yes ]; then "$jobs" close "$job"; else echo "job $job is left open: a report did not arrive"; fi
+if [ "$kept" = yes ]; then nectary_jobs close "$job"; else echo "job $job is left open: a report did not arrive"; fi
 echo "reports: $CACHE/last"
 exit "$code"

@@ -41,7 +41,7 @@ const SEEDS = Array.from({ length: 60 }, (_, index) => index + 1);
 type SeedTest = (seed: number) => Promise<void>;
 
 /**
- * `failing`: seeds that fail today for a fault written up in TASKS.md. They run as `it.fails`, so
+ * `failing`: seeds that fail today for a known fault. They run as `it.fails`, so
  * the suite stays green and a fix flips them: once one passes, take it off the list.
  */
 function bySeed(failing: number[] | 'all', task: string, name: string, test: SeedTest): void {

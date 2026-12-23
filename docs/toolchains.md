@@ -1,6 +1,6 @@
 # A toolchain as an input
 
-A `command` job runs in the donor's default image (`docs/general-image.md`; `jobs workers` says what it carries). What it
+A `command` job runs in the donor's default image (`docs/general-image.md`; `nectary jobs workers` says what it carries). What it
 needs beyond that, it brings: an archive the vendor already publishes, as a `url` input with its sha256. The donor
 keeps the archive in its cache, so it is downloaded once; the job unpacks it in its own folder and puts it in
 its PATH. Nothing changes on the donor.
@@ -28,7 +28,7 @@ Three things to know first:
 57 MB. `go.dev` redirects to `dl.google.com`; the hashes are at `https://go.dev/dl/?mode=json&include=all`.
 
 ```sh
-node src/cli/jobs.ts start --file hello \
+nectary jobs start --file hello \
   --ref '{"kind":"url","url":"https://go.dev/dl/go1.25.0.linux-arm64.tar.gz","sha256":"05de75d6994a2783699815ee553bd5a9327d8b79991de36e38b66862782f54ae","path":"go.tar.gz"}' \
   --needs '{"resources":{"arch":"arm64"},"egress":["go.dev","dl.google.com"]}' \
   -- sh -c 'set -e
@@ -62,7 +62,7 @@ cp python ../out/
 ```
 
 ```sh
-node src/cli/jobs.ts start --file build.sh \
+nectary jobs start --file build.sh \
   --ref '{"kind":"git","url":"https://github.com/python/cpython.git","commit":"067145177975eadd61a0c907d0d177f7b6a5a3de","path":"cpython"}' \
   --ref '{"kind":"url","url":"https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/clang+llvm-19.1.7-aarch64-linux-gnu.tar.xz","sha256":"a73d9326e5d756e3937df6a9f621664d76403b59119f741901106b387e53a6ae","path":"clang.tar.xz"}' \
   --needs '{"resources":{"arch":"arm64"},"egress":["github.com","release-assets.githubusercontent.com"],"max_wall_s":3600}' \

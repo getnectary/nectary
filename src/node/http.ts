@@ -1,6 +1,5 @@
-// The node over HTTP: the API table of ARCHITECTURE.md section 6 mapped onto `Jobs`, `Leases` and
-// `EventFeed`. This file only moves calls and checks who makes them; what a call means lives in the
-// classes behind it.
+// The node over HTTP: each route mapped onto `Jobs`, `Leases` and `EventFeed`. This file only moves
+// calls and checks who makes them; what a call means lives in the classes behind it.
 //
 // Sessions: a client asks for a challenge, signs it with its key, and gets a bearer token with a
 // role. The token only lets it call; anything a donor acts on is still a signed envelope. Tokens

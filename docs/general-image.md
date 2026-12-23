@@ -12,10 +12,10 @@ that one, and one with none stops and says why. `"general_image": false` in the 
 
 By hand, when you want it:
 
-1. Build it, on the donor's machine, with the policy the donor uses:
+1. Build it, on the donor's machine:
 
    ```sh
-   node src/cli/image.ts build --policy policy.json
+   nectary image build
    ```
 
    It builds with the donor's docker, puts the image first in `images` by its digest, and writes in
@@ -27,13 +27,13 @@ By hand, when you want it:
 2. Look at it from the project's side:
 
    ```sh
-   node src/cli/jobs.ts workers
+   nectary jobs workers
    ```
 
    The donor's line says `Default image: general 1: gcc 12, make, cmake 3.25, …`. The donor declares it and nobody
    checks it.
 
-3. After a change of the `Dockerfile` (or a `git pull` that brings one), start the donor again, or run `build`. The new image takes
+3. After a change of the `Dockerfile` (or an update that brings one), start the donor again, or run `build`. The new image takes
    the first place; the old one leaves the policy, and docker, unless a job is still running in it: then the
    next `build` takes it away. With nothing changed, neither the image nor the policy changes.
 
@@ -44,8 +44,8 @@ Your own words in `image_notes` stay through a build; only the version in front 
 Two builds on two machines are not the same bytes. When that matters, build once and pass the file:
 
 ```sh
-node src/cli/image.ts save general.tar --policy policy.json     # on the one that built it
-node src/cli/image.ts load general.tar --policy policy.json     # on each of the others
+nectary image save general.tar     # on the one that built it
+nectary image load general.tar     # on each of the others
 ```
 
 The digest is the same on all of them. The machines must be of the same kind: an image built on arm64 is
@@ -53,7 +53,7 @@ refused on amd64.
 
 ## Changing what it carries
 
-Edit `images/general/Dockerfile`, raise `nectary.general` by one and say in `nectary.notes` what a project should
+In a clone of the repository, edit `images/general/Dockerfile`, raise `nectary.general` by one and say in `nectary.notes` what a project should
 know of it (256 characters with the version). A tool that one job needs does not belong here: it goes as an
 input of that job (`docs/toolchains.md`).
 

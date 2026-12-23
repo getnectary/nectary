@@ -35,7 +35,7 @@ subscription works too, with the token of `claude setup-token` (see the end). An
 
    The other fields are as for any policy. `"Bash"` lets the agent run any command, which kimi and codex require.
 
-4. Check the image with no account and no cost:
+4. Check the image with no account and no cost, from a clone of the repository:
 
    ```sh
    node test/drift/contained-drift.ts claude --image nectary-agents@sha256:<digest>

@@ -1,15 +1,14 @@
-# Recipe: a long build on the office machine
+# Recipe: a long build on another machine
 
 For a queen that wants a build of minutes or hours done elsewhere, in place of setting up a CI runner. A `command` job:
 the donor fetches the source by itself, builds in the image you name, and only the product comes back. The example is
 CPython 3.13.1 with PGO and LTO.
 
-`jobs` below is `node src/cli/jobs.ts` with the flags of the bridge (`docs/second-machine.md`, step 4). With the MCP
-tools the same words are the fields of `start`.
+With the MCP tools the same words are the fields of `start`.
 
 ## 1. Look at the donor first
 
-`jobs workers` says whether it is online, its machine, what its default image holds, and whether a job may name any
+`nectary jobs workers` says whether it is online, its machine, what its default image holds, and whether a job may name any
 public image. With no `image` in the job it runs in that default one (`docs/general-image.md`); for a compiler it does
 not have, name an image, or bring the tools as an input (`docs/toolchains.md`).
 
@@ -34,7 +33,7 @@ cp python ../out/python
 ## 3. Send it
 
 ```sh
-jobs start --file build.sh \
+nectary jobs start --file build.sh \
   --ref '{"kind":"git","url":"https://github.com/<owner>/<repo>.git","commit":"<40 hex>","path":"src"}' \
   --needs '{"sandbox":"docker","image":"docker.io/library/gcc@sha256:<digest>",
             "resources":{"arch":"amd64","cpu":16,"memory_mb":16384},"egress":["github.com"],
@@ -55,15 +54,15 @@ jobs start --file build.sh \
 
 ## 4. Meanwhile
 
-Nothing to do: the job goes on with the queen away. `jobs status <job>` says what it is doing and since when,
-`jobs logs <job>` its last lines, and `jobs wait <job>` returns when it ends.
+Nothing to do: the job goes on with the queen away. `nectary jobs status <job>` says what it is doing and since when,
+`nectary jobs logs <job>` its last lines, and `nectary jobs wait <job>` returns when it ends.
 
 ## 5. What to check in the result
 
 ```sh
-jobs result <job>
-jobs get <job> python --to <path>
-jobs close <job>
+nectary jobs result <job>
+nectary jobs get <job> python --to <path>
+nectary jobs close <job>
 ```
 
 - `done`, and the file you expect is in the list, of a size that makes sense. `done` says only that the script ended

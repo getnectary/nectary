@@ -1,7 +1,7 @@
-# Several machines in an office
+# Several machines
 
-One machine runs the node and the queen; the others lend themselves. No file is edited by hand. Everyone involved is
-trusted. `nectary` is `node <this repo>/src/cli/nectary.ts`, or the launcher of the package below.
+One machine runs the node and the project; the others lend themselves. No file is edited by hand. Everyone involved is
+trusted. Each one has Node 22.18 or newer and `npm install -g @getnectary/cli`.
 
 ## The machine of the node
 
@@ -11,20 +11,20 @@ nectary node --public-url https://<address>   # listens on 127.0.0.1:7070; the f
 nectary invite                                # prints the line for one other machine
 ```
 
-`<address>` is whatever brings HTTPS from outside to `127.0.0.1:7070`: a tunnel or a proxy. If it changes, start the node
+`<address>` is whatever brings HTTPS from outside to `127.0.0.1:7070`, such as a proxy; on one network, `own-certificate.md`. If it changes, start the node
 with the new one, `invite` again, and on each machine `join` again and restart the donor; keys and policies stay.
 The node must stay awake: on a Mac, `caffeinate -s nectary node`, with the power plugged in.
 
 ## Each machine that lends itself
 
-It needs Node 22.18 or newer. `sh scripts/pack.sh` writes `dist/nectary.tgz`; take it there, and:
-
 ```sh
-tar xzf nectary.tgz
-./nectary/nectary join <code>                             # commands, in Docker
-./nectary/nectary join <code> --host                      # also directly on the machine: a Mac that builds for Apple, or no Docker
-./nectary/nectary join <code> --host --agent claude --any-command     # also Claude, with the login of that machine
+nectary join <code>                             # commands, in Docker
+nectary join <code> --host                      # also directly on the machine: a Mac that builds for Apple, or no Docker
+nectary join <code> --host --agent claude --any-command     # also Claude, with the login of that machine
 ```
+
+A machine that reaches no registry: from a clone of the repository, `sh scripts/pack.sh` writes `dist/nectary.tgz`. Take it
+there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command.
 
 `--egress github.com` lets jobs in Docker reach a host. Later starts: `nectary donor`.
 

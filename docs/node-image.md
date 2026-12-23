@@ -5,9 +5,10 @@ copied are up to whoever runs it.
 
 ## Build it
 
-From the package (`sh scripts/pack.sh` writes `dist/nectary.tgz`), on the machine it is to run on or one of the same kind:
+From a clone of the repository, on the machine it is to run on or one of the same kind:
 
 ```sh
+pnpm install && sh scripts/pack.sh          # writes dist/nectary.tgz
 docker build -t nectary-node -f nectary/images/node/Dockerfile - < dist/nectary.tgz
 ```
 
