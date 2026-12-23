@@ -316,6 +316,37 @@ describe.each([
     expect(w.store.blobBytes(project.id)).toBe(120);
   });
 
+  it('all the projects together are bounded too, with room left for results; closing makes room, and a repeat costs nothing', async () => {
+    const w = await setup({ maxNodeBytes: 100 }, make());
+    const [a, b, c, d] = [bytesOf(40, 1), bytesOf(35, 2), bytesOf(1, 3), bytesOf(26, 4)];
+    await w.link.putBlob(sha256Hex(a), a);
+    // Of another project: it counts for the room of the node, and for nothing of this one.
+    w.store.putBlob('ed25519:other', sha256Hex(b), b);
+    await w.link.putBlob(sha256Hex(a), a);
+    expect(w.node.jobs.room()).toEqual({ bytes: 75, max_bytes: 100 });
+    await expect(w.link.putBlob(sha256Hex(c), c)).rejects.toMatchObject({ code: 'quota_exceeded', message: expect.not.stringMatching(/\d/) });
+    await w.link.submit(sealed('job', commandJob(project, keys), project));
+    expect((await w.worker.claim('c1', OFFER)).lease).not.toBeNull();
+    expect(await codeOf(w.worker.putBlob(project.id, sha256Hex(d), d))).toBe('quota_exceeded');
+    await w.worker.putBlob(project.id, sha256Hex(d.subarray(1)), d.subarray(1));
+    expect(w.node.jobs.room().bytes).toBe(100);
+    w.store.deleteBlob('ed25519:other', sha256Hex(b));
+    await w.link.putBlob(sha256Hex(c), c);
+    expect(w.node.jobs.room().bytes).toBe(66);
+  });
+
+  it('uploads of several projects at once do not pass the room of the node together', async () => {
+    const w = await setup({ maxNodeBytes: 100 }, make());
+    const [a, b] = [bytesOf(40, 1), bytesOf(40, 2)];
+    const first = w.node.jobs.receiveBlob(project.id, sha256Hex(a));
+    const second = w.node.jobs.receiveBlob('ed25519:other', sha256Hex(b));
+    first.write(a);
+    expect(() => second.write(b)).toThrow(expect.objectContaining({ code: 'quota_exceeded' }));
+    second.drop();
+    first.finish();
+    expect(w.node.jobs.room().bytes).toBe(40);
+  });
+
   it('nothing is stored and nobody pays for bytes sent under the name of a blob that is there, by the project or by a donor', async () => {
     const w = await setup({ maxProjectBytes: 100 }, make());
     const [a, b] = [bytesOf(60, 1), bytesOf(30, 2)];

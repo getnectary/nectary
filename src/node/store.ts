@@ -212,6 +212,8 @@ export interface Store {
   deleteBlob(project: KeyId, sha256: string): void;
   /** Bytes of all the project's blobs together. */
   blobBytes(project: KeyId): number;
+  /** Of every project together. */
+  allBlobBytes(): number;
   /**
    * Notes that a donor stored this blob and no result has named it yet: it counts against the donor,
    * not the project. Gone with the blob, or once `settleBlobs` says whose it is.
@@ -478,6 +480,12 @@ export class MemoryStore implements Store {
   blobBytes(project: KeyId): number {
     let total = 0;
     for (const [id, bytes] of this.blobs) if (id.startsWith(key(project, ''))) total += bytes.length;
+    return total;
+  }
+
+  allBlobBytes(): number {
+    let total = 0;
+    for (const bytes of this.blobs.values()) total += bytes.length;
     return total;
   }
 

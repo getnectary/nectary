@@ -15,11 +15,16 @@ export interface QuotaOptions {
    * 256 KiB that no other limit counts: without this, one sent and cancelled over and over fills the disk.
    */
   maxKeptJobs: number;
+  /** Bytes of inputs and results kept for all the projects together: the disk the node was given. */
+  maxNodeBytes: number;
 }
 
 export const DEFAULT_MAX_OPEN_JOBS = 1_000;
 export const DEFAULT_MAX_KEPT_JOBS = 10_000;
 export const DEFAULT_MAX_PROJECT_BYTES = 10 * 1024 ** 3;
+
+/** Of the node's room, what inputs leave free: a job whose result finds none was run for nothing. */
+const FOR_RESULTS = 1 / 4;
 
 /** Bytes of uploads still coming, by project and by who sends them: several at once must not pass a limit together. */
 const coming = new WeakMap<Store, Map<KeyId, Map<string, number>>>();
@@ -33,6 +38,8 @@ export interface Others {
   own: number;
   /** From the project and all its donors. */
   all: number;
+  /** For any project of the node. */
+  node: number;
 }
 
 /**
@@ -122,8 +129,10 @@ export class BlobIntake {
     const senders = coming.get(this.store)?.get(this.project);
     let all = 0;
     for (const bytes of senders?.values() ?? []) all += bytes;
+    let node = 0;
+    for (const project of coming.get(this.store)?.values() ?? []) for (const bytes of project.values()) node += bytes;
     const mine = this.writer === null ? 0 : this.size;
-    return { own: (senders?.get(this.sender) ?? 0) - mine, all: all - mine };
+    return { own: (senders?.get(this.sender) ?? 0) - mine, all: all - mine, node: node - mine };
   }
 
   private count(more: number): void {
@@ -152,14 +161,22 @@ export function projectBytes(store: Store, project: KeyId): number {
   return store.blobBytes(project) - sum(store.listUploads(project));
 }
 
+/** Says nothing of how much the other projects keep: that is between them and the node. */
+function mustFitNode(store: Store, limit: number, bytes: number): void {
+  if (limit === Infinity || store.allBlobBytes() + bytes <= limit) return;
+  throw new NectaryError('quota_exceeded', 'this node has no room left: close jobs that are done with, or ask whoever runs it for more');
+}
+
 /**
  * A project's own upload. What donors stored and no result names yet does not count against it, and
  * neither does what they are sending: a donor must not be able to keep a project from its own space.
  */
-export function projectIntake(store: Store, limit: number, project: KeyId, sha256: string): BlobIntake {
+export function projectIntake(store: Store, limit: number, nodeLimit: number, project: KeyId, sha256: string): BlobIntake {
   const mustFit = (bytes: number, others: Others): void => {
     const uploads = store.listUploads(project);
-    const fresh = store.openBlob(project, sha256) === null || uploads.some((upload) => upload.sha256 === sha256);
+    const there = store.openBlob(project, sha256) !== null;
+    if (!there) mustFitNode(store, nodeLimit * (1 - FOR_RESULTS), others.node + bytes);
+    const fresh = !there || uploads.some((upload) => upload.sha256 === sha256);
     const used = store.blobBytes(project) - sum(uploads);
     if (!fresh || used + others.own + bytes <= limit) return;
     throw new NectaryError('quota_exceeded', `the project keeps ${used} bytes on this node and may keep ${limit}: close jobs that are done with`, {
@@ -174,7 +191,7 @@ export function projectIntake(store: Store, limit: number, project: KeyId, sha25
  * bring back together, counting what it is sending at this moment. `ceiling`: the most the project may
  * take of the node, results included.
  */
-export function donorIntake(store: Store, allowance: number, ceiling: number, project: KeyId, donor: KeyId, sha256: string): BlobIntake {
+export function donorIntake(store: Store, allowance: number, ceiling: number, nodeLimit: number, project: KeyId, donor: KeyId, sha256: string): BlobIntake {
   // Already there: only checked, and whoever it counts against stays.
   const known = (): boolean => store.openBlob(project, sha256) !== null;
   let counts = true;
@@ -193,6 +210,7 @@ export function donorIntake(store: Store, allowance: number, ceiling: number, pr
         details: { limit: ceiling, used },
       });
     }
+    mustFitNode(store, nodeLimit, others.node + bytes);
   };
   return new BlobIntake(store, project, donor, sha256, mustFit, () => {
     if (counts) store.putUpload(project, sha256, donor);

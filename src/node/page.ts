@@ -1,6 +1,7 @@
 // The node's second listener: a page for whoever runs it, and the JSON behind that page. On loopback only,
 // apart from the listener donors and bridges use, so that a fault here is not one on the internet. From
-// another machine it is reached through SSH, never through the proxy in front of the node.
+// another machine it is reached through SSH, never through the proxy in front of the node. In a container it
+// listens on all of the container's own network, to be published on the loopback of the machine: the rest holds.
 //
 // It listens to this machine, but not to everyone on it: all but the empty page needs the token. A browser
 // is this machine too, and any site it has open can call loopback: so a call must name loopback as the
@@ -47,6 +48,8 @@ export interface PageOptions {
   /** True when it changed something: the same change twice is no fault. */
   change: (change: KeyChange) => boolean;
   invite: (change: InvitationChange) => boolean;
+  /** What it listens on is a container's own network, and may be any address of it. */
+  inContainer?: boolean;
 }
 
 export class PageServer {
@@ -67,7 +70,7 @@ export class PageServer {
 
   /** Starts listening; resolves with the page's URL. Port 0 takes a free one. */
   async listen(port = 0, host = '127.0.0.1'): Promise<string> {
-    if (!isLoopback(host)) throw new Error(`the page is for this machine only, not for ${host}: reach it through SSH`);
+    if (!isLoopback(host) && this.options.inContainer !== true) throw new Error(`the page is for this machine only, not for ${host}: reach it through SSH`);
     const server = createServer({ headersTimeout: BODY_MS, requestTimeout: BODY_MS }, (req, res) => void this.handle(req, res));
     server.maxConnections = MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
@@ -78,7 +81,8 @@ export class PageServer {
       });
     });
     this.server = server;
-    return `http://${host}:${(server.address() as AddressInfo).port}`;
+    // Where it is from inside the container, and from its machine when it is published under the same port.
+    return `http://${isLoopback(host) ? host : '127.0.0.1'}:${(server.address() as AddressInfo).port}`;
   }
 
   async close(): Promise<void> {

@@ -235,6 +235,31 @@ describe('who may use the page', () => {
     const page = pageServer({ node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, invitations: null, invitedOnly: false, takeUp: () => undefined, say: () => undefined }, TOKEN);
     await expect(page.listen(0, '0.0.0.0')).rejects.toThrow('for this machine only');
   });
+
+  it('in a container it listens on all of it, and still answers to the names of this machine only, with its token', async () => {
+    const w = await world({ projects: [], donors: [] });
+    const parts = { node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, invitations: null, invitedOnly: false, takeUp: () => undefined, say: () => undefined };
+    const page = pageServer({ ...parts, inContainer: true }, TOKEN);
+    const at = await page.listen(0, '0.0.0.0');
+    const authorization = `Bearer ${TOKEN}`;
+    try {
+      expect(at).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(await ask(at, 'GET', '/state', { authorization })).toMatchObject({ status: 200 });
+      expect(await ask(at, 'GET', '/state', {})).toMatchObject({ status: 401 });
+      expect(await ask(at, 'GET', '/', { host: '192.168.1.5:7080' })).toMatchObject({ status: 403 });
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('says how much is kept, of how much when the node was given a limit', async () => {
+    const w = await world({ projects: [project.id], donors: [] });
+    const bytes = new Uint8Array(3 * 1024 ** 2);
+    w.store.putBlob(project.id, sha256Hex(bytes), bytes);
+    expect((await w.browser()).at('room').textContent).toBe('Files kept: 3.0 MB');
+    expect(stateLines(await w.state())).toContain('files kept: 3 MB');
+    expect(stateLines({ ...(await w.state()), room: { bytes: 0, max_bytes: 5 * 1024 ** 3 } })).toContain('files kept: 0 MB of 5120 MB');
+  });
 });
 
 describe('text from others', () => {

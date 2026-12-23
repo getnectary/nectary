@@ -104,6 +104,7 @@ export class Jobs {
   private readonly maxOpenJobs: number;
   private readonly maxKeptJobs: number;
   private readonly maxProjectBytes: number;
+  private readonly maxNodeBytes: number;
 
   private readonly store: Store;
   private readonly clock: Clock;
@@ -125,6 +126,7 @@ export class Jobs {
     this.maxOpenJobs = options.maxOpenJobs ?? DEFAULT_MAX_OPEN_JOBS;
     this.maxKeptJobs = options.maxKeptJobs ?? DEFAULT_MAX_KEPT_JOBS;
     this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
+    this.maxNodeBytes = options.maxNodeBytes ?? Infinity;
   }
 
   submit(raw: unknown): SubmitAnswer {
@@ -349,7 +351,7 @@ export class Jobs {
 
   /** The same, for a blob that comes in pieces: over the project's limit it is refused on the way. */
   receiveBlob(project: KeyId, sha256: string): BlobIntake {
-    return projectIntake(this.store, this.maxProjectBytes, project, sha256);
+    return projectIntake(this.store, this.maxProjectBytes, this.maxNodeBytes, project, sha256);
   }
 
   openBlob(project: KeyId, sha256: string): Pieces {
@@ -384,6 +386,11 @@ export class Jobs {
         ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
       }));
+  }
+
+  /** What the node keeps for all its projects together, for whoever runs it. `max_bytes`: null when it has no limit of its own. */
+  room(): { bytes: number; max_bytes: number | null } {
+    return { bytes: this.store.allBlobBytes(), max_bytes: this.maxNodeBytes === Infinity ? null : this.maxNodeBytes };
   }
 
   usage(project: KeyId): ProjectUsage {

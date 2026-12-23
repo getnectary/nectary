@@ -8,6 +8,8 @@
 // Off loopback it needs a certificate: plain HTTP is for this machine only, or for a proxy on it that
 // speaks TLS to the rest. Clients check it as any https client does; for a certificate authority of
 // your own, start them with NODE_EXTRA_CA_CERTS=<ca.pem>.
+// `--in-container`: the network it listens on is a container's, so plain HTTP on 0.0.0.0 is no fault: which port is
+// published, and what speaks TLS in front, is said outside. docs/node-image.md
 // `--page 127.0.0.1:7080 --page-file page.json`: a page to run the node from, for this machine only. The file
 // keeps its token and where it listens.
 // Starts a node: the real clock and random source, a SQLite store (`:memory:` keeps nothing), the
@@ -39,6 +41,9 @@ export interface NodeCommand {
   publicUrls?: string[];
   invitations?: Invitations;
   invitedOnly?: boolean;
+  inContainer?: boolean;
+  /** Most bytes of inputs and results kept for all the projects together. */
+  maxNodeBytes?: number;
   /** Called with the store before the node acts on it, to watch what it does. */
   onStore?: (store: Store) => void;
   onProblem?: (text: string) => void;
@@ -58,7 +63,10 @@ export interface StartedNode {
 export async function startNode(options: NodeCommand): Promise<StartedNode> {
   const store = new SqliteStore(options.store);
   options.onStore?.(store);
-  const node = new Node(store, systemClock, systemRandom, options.onProblem === undefined ? {} : { onProblem: options.onProblem });
+  const node = new Node(store, systemClock, systemRandom, {
+    ...(options.maxNodeBytes === undefined ? {} : { maxNodeBytes: options.maxNodeBytes }),
+    ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
+  });
   node.recover();
   // A key taken out while the node was down is out from the start.
   node.admit(options);
@@ -72,6 +80,7 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
     ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
     ...(options.invitations === undefined ? {} : { invitations: options.invitations }),
     ...(options.invitedOnly === undefined ? {} : { invitedOnly: options.invitedOnly }),
+    ...(options.inContainer === undefined ? {} : { inContainer: options.inContainer }),
     ...(options.onProblem === undefined ? {} : { onProblem: options.onProblem }),
   });
   const url = await server.listen(options.port, options.host);
@@ -110,6 +119,8 @@ export const OPTIONS = {
   admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --donor' },
   'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
   'invited-only': { type: 'boolean', default: false, help: 'refuse a key that comes with no invitation, and do not show it as waiting' },
+  'in-container': { type: 'boolean', default: false, help: 'it runs in a container: plain HTTP on 0.0.0.0 is allowed, and who reaches it is up to what publishes its ports' },
+  'max-gb': { type: 'string', value: '<n>', help: 'most that the inputs and results of all projects may take together (default no limit but the 10 GB of each)' },
   page: { type: 'string', value: '<host:port>', help: 'a page to run the node from, on this machine only, with --page-file; "off" for none' },
   'page-file': { type: 'string', value: '<file>', help: "where the page's address and token are kept, made if missing" },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
@@ -129,12 +140,13 @@ export async function main(argv: string[]): Promise<void> {
   if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --project and --donor: give the keys in one place');
   const { 'tls-cert': cert, 'tls-key': certKey } = values;
   if ((cert === undefined) !== (certKey === undefined)) fail('--tls-cert and --tls-key go together');
-  if (cert === undefined && !isLoopback(match[1]!)) {
+  const inContainer = values['in-container'];
+  if (cert === undefined && !isLoopback(match[1]!) && !inContainer) {
     fail(`--listen ${values.listen}: plain HTTP would show every token and file to the network: give --tls-cert and --tls-key, or listen on 127.0.0.1 behind a proxy that speaks TLS`);
   }
   const page = values.page === undefined || values.page === 'off' ? null : /^(.+):(\d+)$/.exec(values.page);
   if (page === null && values.page !== undefined && values.page !== 'off') fail('--page takes host:port, or off');
-  if (page !== null && !isLoopback(page[1]!)) fail(`--page ${values.page}: it is for this machine only; from another one, reach it through SSH`);
+  if (page !== null && !isLoopback(page[1]!) && !inContainer) fail(`--page ${values.page}: it is for this machine only; from another one, reach it through SSH`);
   const pageFile = values['page-file'];
   if (page !== null && pageFile === undefined) fail('--page needs --page-file');
   const publicUrls = values['public-url'];
@@ -143,6 +155,8 @@ export async function main(argv: string[]): Promise<void> {
   if (/^(0\.0\.0\.0|\[?::\]?)$/.test(match[1]!) && publicUrls.length === 0) {
     fail(`--listen ${values.listen} is every address of this machine and the name of none: give --public-url, the URL donors and bridges are given`);
   }
+  const maxGb = values['max-gb'] === undefined ? undefined : Number(values['max-gb']);
+  if (maxGb !== undefined && !(maxGb > 0 && Number.isFinite(maxGb))) fail(`--max-gb takes a number of gigabytes, not ${values['max-gb']}`);
   const live = openLive(systemClock, values.plain);
   onCrash(() => live.stop());
   let file: WatchedFile<AdmittedFile> | null = null;
@@ -177,6 +191,8 @@ export async function main(argv: string[]): Promise<void> {
     publicUrls,
     ...(invitations === null ? {} : { invitations }),
     invitedOnly,
+    inContainer,
+    ...(maxGb === undefined ? {} : { maxNodeBytes: Math.floor(maxGb * 1024 ** 3) }),
     ...(cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
     onStore: (opened) => logEvents(opened, live.log),
     onProblem: (text) => live.log.add(systemClock.nowMs(), text),
@@ -193,7 +209,7 @@ export async function main(argv: string[]): Promise<void> {
     // The node is worth more than its page: without one it goes on, and says why.
     try {
       const token = tokenIn(pageFile, systemRandom);
-      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, invitations, invitedOnly, takeUp, say }, token);
+      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, invitations, invitedOnly, inContainer, takeUp, say }, token);
       const at = await server.listen(Number(page[2]), page[1]!);
       closePage = () => server.close();
       writeAccess(pageFile, { url: at, token });

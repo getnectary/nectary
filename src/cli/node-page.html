@@ -53,7 +53,7 @@ form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
 </head>
 <body>
 <main>
-  <header><h1 id="title">Nectary node</h1><p class="soft" id="strangers"></p></header>
+  <header><h1 id="title">Nectary node</h1><p class="soft" id="strangers"></p><p class="soft" id="room"></p></header>
   <p class="notice" id="notice" role="status" hidden></p>
   <div id="content" hidden>
     <h2>Waiting to be let in<span id="waiting-count"></span></h2>
@@ -252,6 +252,7 @@ function draw() {
   const can = state.fixed === null;
   at('title').textContent = state.url;
   at('strangers').textContent = `Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${ago(now - state.since_ms)}`;
+  at('room').textContent = `Files kept: ${bytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${bytes(state.room.max_bytes)}`}`;
   at('add').hidden = !can;
   at('content').hidden = false;
 

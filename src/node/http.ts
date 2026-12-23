@@ -7,7 +7,8 @@
 // live in memory: a restarted node forgets them, and clients get a new one by themselves.
 //
 // Safe to expose: whoever reads the wire would get the token and the files, so plain HTTP is served
-// on loopback only and everything else needs TLS. A caller with no session costs the node next to
+// on loopback only and everything else needs TLS, but for a container: there the node cannot see who reaches
+// it, and whoever publishes its port answers for that. A caller with no session costs the node next to
 // nothing: a small body, no memory kept, a cheap check before any signature is verified.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -102,6 +103,11 @@ export interface NodeServerOptions {
   publicUrls?: string[];
   /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
   tls?: { cert: string; key: string };
+  /**
+   * The network this listens on is a container's own: plain HTTP is served on any address of it, and what is
+   * published, and the TLS in front, is up to whoever runs the container.
+   */
+  inContainer?: boolean;
   /** Without them the node gives none, and a key is let in by its operator only. */
   invitations?: Invitations;
   /** A key that asks and is not let in is refused and forgotten, not shown to the operator as waiting. */
@@ -175,6 +181,7 @@ export class NodeServer {
   /** Whose session each request came with. */
   private readonly known = new WeakMap<IncomingMessage, KeyId>();
   private readonly tls: { cert: string; key: string } | null;
+  private readonly inContainer: boolean;
   private readonly invitations: Invitations | null;
   private readonly invitedOnly: boolean;
   private readonly onProblem: (text: string) => void;
@@ -206,6 +213,7 @@ export class NodeServer {
     this.maxCallsAtOnce = options.maxCallsAtOnce ?? DEFAULT_MAX_CALLS_AT_ONCE;
     this.bodyMs = options.bodyMs ?? BODY_MS;
     this.tls = options.tls ?? null;
+    this.inContainer = options.inContainer ?? false;
     this.invitations = options.invitations ?? null;
     this.invitedOnly = options.invitedOnly ?? false;
     this.onProblem = options.onProblem ?? (() => undefined);
@@ -223,7 +231,7 @@ export class NodeServer {
 
   /** Starts listening; resolves with the base URL. Port 0 takes a free one. */
   async listen(port = 0, host = '127.0.0.1'): Promise<string> {
-    if (this.tls === null && !isLoopback(host)) {
+    if (this.tls === null && !this.inContainer && !isLoopback(host)) {
       throw new Error(`plain HTTP on ${host} would show every token and file to the network: give a TLS certificate, or listen on 127.0.0.1`);
     }
     const onRequest = (req: IncomingMessage, res: ServerResponse) => void this.handle(req, res);

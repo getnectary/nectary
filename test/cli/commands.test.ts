@@ -259,6 +259,15 @@ describe('the start commands', () => {
     const plain = start('node', ['--listen', '0.0.0.0:0', ...admitted]);
     expect(await plain.exit()).toBe(2);
     expect(plain.errors.join('\n')).toMatch(/plain HTTP would show/);
+    // In a container who reaches it is said outside; the URL it is known by has to be given all the same.
+    const lost = start('node', ['--listen', '0.0.0.0:0', '--in-container', ...admitted]);
+    expect(await lost.exit()).toBe(2);
+    expect(lost.errors.join('\n')).toMatch(/give --public-url/);
+    const inside = start('node', ['--listen', '0.0.0.0:0', '--in-container', '--public-url', 'https://node.example', ...admitted]);
+    expect(await inside.line(/listening on/)).toMatch(/http:\/\/0\.0\.0\.0:\d+$/);
+    const room = start('node', ['--listen', '127.0.0.1:0', '--max-gb', 'much', ...admitted]);
+    expect(await room.exit()).toBe(2);
+    expect(room.errors.join('\n')).toMatch(/number of gigabytes/);
 
     const [cert, certKey] = [join(dir, 'cert.pem'), join(dir, 'cert.key')];
     execFileSync(

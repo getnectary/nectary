@@ -127,7 +127,7 @@ export function init(args: string[], home: string, { program, usual }: { program
   say(
     `project ${id}`,
     `kept in ${dir}, ${values.here === true ? 'for this folder only' : 'for every folder that has none of its own'}; its node: ${node}`,
-    ...(local ? ['the node of this machine lets it in'] : [`give that key id to whoever runs ${node}`]),
+    ...(local ? [existsSync(join(home, 'node', 'node.json')) ? 'the node of this machine lets it in' : `nectary node, started here, lets it in; one in a container: nectary node let-in ${id} --project, there`] : [`give that key id to whoever runs ${node}`]),
     '',
     ...(local ? ['The node, if it does not run:    nectary node --public-url <the https URL others reach it at>'] : []),
     `A code for a machine to join:    nectary invite${values.here === true ? ' --here' : ''}`,

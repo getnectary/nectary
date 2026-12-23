@@ -60,8 +60,13 @@ nectary node take-back <id>     # that invitation, not used yet, lets nobody in
 
 The page shows which keys ask to come in, donors and projects with how each has behaved, the invitations and who used
 each, and the open jobs. Started with `--invited-only`, the node refuses a key that brings no invitation and does not
-list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which donors a project uses is still
-`nectary accept`, on the project's machine, and a donor's projects are in its own policy.
+list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which donors a
+project uses is still `nectary accept`, on the project's machine, and a donor's projects are in its own policy.
+
+`--max-gb <n>` bounds the inputs and results of all projects together. The last quarter is for results. Past it a new
+upload is refused until jobs are closed, and the node goes on with those it has.
+
+In a container: `docs/node-image.md`.
 
 It is on that machine only, ten ports over the node's (`--page <host:port>` for another, `--page off` for none). From
 another machine:

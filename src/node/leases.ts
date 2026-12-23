@@ -68,6 +68,7 @@ export class Leases {
   private readonly random: Random;
   private readonly deadlines: Deadlines;
   private readonly maxProjectBytes: number;
+  private readonly maxNodeBytes: number;
   private readonly admission: Admission;
   private readonly conduct: Conduct;
 
@@ -88,6 +89,7 @@ export class Leases {
     this.deadlines = deadlines;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
     this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
+    this.maxNodeBytes = options.maxNodeBytes ?? Infinity;
   }
 
   /**
@@ -337,7 +339,7 @@ export class Leases {
     if (this.workedOn(donor, project).length === 0) throw notItsProject();
     const allowance = this.unfinished(donor, project).reduce((total, job) => total + jobPayload(job).needs.max_out_bytes, 0);
     // The ceiling is twice the project's own limit: one that filled its space still gets its results.
-    return donorIntake(this.store, allowance, 2 * this.maxProjectBytes, project, donor, sha256);
+    return donorIntake(this.store, allowance, 2 * this.maxProjectBytes, this.maxNodeBytes, project, donor, sha256);
   }
 
   /** An input of a job the donor has held a lease for. Any other blob does not exist for it. */

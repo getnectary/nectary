@@ -36,6 +36,8 @@ export interface NodeState {
   /** Null when keys can be changed from here; else why not. */
   fixed: string | null;
   strangers: { minute: number; hour: number; total: number };
+  /** Inputs and results of all the projects; `max_bytes` null when the node was given no limit. */
+  room: { bytes: number; max_bytes: number | null };
   waiting: Array<TurnedAway & { name: string }>;
   donors: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
   projects: Array<{ key: KeyId; name: string; usage: ProjectUsage; invitation: string; deeds: Deed[] }>;
@@ -89,6 +91,7 @@ export interface PageParts {
   /** Those of that file; null without one. */
   invitations: FileInvitations | null;
   invitedOnly: boolean;
+  inContainer?: boolean;
   /** Has the node take up the file at once. */
   takeUp: () => void;
   /** Told of each change, for the node's log. */
@@ -105,6 +108,7 @@ export function nodeState({ node, store, clock, url, admitted, file, invitedOnly
     since_ms: node.conduct.since_ms,
     fixed: file === null ? FIXED : null,
     strangers: node.conduct.strangers(),
+    room: node.jobs.room(),
     waiting: node.conduct.waiting().map((one) => ({ ...one, name: fingerprint(one.key) })),
     donors: overview.donors.map(({ donor, seen_ms, offer, jobs }) => ({
       key: donor,
@@ -161,6 +165,7 @@ export const pageServer = (parts: PageParts, token: string): PageServer =>
       if (parts.invitations === null) throw new NectaryError('forbidden', FIXED);
       return parts.invitations.change(change);
     },
+    inContainer: parts.inContainer ?? false,
   });
 
 // ---- the file that says where the page is, and the token for it ----------------------------------
@@ -231,6 +236,7 @@ export function stateLines(state: NodeState): string[] {
   const lines = [
     `nectary node ${state.url}`,
     `sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} since ${since(state.since_ms)}`,
+    `files kept: ${megabytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${megabytes(state.room.max_bytes)}`}`,
     ...(state.fixed === null ? [] : [state.fixed]),
     '',
     'Waiting to be let in',
