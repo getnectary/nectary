@@ -92,6 +92,22 @@ export const InputSchema = z.discriminatedUnion('kind', [
 ]);
 export type Input = z.infer<typeof InputSchema>;
 
+/**
+ * What an agent is to work by: its project's rules, the skills the task needs. Each is the path of an input the job
+ * itself carries, a file or a folder. Not of a git tree nor of a URL: the donor reads these outside any sandbox to
+ * hand them to the agent, and a git tree may hold links to anywhere on its disk. A receiver that does not know the
+ * field would run the agent without them: a bridge sends such a job only to a donor that says it takes context.
+ */
+const contextPaths = z.array(safePath).min(1).max(MAX_INPUTS);
+
+function addContextIssues(ctx: z.RefinementCtx, context: readonly string[] | undefined, inputs: readonly { kind: string; path: string }[]): void {
+  (context ?? []).forEach((path, index) => {
+    const carried = inputs.some((input) => input.path === path && (input.kind === 'blob' || input.kind === 'archive'));
+    if (!carried) ctx.addIssue({ code: 'custom', path: ['run', 'context', index], message: 'not a file or folder the job carries' });
+  });
+  addDuplicateIssue(ctx, context ?? [], ['run', 'context'], 'duplicate context path');
+}
+
 export const RunSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('agent'),
@@ -99,6 +115,7 @@ export const RunSchema = z.discriminatedUnion('kind', [
     /** Agent CLIs the project accepts, in order of preference. */
     adapters: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).min(1).max(16),
     model: z.string().max(128).optional(),
+    context: contextPaths.optional(),
   }),
   z.object({
     kind: z.literal('command'),
@@ -193,6 +210,7 @@ export const JobSchema = z
       }
       seen.add(input.path);
     });
+    if (job.run.kind === 'agent') addContextIssues(ctx, job.run.context, job.inputs);
     const cacheNames = new Set(job.needs.caches.map((cache) => cache.name));
     if (cacheNames.size !== job.needs.caches.length) {
       ctx.addIssue({ code: 'custom', path: ['needs', 'caches'], message: 'duplicate cache name' });
@@ -333,7 +351,7 @@ const SealedBlobInputSchema = z.object({
 export const JobSecretSchema = z
   .object({
     run: z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('agent'), instructions: text.min(1), model: z.string().max(128).optional() }),
+      z.object({ kind: z.literal('agent'), instructions: text.min(1), model: z.string().max(128).optional(), context: contextPaths.optional() }),
       z.object({ kind: z.literal('command'), argv: z.array(z.string().max(4096)).min(1).max(256) }),
     ]),
     inputs: z
@@ -360,6 +378,7 @@ export const JobSecretSchema = z
       }
     });
     addDuplicateIssue(ctx, secret.inputs.map((input) => input.path), ['inputs'], 'duplicate input path');
+    if (secret.run.kind === 'agent') addContextIssues(ctx, secret.run.context, secret.inputs);
   });
 export type JobSecret = z.infer<typeof JobSecretSchema>;
 export type JobSecretDraft = z.input<typeof JobSecretSchema>;

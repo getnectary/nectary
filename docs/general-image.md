@@ -1,14 +1,16 @@
 # The general image
 
 A `command` job that names no image runs in the first of `images` in the donor's policy. The general image
-(`images/general/Dockerfile`) is made for that place: a C and C++ toolchain, make, cmake, ninja, git, Node, Python and
-the usual archive and download tools. It holds no agent CLI (`docs/agent-image.md`), and it is published nowhere:
-each donor builds its own.
+(`images/general/Dockerfile`) is made for that place: a C and C++ toolchain, make, cmake, ninja, git, Node, Python and the usual
+archive and download tools. It holds no agent CLI ([An image for agent jobs](agent-image.md)), and it is published nowhere: each
+donor builds its own.
 
 **The donor does it by itself.** When it starts, if a project of its policy may run `command` jobs in Docker, and this
-machine does not have the image or has an older one than the `Dockerfile`, it builds it before it takes work: some
-minutes the first time, nothing after. If the build fails, a donor with another image in its policy goes on with
-that one, and one with none stops and says why. `"general_image": false` in the policy turns this off.
+machine does not have the image or has an older one than the `Dockerfile`, it builds it behind the work: some minutes the
+first time, nothing after. Meanwhile a job that names no image runs in the older one or, the first time, in a small one
+with Node and a shell (55 MB), and `nectary jobs workers` says which. If the build fails, the donor goes on with the image
+it has, says why in its log and on its page, and tries again the next time it starts. `"general_image": false` in the policy turns
+this off.
 
 By hand, when you want it:
 
@@ -30,7 +32,7 @@ By hand, when you want it:
    nectary jobs workers
    ```
 
-   The donor's line says `Default image: general 1: gcc 12, make, cmake 3.25, …`. The donor declares it and nobody
+   The donor's line says `default image: general 1: gcc 12, make, cmake 3.25, …`. The donor declares it and nobody
    checks it.
 
 3. After a change of the `Dockerfile` (or an update that brings one), start the donor again, or run `build`. The new image takes
@@ -54,9 +56,9 @@ refused on amd64.
 
 ## Changing what it carries
 
-In a clone of the repository, edit `images/general/Dockerfile`, raise `nectary.general` by one and say in `nectary.notes` what a project should
-know of it (256 characters with the version). A tool that one job needs does not belong here: it goes as an
-input of that job (`docs/toolchains.md`).
+In a clone of the repository, edit `images/general/Dockerfile`, raise `nectary.general` by one and say in `nectary.notes` what a
+project should know of it (256 characters with the version). A tool that one job needs does not belong here: it goes as an input
+of that job ([A toolchain as an input](toolchains.md)).
 
 ## Images a project chooses
 
@@ -86,8 +88,8 @@ pulled for such jobs.
 
 ## What a job installs by itself
 
-A tool that unpacks in a folder comes as an input (`docs/toolchains.md`). A system package does not: the job runs with
-no root and the image closed to writing. For that, a `command` job brings a **setup** (`needs.setup`): a shell script.
+A tool that unpacks in a folder comes as an input ([A toolchain as an input](toolchains.md)). A system package does not: the job
+runs with no root and the image closed to writing. For that, a `command` job brings a **setup** (`needs.setup`): a shell script.
 
 ```sh
 nectary jobs start --needs '{"setup":"apt-get update && apt-get install -y vlc","egress":["deb.debian.org"]}' -- ./run-tests.sh
@@ -106,7 +108,8 @@ kept small and the same from job to job.
   used removed first. It may run for `max_pull_s` at most.
 - Never for an agent job, nor for one with a GPU, nor outside Docker.
 
-**The owner of the donor says yes first.** A job with a setup nobody said yes to waits, and on that machine:
+**The owner of the donor says yes first.** A job with a setup nobody said yes to waits. The page of that machine shows it whole, with a
+button for that job alone and one for that setup from now on. In a terminal there:
 
 ```sh
 nectary allow                          # the jobs that wait, and what each asks

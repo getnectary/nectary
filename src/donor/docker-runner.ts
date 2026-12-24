@@ -30,7 +30,7 @@ import { join } from 'node:path';
 import { NectaryError, sha256Hex, toHex, utf8, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { AgentAdapter, AgentReader, AgentTurn, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
-import { saveSession, turnFor } from './agent-turn.ts';
+import { contextTurn, saveSession, turnFor } from './agent-turn.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
@@ -101,6 +101,9 @@ interface Plan {
   stdin: string | null;
   agent: { adapter: string; turn: AgentTurn; reader: AgentReader } | null;
 }
+
+/** Docker Desktop keeps no sight of a folder that was deleted and made again under the same name, as when the donor is installed anew. */
+const unseen = (stderr: string): string => (/bind source path does not exist/.test(stderr) ? "Docker does not see this donor's folder, though it is there; if it was deleted and made again, start Docker Desktop again. Docker says: " : '');
 
 type Print = (chunk: string, from: 'stdout' | 'stderr') => void;
 
@@ -306,7 +309,7 @@ export class DockerRunner implements Runner {
         ...args,
       ], (child) => (current = child), undefined, null, undefined, secrets);
       if (stopped) return fetched({ kind: 'stopped' });
-      if (made.code !== 0) return fetched({ kind: 'crashed', error: `could not create the container: ${made.stderr.trim()}` });
+      if (made.code !== 0) return fetched({ kind: 'crashed', error: `could not create the container: ${unseen(made.stderr)}${made.stderr.trim()}` });
 
       let tail = '';
       created = true;
@@ -365,13 +368,14 @@ export class DockerRunner implements Runner {
     }
     const able = dockerAdaptersFor(job, policy);
     if (able.length === 0) throw new Error(`this donor has no image to run ${job.run.adapters.join(', ')} in`);
-    const { adapter, turn } = turnFor(job, this.adapters().filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
+    const { adapter, turn: asked } = turnFor(job, this.adapters().filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
     const contained = adapter.contained?.() ?? `${adapter.name} cannot run in a container`;
     if (typeof contained === 'string') throw new Error(contained);
     const image = job.needs.image ?? policy.agent_images?.[adapter.name]?.[0] ?? '';
     const ready = (at: InsideContainer | null): Plan => {
       if (at === null) throw new Error('no way to the provider');
       const inside = contained.inside(at);
+      const turn = contextTurn(asked, job, space, followup);
       return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: inside.reader() } };
     };
     return { image, contained, ready };

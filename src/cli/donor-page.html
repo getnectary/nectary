@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nectary · this machine lends itself</title>
+<style>/* face */
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.fact { padding: 12px 16px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; display: grid; gap: 2px; align-content: start; min-width: 0; }
+.fact.all { grid-column: 1 / -1; }
+.row pre { flex: 1 1 100%; max-height: 240px; }
+#asking .panel { border-color: var(--wait); }
+#asking .row > .grow { gap: 10px; }
+/* Read whole before it is said yes to: nothing of it is out of sight in a box of its own. */
+#asking pre { max-height: none; }
+.says { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.says > div { display: grid; gap: 6px; align-content: start; justify-items: start; min-width: 0; }
+</style>
+</head>
+<body>
+<main>
+  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span id="title">a machine that lends itself</span></h1><nav id="places" aria-label="Pages of this machine" hidden></nav><p class="small push" id="node"></p><button type="button" id="leave" hidden>Log out</button></header>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div class="panel box door" id="first" hidden>
+    <h2>This machine is yours: set the password of its page</h2>
+    <form id="first-form">
+      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
+      <label>Code<span class="small">The machine printed it when it started. There, again: nectary donor status</span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
+      <label>Password<span class="small">Ten characters or more. Whoever has it says what jobs may do on that machine</span><input id="first-password" type="password" autocomplete="new-password" required></label>
+      <button type="submit" class="go">Set it and go in</button>
+    </form>
+  </div>
+  <div class="panel box door" id="enter" hidden>
+    <h2>The page of a machine that lends itself</h2>
+    <form id="enter-form">
+      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
+      <label>Password<input id="enter-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="go">Go in</button>
+    </form>
+    <p class="small">Forgotten? On that machine: nectary donor reset-password</p>
+  </div>
+  <div id="content" hidden>
+    <p class="notice" id="doing" role="status" hidden></p>
+    <div id="asking" hidden>
+      <h2>Waiting for you to say yes<span id="asks-count"></span></h2>
+      <div class="panel" id="asks"></div>
+      <p class="small under">To say no, leave it: the job goes on waiting, goes to another machine that gives it, or is stopped by whoever sent it.</p>
+    </div>
+    <h2>Running here<span id="jobs-count"></span></h2>
+    <div class="panel" id="jobs"></div>
+    <h2>What it lends</h2>
+    <div class="panel facts" id="lends"></div>
+    <h2>Who it works for<span id="works-count"></span></h2>
+    <div class="panel" id="works"></div>
+    <h2>Lately</h2>
+    <div class="panel" id="lately"></div>
+    <div class="foot">
+      <p class="small" id="print"></p>
+      <p class="small" id="policy"></p>
+      <p class="small">To lend it to nobody: nectary donor stop. After a restart of the machine: nectary donor start.</p>
+    </div>
+  </div>
+</main>
+<script>
+'use strict';
+/* face */
+const { open, call, failed, isLocal } = doorway({ command: 'nectary donor page', silent: 'That machine does not answer.', refresh: () => refresh() });
+const PHASE = { waiting: ['wait', 'waiting to start'], running: ['run', 'running'], sending: ['run', 'sending its result'], idle: ['good', 'done, kept for a follow-up'] };
+let state = null;
+
+const row = (...inside) => make('div', 'row', make('div', 'grow', ...inside));
+const small = (text) => (text === '' ? null : make('div', 'small', text));
+const fact = (name, ...lines) => make('div', 'fact', make('div', 'small', name), ...lines.map((line, at) => (typeof line === 'string' ? make('div', at === 0 ? 'what' : 'small', line) : line)));
+const reach = (egress) => (egress === 'any' ? 'any host' : egress.length === 0 ? 'no host' : egress.join(', '));
+
+function contact() {
+  const { contact: heard, now_ms: now } = state;
+  if (!state.ready) return marked('wait', 'getting ready');
+  if (heard === null || heard.answers === null) return marked('wait', 'connecting');
+  return heard.answers ? marked('good', `connected for ${took(now - heard.since_ms)}`) : marked('bad', `no answer for ${took(now - heard.since_ms)}: what runs goes on, and it is tried again`);
+}
+
+function jobRow(job) {
+  const [mark, words] = PHASE[job.phase];
+  const quiet = job.phase === 'running' && job.output_at_ms !== null ? ` · last output ${took(state.now_ms - job.output_at_ms)} ago` : '';
+  const line = make('div', 'line', marked(mark, words), ` for ${took(state.now_ms - job.since_ms)} · ${job.kind} of ${job.of}${job.seq === 0 ? '' : `, follow-up ${job.seq}`} · ${job.job_id.slice(0, 8)}`);
+  const one = row(line, small(quiet.slice(3)));
+  if (job.phase !== 'idle' && job.tail.trim() !== '') one.append(make('pre', '', job.tail.trimEnd().split('\n').slice(-12).join('\n')));
+  return one;
+}
+
+const list = (words) => words.reduce((text, one, index) => `${text}${index === 0 ? '' : index === words.length - 1 ? ' and ' : ', '}${one}`, '');
+
+/** Does it and draws what came of it: a leave that came late says so. */
+async function allow({ job_id, mark }, how) {
+  let problem = '';
+  try {
+    await call('POST', 'allow', { job_id, mark, how });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
+function askRow(one) {
+  const { job_id, of, key, hosts, image, setup } = one;
+  const from = [
+    hosts.length === 0 ? '' : `reach ${list(hosts)}`,
+    image === undefined ? '' : 'run in any public image it names',
+    setup === undefined ? '' : 'have this setup run, and no other',
+  ].filter(Boolean);
+  // The name is what the node calls it; the key is what this machine lent itself to, and no node can change it.
+  const parts = [make('div', 'line', make('span', 'what', of), of === key ? '' : make('span', 'soft', ` ${key}`), ` asks, for its job ${job_id.slice(0, 8)}:`)];
+  if (hosts.length > 0) parts.push(make('div', 'line', `to reach ${list(hosts)}`));
+  if (image !== undefined) parts.push(make('div', 'line', `to run in the image ${image}`));
+  if (setup !== undefined) parts.push(make('div', 'line', 'to have this run over its image, in Docker, with the rights to install. What comes out is kept for later jobs:'), make('pre', '', setup));
+  parts.push(
+    make(
+      'div',
+      'says',
+      make('div', '', button(`once ${job_id}`, 'go', 'Allow once', () => allow(one, 'once')), make('div', 'small', 'This job alone. Nothing is wider after it.')),
+      make('div', '', twice(`always ${job_id}`, 'Allow always', 'Always, from now on?', () => allow(one, 'always'), draw), make('div', 'small', `Every job of ${of} from now on may ${list(from)}.`)),
+    ),
+  );
+  return row(...parts);
+}
+
+function drawLends() {
+  const { lends } = state;
+  if (lends === null) return at('lends').replaceChildren(make('p', 'empty', 'It says so once it is ready.'));
+  const each = `${lends.cpu} CPU${lends.cpu === 1 ? '' : 's'}, ${bytes(lends.memory_mb * 1024 ** 2)}`;
+  at('lends').replaceChildren(
+    fact('Jobs at once', `${lends.slots}`, `${lends.free_slots} free now`),
+    fact('To each', each, [lends.gpus.length === 0 ? '' : lends.gpus.join(', '), `${took(lends.max_wall_s * 1000)} at most`].filter(Boolean).join(' · ')),
+    fact('Any job may reach', reach(lends.egress)),
+    fact('Agents', lends.agents.join(', ') || 'none', ...lends.paused.map((one) => make('div', 'small bad', `${one.what} paused: ${one.until_ms === null ? 'not logged in. Log it in, then nectary donor stop and start' : `back in ${took(one.until_ms - state.now_ms)}`}`))),
+    ...(lends.image === null ? [] : [Object.assign(fact('In Docker, a job that names no image finds', lends.image), { className: 'fact all' })]),
+  );
+}
+
+function worksRow(one) {
+  const where = one.sandboxes.map((name) => (name === 'host' ? 'directly on this machine, as you' : 'in Docker, apart from the rest')).join(' or ');
+  const more = [
+    one.egress === 'any' || one.egress.length > 0 ? `may also reach ${reach(one.egress)}` : '',
+    one.any_image ? 'may name any public image' : '',
+    one.setups === 'any' ? 'may have any setup run' : one.setups > 0 ? `may have ${one.setups} setup${one.setups === 1 ? '' : 's'} run that you said yes to` : '',
+    one.kinds.includes('agent') ? (one.any_command ? 'its agents run any command they want' : 'its agents run only the commands listed in the policy') : '',
+  ].filter(Boolean);
+  return row(make('div', 'line', make('span', 'what', one.name ?? one.key), one.name === undefined ? '' : make('span', 'small', ` ${one.key}`)), small(`${one.kinds.map((kind) => (kind === 'agent' ? 'agents' : 'commands')).join(' and ')}, ${where}`), small(more.join(' · ')));
+}
+
+function draw() {
+  at('title').textContent = `${state.machine} lends itself`;
+  document.title = `Nectary · ${state.machine}`;
+  at('node').replaceChildren(`${state.node.replace(/^https?:\/\//, '')} `, contact());
+  at('doing').hidden = state.doing === null;
+  at('doing').textContent = state.doing === null ? '' : `Now: ${state.doing}`;
+  at('asking').hidden = state.asks.length === 0;
+  at('asks-count').textContent = state.asks.length > 1 ? String(state.asks.length) : '';
+  place('asks', state.asks.map(askRow));
+  const busy = state.jobs.filter((job) => job.phase !== 'idle').length;
+  at('jobs-count').textContent = busy === 0 ? '' : String(busy);
+  at('jobs').replaceChildren(...(state.jobs.length === 0 ? [make('p', 'empty', state.works_for.length === 0 && state.ready ? 'Nothing: it works for nobody yet.' : 'Nothing now. Jobs come by themselves.')] : state.jobs.map(jobRow)));
+  drawLends();
+  at('works-count').textContent = state.works_for.length > 1 ? String(state.works_for.length) : '';
+  at('works').replaceChildren(...(state.works_for.length === 0 ? [make('p', 'empty', 'Nobody yet. On a machine that sends work: nectary invite donor')] : state.works_for.map(worksRow)));
+  at('lately').replaceChildren(...(state.lately.length === 0 ? [make('p', 'empty', 'Nothing yet.')] : state.lately.map((one) => make('div', 'row', make('div', 'line', `${one.text} `, make('span', 'small', `${took(state.now_ms - one.at_ms)} ago`))))));
+  at('print').textContent = `Its key, as the machines it works for show it: ${state.key}`;
+  at('policy').textContent = `What it lends and to whom is written in ${state.policy_file}: a change there is taken up by itself.`;
+}
+
+async function refresh() {
+  try {
+    if (!(await open())) return;
+    state = await call('GET', 'state');
+    notice('');
+    at('content').hidden = false;
+  } catch (error) {
+    await failed();
+    notice(error.message);
+  }
+  if (state !== null) redraw(draw);
+  if (isLocal()) await around('donor', call);
+}
+
+keepOn(refresh);
+</script>
+</body>
+</html>

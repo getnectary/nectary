@@ -8,11 +8,13 @@
 // out take it out of the flags too, or start without them. `get_file` writes with `save_to` under the
 // directory the bridge was started in and under each --allow-path, nowhere else.
 
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { serveMcp } from '../bridge/index.ts';
-import { flags, isMain, onSignal, type Options } from './common.ts';
+import { flags, isMain, onSignal, orFail, type Options } from './common.ts';
 import { openBridge } from './project.ts';
-import { DEFAULT_DIR } from './project-dir.ts';
+import { CONFIG, DEFAULT_DIR } from './project-dir.ts';
+import type { Service } from './queen.ts';
 
 export const OPTIONS = {
   node: { type: 'string', value: '<url>', help: 'the node to work through; if not given, the one saved in --dir' },
@@ -22,9 +24,12 @@ export const OPTIONS = {
   'allow-path': { type: 'string', multiple: true, default: [], value: '<dir>', help: 'one more directory get_file may save under, repeatable' },
 } as const satisfies Options;
 
-export async function main(argv: string[]): Promise<void> {
+/** `service`: the one of this machine, which has the bridge of a project that is set up; with a node, a key or a donor given as a flag it is in this process. */
+export async function main(argv: string[], service?: Service): Promise<void> {
   const values = flags(argv, OPTIONS, 'node src/cli/bridge.ts');
-  const { bridge, project, own } = openBridge(values, true);
+  const flagged = values.node !== undefined || values.key !== undefined || values.donor.length > 0;
+  const through = flagged || !existsSync(join(values.dir, CONFIG)) ? null : await service?.open(resolve(values.dir));
+  const { bridge, project, own } = through ?? openBridge(values, true);
   // stdout carries MCP messages only; anything for a person goes to stderr.
   process.stderr.write(`nectary bridge for project ${project}\n`);
   onSignal(() => undefined);
@@ -32,4 +37,4 @@ export async function main(argv: string[]): Promise<void> {
   process.exit(0);
 }
 
-if (isMain(import.meta.url)) await main(process.argv.slice(2));
+if (isMain(import.meta.url)) await orFail(() => main(process.argv.slice(2)));

@@ -1,5 +1,5 @@
-// Task 11: the scenarios where something goes wrong on purpose. Each runs under many seeds over
-// the faulty network, and every invariant of task 10 is checked after each one.
+// The scenarios where something goes wrong on purpose. Each runs under many seeds over
+// the faulty network, and every invariant of the protocol is checked after each one.
 
 import { describe, expect, it } from 'vitest';
 import type { Bridge, ResultView } from '../../src/bridge/index.ts';
@@ -44,11 +44,11 @@ type SeedTest = (seed: number) => Promise<void>;
  * `failing`: seeds that fail today for a known fault. They run as `it.fails`, so
  * the suite stays green and a fix flips them: once one passes, take it off the list.
  */
-function bySeed(failing: number[] | 'all', task: string, name: string, test: SeedTest): void {
+function bySeed(failing: number[] | 'all', why: string, name: string, test: SeedTest): void {
   const known = failing === 'all' ? SEEDS : failing;
   const passing = SEEDS.filter((seed) => !known.includes(seed));
   if (passing.length > 0) it.each(passing)(name, test);
-  if (known.length > 0) it.fails.each(known)(`${name} [known fault, ${task}]`, test);
+  if (known.length > 0) it.fails.each(known)(`${name} [known fault, ${why}]`, test);
 }
 const LEASE_MS = 60_000;
 
@@ -349,7 +349,7 @@ describe('a donor cut off for longer than its lease, that comes back', () => {
     expect(jobRecord(world, jobId).timeline.map((entry) => entry.event)).toContain('lease_expired_retry');
   });
 
-  bySeed('all', 'accepted, task 11', 'with a second donor, away for longer than that: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
+  bySeed('all', 'accepted', 'with a second donor, away for longer than that: its one run is delivered, and the job is not run twice (seed %i)', async (seed) => {
     const { world, jobId } = await cutWithTwo(seed, 400_000);
     expect(runsOf(world, jobId)).toEqual([0]);
   });
@@ -428,7 +428,9 @@ describe.each(['memory', 'sqlite'] as const)('a node restart mid-job (%s store)'
   it.each(SEEDS)('while queued (seed %i)', (seed) =>
     restartWhen(seed, (world, jobId) => jobRecord(world, jobId).state === 'queued', { startAfterMs: 60_000 }));
 
-  it.each(SEEDS)('while leased (seed %i)', (seed) => restartWhen(seed, (world, jobId) => jobRecord(world, jobId).state === 'leased'));
+  // A job is only leased until its donor says that it began: the queen has to know of the job by then, whatever replies were lost.
+  it.each(SEEDS)('while leased (seed %i)', (seed) =>
+    restartWhen(seed, (world, jobId) => jobRecord(world, jobId).state === 'leased', { startAfterMs: 30_000 }));
 
   it.each(SEEDS)('while running (seed %i)', (seed) => restartWhen(seed, (world, jobId) => isRunning(world, jobId)()));
 

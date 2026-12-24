@@ -7,6 +7,8 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { cleanUp, codeIn, folder, json, keyIn, nectary, up } from './homes.ts';
+import { Browser, openPage, pastTheWarning } from './page-dom.ts';
+import { pageHtml } from '../../src/cli/pages.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const DOCKERFILE = 'images/node/Dockerfile';
@@ -28,7 +30,7 @@ async function freePort(): Promise<number> {
 /** Nothing of the container is writable but its volume, and it has no privilege. */
 function run(name: string, port: number, ...flags: string[]): void {
   const shut = ['--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '256m'];
-  docker('run', '--detach', '--name', name, '--volume', `${name}:/data`, '--publish', `127.0.0.1:${port}:7070`, ...shut, NAME, ...flags);
+  docker('run', '--detach', '--name', name, '--volume', `${name}:/data`, '--publish', `127.0.0.1:${port}:7443`, ...shut, NAME, ...flags);
 }
 
 /** A node in a container, with a project and a donor of its own on this machine, set up as the docs say. */
@@ -36,9 +38,14 @@ async function group(letter: string) {
   const name = `${NAME}-${letter}`;
   const port = await freePort();
   const url = `https://127.0.0.1:${port}`;
-  run(name, port, '--own-certificate', '--public-url', url, '--max-gb', '5');
-  await expect.poll(() => docker('logs', name), { timeout: 20_000 }).toContain('its page is on');
+  run(name, port, '--max-gb', '5');
+  await expect.poll(() => docker('logs', name), { timeout: 20_000 }).toContain('nobody sends work through it yet');
   const node = (...args: string[]) => docker('exec', name, 'nectary', 'node', ...args);
+  // What a browser sends at the first visit, which is all there is to set.
+  const browser = new Browser(pastTheWarning);
+  const code = /sets the password: (\S+)/.exec(docker('logs', name))![1]!;
+  const first = await browser.fetch(`${url}/first`, { method: 'POST', body: JSON.stringify({ code, password: `the password of ${letter}`, address: url }) });
+  expect(first.status, await first.text()).toBe(200);
   const [queen, worker] = [folder(), folder()];
   const connected = nectary(queen, ['join', codeIn(docker('exec', name, 'nectary', 'invite', 'queen', `queen-${letter}`))]);
   expect(connected.code, connected.err).toBe(0);
@@ -67,7 +74,7 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
   }, 120_000);
   afterEach(cleanUp);
   afterAll(() => {
-    for (const letter of ['a', 'b']) {
+    for (const letter of ['a', 'b', 'try']) {
       spawnSync('docker', ['rm', '--force', `${NAME}-${letter}`], { stdio: 'ignore' });
       spawnSync('docker', ['volume', 'rm', `${NAME}-${letter}`], { stdio: 'ignore' });
     }
@@ -84,6 +91,10 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     expect(a.shown()).toMatchObject({ projects: [{ key: a.project }], donors: [{ key: a.donor }], jobs: { settled: { done: 1 } }, room: { max_bytes: 5 * 1024 ** 3 } });
     expect(b.shown()).toMatchObject({ projects: [{ key: b.project }], donors: [{ key: b.donor }], jobs: { settled: { done: 1 } } });
     expect(b.jobs('status', ofA).code).not.toBe(0);
+    // What the image hands to a machine that joins is the whole program, the recipe of a donor's image included.
+    const handed = Buffer.from(await (await pastTheWarning(`${a.url}/install/nectary.tgz`, {})).arrayBuffer());
+    const names = execFileSync('tar', ['-tzf', '-'], { input: handed, encoding: 'utf8' }).split('\n');
+    expect(names).toEqual(expect.arrayContaining(['src/cli/nectary.ts', 'src/cli/install.sh', 'images/general/Dockerfile', 'node_modules/zod/package.json']));
 
     // One stopped leaves the other working.
     docker('stop', a.name);
@@ -94,11 +105,37 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     // Another container over the same volume, told nothing: the flags, the keys and the jobs are those of before.
     docker('rm', a.name);
     run(a.name, a.port);
-    await expect.poll(() => docker('logs', a.name), { timeout: 20_000 }).toContain('its page is on');
+    await expect.poll(() => docker('logs', a.name), { timeout: 20_000 }).toContain(`its page is on ${a.url}`);
+    const back = await pastTheWarning(`${a.url}/enter`, { method: 'POST', body: JSON.stringify({ password: 'the password of a' }) });
+    expect(back.status).toBe(200);
     expect(a.shown()).toMatchObject({ url: expect.stringMatching(new RegExp(`^${a.url}#`)), projects: [{ key: a.project }], donors: [{ key: a.donor }] });
     expect(a.jobs('result', ofA).out).toContain('from a');
     const after = a.job('echo', 'again');
     expect(a.jobs('wait', after, '--max-s', '40').code).toBe(0);
     expect(json(join(a.queen, 'project', 'bridge.json')).donors).toEqual([a.donor]);
+  });
+
+  it('with `try`, all of it in one container: a job done, on the pages that are published, and nothing left after', async () => {
+    const name = `${NAME}-try`;
+    const ports = [await freePort(), await freePort(), await freePort()] as const;
+    docker('run', '--detach', '--rm', '--name', name, ...[7077, 7078, 7079].flatMap((port, at) => ['--publish', `127.0.0.1:${ports[at]}:${port}`]), '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', NAME, 'try');
+    await expect.poll(() => docker('logs', name), { timeout: 40_000 }).toContain('Ctrl-C ends it');
+    const said = docker('logs', name);
+    const at = (port: number, published: number): string => new RegExp(`http://127\\.0\\.0\\.1:${port}/#\\S+`).exec(said)![0].replace(String(port), String(published));
+    const jobs = await openPage(pageHtml('queen-page.html'), at(7077, ports[0]));
+    expect(jobs.at('detail').textContent).toContain('Hello from Linux');
+    expect((await openPage(pageHtml('donor-page.html'), at(7078, ports[1]))).at('works').textContent).toContain('you');
+    expect((await openPage(pageHtml('node-page.html'), at(7079, ports[2]))).at('donors').textContent).toContain('helper');
+    const another = docker('exec', name, 'nectary', 'jobs', 'start', '--', 'echo', 'another').trim();
+    expect(docker('exec', name, 'nectary', 'jobs', 'wait', another, '--max-s', '20')).toBeDefined();
+    docker('stop', '--time', '5', name);
+    // Docker takes it away a moment after it has stopped.
+    await expect.poll(() => spawnSync('docker', ['container', 'inspect', name], { stdio: 'ignore' }).status, { timeout: 10_000 }).not.toBe(0);
+  });
+
+  it('with `try`, takes nothing of a node that is there', () => {
+    const name = `${NAME}-b`;
+    const ran = spawnSync('docker', ['run', '--rm', '--volume', `${name}:/data`, NAME, 'try'], { encoding: 'utf8', timeout: 30_000 });
+    expect(ran).toMatchObject({ status: 2, stderr: expect.stringContaining('for a container with no volume') });
   });
 });

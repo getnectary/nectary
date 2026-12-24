@@ -3,19 +3,23 @@
 // `node src/cli/image.ts load <file> [--policy ...]`     takes one from such a file, and puts it first in the policy
 // The general image is what a command job runs in when it names none: images/general/Dockerfile. It is
 // built on each donor and published nowhere. The donor does `build` by itself when it starts, if the image
-// is missing or the Dockerfile is newer (`prepareImage`). A running donor takes an edited policy up by itself.
+// is missing or the Dockerfile is newer. That takes minutes, so it goes on behind the work: until it is there, a job
+// that names none runs in a small image that is there in seconds. A running donor takes an edited policy up by itself.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { dockerProblem, parsePolicy, type Policy } from '../donor/index.ts';
+import { DEFAULT_RELAY_IMAGE, dockerProblem, parsePolicy, type Policy } from '../donor/index.ts';
 import { MAX_IMAGE_NOTES } from '../node/index.ts';
 import { fail, isMain } from './common.ts';
 
 const NAME = 'nectary-general';
+/** The one that ties a job to the donor's proxy: a machine that lends itself needs it anyway, and it comes in seconds. */
+const SMALL = DEFAULT_RELAY_IMAGE;
+export const SMALL_NOTES = 'small: Alpine with node 24 and npm; no compiler, git nor python';
 const FOLDER = fileURLToPath(new URL('../../images/general', import.meta.url));
 
 interface Image {
@@ -115,11 +119,11 @@ export function loadImage(file: string, command: ImageCommand): void {
 }
 
 /**
- * What a donor does before it takes work: builds the general image if a job may need it and this machine
- * does not have it, or has an older one than the Dockerfile. Null: nothing is in the way. Else why there
- * is no image to run a job in; with another image in the policy, a failed build is only said.
+ * What a donor does before it takes work: sees that a job that names no image has one to run in. `problem`: why there
+ * is none. `behind`: the general image is missing, or older than the Dockerfile, and is still to be built.
  */
-export function prepareImage(command: ImageCommand): string | null {
+export async function readyImages(command: ImageCommand): Promise<{ problem: string | null; behind: boolean }> {
+  const NOTHING = { problem: null, behind: false };
   let raw: RawPolicy;
   let policy: Policy;
   try {
@@ -127,12 +131,13 @@ export function prepareImage(command: ImageCommand): string | null {
     policy = parsePolicy(raw);
   } catch {
     // Whoever reads the policy next says what is wrong with it.
-    return null;
+    return NOTHING;
   }
   const wanted = Object.values(policy.projects).some((project) => project.kinds.includes('command') && project.sandboxes.includes('docker'));
-  if (!wanted || policy.general_image === false || dockerProblem(command.docker) !== null) return null;
+  if (!wanted || policy.general_image === false || dockerProblem(command.docker) !== null) return NOTHING;
   const docker = dockerOf(command);
-  const here = generalIn(raw).map((name) => {
+  const general = generalIn(raw);
+  const here = general.map((name) => {
     try {
       return inspect(docker, name);
     } catch {
@@ -140,32 +145,97 @@ export function prepareImage(command: ImageCommand): string | null {
     }
   });
   const has = Math.max(-1, ...here.map((image) => Number(image?.version ?? -1)));
+  const file = join(command.folder ?? FOLDER, 'Dockerfile');
+  let wants: string | undefined;
   try {
-    const file = `${command.folder ?? FOLDER}/Dockerfile`;
-    const wants = /^LABEL nectary\.general=(\d{1,9})$/m.exec(readFileSync(file, 'utf8'))?.[1];
-    if (wants === undefined) throw new Error(`${file} has no label nectary.general with a number`);
-    if (has >= Number(wants)) return null;
-    command.say(`building the general image, version ${wants}: ${has < 0 ? 'this machine does not have it' : `this machine has version ${has}`}. The first time takes some minutes`);
-    buildImage(command);
-    return null;
-  } catch (error) {
-    const why = `could not build the general image: ${error instanceof Error ? error.message : String(error)}`;
-    const others = policy.images.filter((name) => !name.startsWith(`${NAME}@`));
-    if (has < 0 && others.length === 0) return why;
-    if (has < 0 && here.length > 0) {
-      // Named there and nowhere to be had: each job that names no image would try to pull it.
-      // Read again: the build took minutes, and what the owner wrote in the policy meanwhile must stay.
-      try {
-        const { image_notes: _gone, ...now } = readPolicy(command.policy);
-        const gone = new Set(generalIn(raw));
-        replace(command.policy, `${JSON.stringify({ ...now, images: (now.images ?? []).filter((name) => !gone.has(name)) }, null, 2)}\n`);
-      } catch {
-        // No longer a policy: whoever reads it next says what is wrong with it.
-      }
-    }
-    command.say(`${why}. A job that names no image runs in ${has < 0 ? others[0] : policy.images[0]}`);
-    return null;
+    wants = /^LABEL nectary\.general=(\d{1,9})$/m.exec(readFileSync(file, 'utf8'))?.[1];
+  } catch {
+    // Said below.
   }
+  if (wants === undefined) command.say(`${file} is no general image: it has no label nectary.general with a number`);
+  else if (has >= Number(wants)) return NOTHING;
+  const behind = wants !== undefined;
+  if (has >= 0) return { problem: null, behind };
+
+  const others = policy.images.filter((name) => !name.startsWith(`${NAME}@`));
+  // Named there and nowhere to be had: each job that names no image would try to pull it.
+  if (general.length > 0) forget(command.policy, general);
+  if (others.length > 0) return { problem: null, behind };
+  const problem = await getSmall(command, docker);
+  if (problem !== null) return { problem: `${problem}, and there is no other image to run a job in`, behind: false };
+  const now = readPolicy(command.policy);
+  replace(command.policy, `${JSON.stringify({ ...now, images: [SMALL, ...(now.images ?? [])], image_notes: SMALL_NOTES }, null, 2)}\n`);
+  return { problem: null, behind };
+}
+
+/** Takes images of the donor's own out of the policy as it is by now: what its owner wrote meanwhile stays. */
+function forget(path: string, gone: string[]): void {
+  const { image_notes: _of, ...now } = readPolicy(path);
+  replace(path, `${JSON.stringify({ ...now, images: (now.images ?? []).filter((name) => !gone.includes(name)) }, null, 2)}\n`);
+}
+
+/** Why the small image is not here and could not be had, or null. */
+async function getSmall({ docker: bin = 'docker', say }: ImageCommand, docker: Docker): Promise<string | null> {
+  try {
+    docker(['image', 'inspect', SMALL]);
+    return null;
+  } catch {
+    say('getting a small image to begin with, some 55 MB');
+  }
+  const child = spawn(bin, ['pull', '--quiet', SMALL], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let said = '';
+  child.stderr.setEncoding('utf8').on('data', (text: string) => (said = `${said}${text}`.slice(-2_000)));
+  const code = await new Promise<number | string>((done) => {
+    child.once('error', (error) => done(error.message));
+    child.once('close', (status, signal) => done(status ?? signal ?? 1));
+  });
+  return code === 0 ? null : `docker could not get ${SMALL} (${said.trim().split('\n').at(-1) || code})`;
+}
+
+/** Out of all that a build printed, what it ended with and the line that says why. */
+function whyIn(printed: string): string {
+  const lines = printed.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  const end = lines.pop() ?? 'it said nothing';
+  const cause = lines.findLast((line) => /error|unknown|fail|denied|cannot|no space/i.test(line)) ?? lines.at(-1);
+  return cause === undefined ? end : `${end}: ${cause.slice(0, 300)}`;
+}
+
+/**
+ * Builds the general image while the donor works, in a process of its own: docker is waited for with nothing else going
+ * on. `at` is told what it is at, and null at the end. One that fails is tried again at the next start.
+ */
+export function buildBehind(command: ImageCommand, at: (line: string | null) => void): { stop: () => void; done: Promise<void> } {
+  const { policy, docker = 'docker', folder, say } = command;
+  const program = join(import.meta.dirname, `image${extname(import.meta.filename)}`);
+  say('building the general image behind the work: the first time takes some minutes');
+  at('building the general image, with compilers, git and python; until it is there, a job that names no image gets the one there is');
+  const child = spawn(process.execPath, [program, 'build', `--policy=${policy}`, `--docker=${docker}`, ...(folder === undefined ? [] : [`--folder=${folder}`])], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let said = '';
+  let last = '';
+  child.stdout.setEncoding('utf8').on('data', (text: string) => (said += text));
+  child.stderr.setEncoding('utf8').on('data', (text: string) => (last = `${last}${text}`.slice(-4_000)));
+  let stopped = false;
+  const done = new Promise<void>((end) => {
+    const over = (why: string | null): void => {
+      at(null);
+      if (!stopped) for (const line of why === null ? said.trim().split('\n') : [`could not build the general image: ${why}. It is tried again at the next start; meanwhile a job that names no image runs in the one there is`]) say(line);
+      end();
+    };
+    child.once('error', (error) => over(error.message));
+    child.once('close', (code) => over(code === 0 ? null : whyIn(last)));
+  });
+  return {
+    stop: () => {
+      stopped = true;
+      // With the docker it waits for: alone, that one would go on building for nobody.
+      try {
+        if (child.pid !== undefined) process.kill(process.platform === 'win32' ? child.pid : -child.pid);
+      } catch {
+        // It ended by itself.
+      }
+    },
+    done,
+  };
 }
 
 type RawPolicy = Record<string, unknown> & { images?: string[]; image_notes?: string };
@@ -212,7 +282,7 @@ function adopt(docker: Docker, image: Image, { policy: path, say }: ImageCommand
 /** The version, always the image's own; then the owner's words if they wrote some, else the image's. */
 function notesFor(docker: Docker, image: Image, before: string | undefined, written: string | undefined): string {
   const words = written?.replace(/^general \d+(: |$)/, '') ?? '';
-  let own = words !== '' && words !== image.words;
+  let own = words !== '' && words !== image.words && written !== SMALL_NOTES;
   if (own && before !== undefined) {
     try {
       own = inspect(docker, before).words !== words;
@@ -236,13 +306,13 @@ function replace(path: string, text: string): void {
   }
 }
 
-const USAGE = 'usage: node src/cli/image.ts build | save <file> | load <file>   [--policy policy.json]';
+const USAGE = 'usage: nectary image build | save <file> | load <file>   [--policy policy.json]';
 
 export function main(argv: string[]): void {
   try {
-    const { values, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { policy: { type: 'string', default: 'policy.json' }, docker: { type: 'string', default: 'docker' } } });
+    const { values, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { policy: { type: 'string', default: 'policy.json' }, docker: { type: 'string', default: 'docker' }, folder: { type: 'string' } } });
     const [what, file, ...more] = positionals;
-    const command: ImageCommand = { policy: values.policy, docker: values.docker, say: (line) => void process.stdout.write(`${line}\n`) };
+    const command: ImageCommand = { policy: values.policy, docker: values.docker, ...(values.folder === undefined ? {} : { folder: values.folder }), say: (line) => void process.stdout.write(`${line}\n`) };
     if (what === 'build' && file === undefined) return buildImage(command);
     if (what === 'save' && file !== undefined && more.length === 0) return saveImage(resolve(file), command);
     if (what === 'load' && file !== undefined && more.length === 0) return loadImage(resolve(file), command);

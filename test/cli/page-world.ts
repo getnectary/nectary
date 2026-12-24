@@ -6,16 +6,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { FileInvitations, parseAdmitted } from '../../src/cli/admitted.ts';
-import { callPage, pageServer, type NodeState } from '../../src/cli/node-page.ts';
+import { pageHtml } from '../../src/cli/pages.ts';
+import { callPage, frontPage, pageServer, type NodeState, type PageParts } from '../../src/cli/node-page.ts';
+import { Lately } from '../../src/cli/node-view.ts';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
 import { HttpNodeLink } from '../../src/donor/index.ts';
-import { MemoryStore, Node, NodeServer, type Admitted, type InvitationChange, type KeyChange, type PageServer } from '../../src/node/index.ts';
+import { Door, MemoryStore, Node, NodeServer, Tickets, type Admitted, type KeptPassword, type InvitationChange, type KeyChange, type PageServer } from '../../src/node/index.ts';
 import type { KeyId } from '../../src/protocol/index.ts';
 import { SeededRandom, T0, VirtualClock, type TestKey } from '../../src/testkit/index.ts';
-import { openPage } from './page-dom.ts';
+import { openPage, type Browser } from './page-dom.ts';
 
 export const TOKEN = 't'.repeat(43);
-export const HTML = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'cli', 'node-page.html'), 'utf8');
+export const HTML = pageHtml('node-page.html');
+/** The least work there is: what a real one costs is not what is tried here. */
+export const CHEAP = { n: 2, r: 1, p: 1 };
 
 const open: Array<NodeServer | PageServer> = [];
 const dirs: string[] = [];
@@ -30,7 +34,11 @@ export interface WorldOptions {
   flags?: true;
   maxCallsPerMinute?: number;
   publicUrl?: string;
+  /** The page is at the node's own address too, behind a password; `told`: with the address other machines were told, null when none. */
+  front?: { told: string | null; files?: Parameters<typeof frontPage>[3]; install?: string; /** Why its address cannot be told from the page, as with --public-url. */ fixed?: string };
   invitedOnly?: boolean;
+  /** Hands out the program, with what curl is told of its certificates. */
+  install?: { pins: string | null };
   /** Started again over the files of another. */
   after?: { file: string; store: MemoryStore; clock: VirtualClock };
 }
@@ -60,24 +68,52 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
   };
   const invitations = options.flags === true ? null : new FileInvitations({ file: path, clock, now: () => now, takeUp, say });
   const invitedOnly = options.invitedOnly ?? false;
+  let kept: KeptPassword | null = null;
+  const door = options.front === undefined ? null : new Door({ clock, random: new SeededRandom(9), kept: () => kept, keep: (password) => void (kept = password), say, cost: CHEAP });
+  let told = options.front === undefined ? undefined : options.front.told;
+  const parts: PageParts = {
+    node,
+    store,
+    lately: new Lately(node, store),
+    clock,
+    address: {
+      now: () => (told === undefined ? (options.publicUrl ?? url) : told),
+      fixed: options.front === undefined ? 'given by a flag' : (options.front.fixed ?? null),
+      tell: (origin) => {
+        if (told === origin) return false;
+        told = origin;
+        server.answersAt(origin);
+        return true;
+      },
+      ...(options.front?.install === undefined ? {} : { install: () => options.front?.install }),
+    },
+    admitted: () => now,
+    file: options.flags === true ? null : path,
+    invitations,
+    invitedOnly,
+    takeUp,
+    say,
+  };
   const server = new NodeServer({
     node,
     clock,
     random: new SeededRandom(8),
     admitted: now,
     invitedOnly,
+    ...(options.install === undefined ? {} : { install: options.install }),
     ...(invitations === null ? {} : { invitations }),
     ...(options.maxCallsPerMinute === undefined ? {} : { maxCallsPerMinute: options.maxCallsPerMinute }),
+    ...(door === null ? {} : { page: frontPage(parts, door, 'test', options.front?.files ?? {}) }),
   });
   const url = await server.listen();
-  const page = pageServer(
-    { node, store, clock, url: options.publicUrl ?? url, admitted: () => now, file: options.flags === true ? null : path, invitations, invitedOnly, takeUp, say },
-    TOKEN,
-  );
+  const tickets = new Tickets(clock, new SeededRandom(10));
+  const page = pageServer(parts, TOKEN, tickets, door);
   const at = await page.listen();
   open.push(server, page);
   const access = { url: at, token: TOKEN };
   return {
+    parts,
+    door,
     store,
     clock,
     node,
@@ -92,7 +128,9 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
     /** As the page lets in one that asked, under the name it gave. */
     letIn: (role: KeyChange['role'], key: KeyId, name: string) => callPage(access, '/keys', { action: 'let_in', role, key, name }),
     invite: (change: InvitationChange) => callPage(access, '/invitations', change),
-    browser: () => openPage(HTML, `${at}/#${TOKEN}`),
+    browser: () => openPage(HTML, `${at}/#${tickets.give()}`),
+    /** The page at the address of the node, as a browser of another machine opens it. */
+    visit: (browser?: Browser, hash = '') => openPage(HTML, `${url}/${hash}`, browser),
     donor: (key: TestKey) => new HttpNodeLink({ url, key }),
     project: (key: TestKey) => new HttpProjectLink({ url, key }),
   };

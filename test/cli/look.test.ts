@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { JOB_STATES } from '../../src/protocol/index.ts';
 import { runCommand, type CommandFlags } from '../../src/bridge/index.ts';
-import { depthOf, faceOf, markOf, MARKS, openTable, paint, paintLine, type Depth } from '../../src/cli/look.ts';
+import { aside, depthOf, depthOn, done, faceOf, helpWords, markOf, MARKS, next, openTable, paint, paintLine, refused, worded, type Depth } from '../../src/cli/look.ts';
 import { donorA, SUMMARISE, world } from '../bridge/world.ts';
 
 describe('the look of the terminal', () => {
@@ -29,6 +29,40 @@ describe('the look of the terminal', () => {
     expect(paintLine({ text: 'Jobs', mark: 'run' }, 'none')).toBe('Jobs');
     // The width is the same with the mark as without: what was fitted to the terminal still fits.
     expect([...paintLine({ text: '  abc', mark: 'good' }, 'none')]).toHaveLength(5);
+  });
+
+  it('says what a command did, refused or leaves to do the same way, and in bare words where no person reads', () => {
+    const lines = [done('connected'), next('  nectary accept x'), aside('kept there'), 'as it is'];
+    expect(lines.map((line) => worded(line, null))).toEqual(['connected', '  nectary accept x', 'kept there', 'as it is']);
+    expect(lines.map((line) => worded(line, 'none'))).toEqual(['✓ connected', '  nectary accept x', 'kept there', 'as it is']);
+    expect(lines.map((line) => worded(line, 'basic'))).toEqual(['\x1b[32m✓\x1b[0m connected', '\x1b[32m  nectary accept x\x1b[0m', '\x1b[2mkept there\x1b[0m', 'as it is']);
+    expect(refused('no such job\ntry again', null)).toBe('no such job\ntry again');
+    expect(refused('no such job\ntry again', 'basic')).toBe('\x1b[31m✕\x1b[0m no such job\ntry again');
+    expect(depthOn({}, { COLORTERM: 'truecolor' })).toBeNull();
+    expect(depthOn({ isTTY: true }, { COLORTERM: 'truecolor' })).toBe('true');
+  });
+
+  it('sets apart in a help what is typed from what it does, and changes none of its words', () => {
+    const help = ['Usage: nectary <command>', '', 'THE NODE', '  node page', '            prints an address.  Good once', '  connect <node> [name]', '              --here         for this folder only', '                             and no other', 'As it was, in prose.', ''].join('\n');
+    expect(helpWords(help, null)).toBe(help);
+    const shown = helpWords(help, 'basic');
+    expect(shown.replace(/\x1b\[[\d;]*m/g, '')).toBe(help);
+    for (const typed of ['nectary <command>', 'node page', 'connect <node> [name]', '--here']) expect(shown).toContain(`\x1b[1m${typed}\x1b[0m`);
+    expect(shown).toContain('\x1b[32mTHE NODE\x1b[0m');
+    expect(shown).toContain('\n                             and no other\nAs it was, in prose.\n');
+  });
+
+  it('shows a donor under its name and whether work can go there now, folded to the width', () => {
+    const worker = { donor: 'ed25519:x' as never, name: 'linux, donor 6173a40e73c2', online: true, last_seen_ms: 0, free_slots: 1, kinds: ['command'], adapters: [], paused: [], summary: `linux is online. ${'Many words of it. '.repeat(12)}`, donor_said: 'small\x1b[2J image' };
+    const rows = faceOf('none', () => 60).worker(worker).trimEnd().split('\n');
+    expect(rows[0]).toBe('✓ ready    linux, donor 6173a40e73c2');
+    for (const row of rows) expect([...row].length).toBeLessThanOrEqual(60);
+    for (const row of rows.slice(1)) expect(row).toMatch(/^ {4}\S/);
+    expect(rows.at(-1)).toContain('The donor says: small');
+    expect(rows.join('')).not.toContain('\x1b');
+    const first = (more: object): string => faceOf('none', () => 60).worker({ ...worker, ...more }).split('\n')[0]!;
+    expect(first({ free_slots: 0 })).toMatch(/^● busy /);
+    expect(first({ online: false })).toMatch(/^· offline /);
   });
 
   it('has a mark for every state a job can be in', () => {
@@ -85,7 +119,7 @@ describe('the job commands at a terminal', () => {
   it('status and stop say the state with its mark, in the bridge\'s own words', async () => {
     const w = world();
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    expect((await terminal(w)(['status', job_id])).out).toMatch(/^◌ queued {2}Queued for 0ms\. No donor that accepts this project has been seen yet\.\n$/);
+    expect((await terminal(w)(['status', job_id])).out).toMatch(/^◌ queued {2}Queued for 0ms\. No donor that accepts this project has been seen yet\.\ncontext: none\n$/);
     expect((await terminal(w)(['stop', job_id])).out).toMatch(/^· cancelled {2}Cancelled /);
     expect((await terminal(w, 'basic')(['status', job_id])).out).toMatch(/^\x1b\[2m· cancelled\x1b\[0m {2}Cancelled /);
   });

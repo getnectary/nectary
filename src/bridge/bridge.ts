@@ -135,6 +135,8 @@ export interface JobView {
   set_aside?: number;
   /** The job a `send` restarted this one as, when its donor was gone. */
   restarted_as?: string;
+  /** What an agent job of this bridge brought for the agent to work by, by its path there. Empty: nothing. */
+  context?: string[];
 }
 
 export interface WaitAnswer extends JobView {
@@ -211,6 +213,8 @@ export interface WorkerView {
   any_image?: true;
   /** It runs the setup a command job brings: `any`, or `ask`, once its owner has read it and said yes. */
   setup?: 'any' | 'ask';
+  /** An agent there gets the context its job brings. A donor that does not say it gets no job that brings one. */
+  context?: true;
   /** What a job that names no image finds there, as the donor declares it. */
   image_notes?: string;
   /** The hosts a job may name in `needs.egress` and still go there. Empty: a job there has no network. */
@@ -401,18 +405,27 @@ export class Bridge {
    * leaves them out, since the model travels sealed and the node cannot tell. With none that has it the
    * job would only wait until it expired, so it is refused here, saying what there is. A donor the node
    * has never seen counts for neither: it checks the job itself when it comes.
+   *
+   * With a context, those that do not say they hand it to the agent are left out too, one never seen among them:
+   * a donor of before would not refuse the job, it would run the agent without its rules and say nothing.
    */
   private async lacking({ run, deny = [] }: StartSpec): Promise<KeyId[]> {
-    if (run.kind !== 'agent' || run.model === undefined) return [];
+    if (run.kind !== 'agent' || (run.model === undefined && run.context === undefined)) return [];
     const { adapters, model } = run;
-    const workers = (await this.workersWithin(this.callMs)).filter((worker) => worker.last_seen_ms !== null && !deny.includes(worker.donor));
+    const accepted = (await this.workersWithin(this.callMs)).filter((worker) => !deny.includes(worker.donor));
+    const without = run.context === undefined ? [] : accepted.filter((worker) => worker.context !== true).map(({ donor }) => donor);
+    if (accepted.length > 0 && without.length === accepted.length) {
+      throw new NectaryError('bad_request', 'no donor this project accepts says that its agents get the context a job brings: it has never reached the node, or it or the node is of a version before that. Update them; or start the job with an empty context, its rules among the files and named in the instructions');
+    }
+    if (model === undefined) return without;
+    const workers = accepted.filter((worker) => worker.last_seen_ms !== null && !without.includes(worker.donor));
     const clis = workers.map((worker) => ({
       donor: worker.donor,
       // One paused is still one it has: the job may wait for it.
       has: adapters.filter((name) => worker.adapters.includes(name) || worker.paused.some((pause) => pause.adapter === name)).map((name) => ({ name, models: worker.models?.[name] })),
     }));
     const lacks = clis.filter(({ has }) => !has.some(({ models }) => models === undefined || models.includes(model)));
-    if (workers.length === 0 || lacks.length < clis.length) return lacks.map(({ donor }) => donor);
+    if (workers.length === 0 || lacks.length < clis.length) return [...without, ...lacks.map(({ donor }) => donor)];
     const offered = Object.fromEntries(adapters.map((name) => [name, [...new Set(clis.flatMap(({ has }) => has.flatMap((cli) => (cli.name === name ? (cli.models ?? []) : []))))]]));
     throw new NectaryError('bad_request', `no donor this project accepts has the model ${said(model, 128)} for ${adapters.join(', ')}. The models they say they have are under details.models`, { details: { models: offered } });
   }
@@ -693,6 +706,8 @@ export class Bridge {
     if (status.worker !== undefined) view.donor = status.worker.donor;
     if (aside > 0) view.set_aside = aside;
     if (entry?.restartedAs !== undefined) view.restarted_as = entry.restartedAs;
+    // Not of a closed one: the bridge forgets the job, and a second close answers as the first.
+    if (entry?.job.run.kind === 'agent' && status.state !== 'closed') view.context = [...(entry.job.run.context ?? [])];
     return view;
   }
 
@@ -1129,6 +1144,7 @@ export class Bridge {
         ...(models === undefined ? {} : { models }),
         ...(known.any_image === true ? { any_image: true as const } : {}),
         ...(known.setup === undefined ? {} : { setup: known.setup }),
+        ...(known.context === true ? { context: true as const } : {}),
         ...(image_notes === undefined ? {} : { image_notes }),
         ...(known.egress === undefined ? {} : { egress: known.egress }),
         ...(known.env === undefined ? {} : { env: known.env }),
@@ -1445,7 +1461,7 @@ function jobIdOr(envelope: Envelope): string[] {
 const LATE = new NectaryError('unavailable', 'no answer in time');
 
 /** Gives the finished `temp` the name `path` only if nothing has it: never over a file, never through a link. */
-function takeName(temp: string, path: string): void {
+export function takeName(temp: string, path: string): void {
   const taken = (thrown: unknown): NectaryError | null =>
     (thrown as NodeJS.ErrnoException).code === 'EEXIST'
       ? new NectaryError('state_conflict', `${path} is there already: say overwrite to replace it`, { details: { save_to: path } })

@@ -1,0 +1,49 @@
+name: Something went wrong
+description: A job that stuck, an error that did not say what to do, a page that lied.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a security hole, do not write here: use **Report a vulnerability** in the Security tab.
+        Take out of what you paste any key, code of an invitation, password or address you would not publish.
+  - type: dropdown
+    id: piece
+    attributes:
+      label: Where
+      multiple: true
+      options:
+        - The node
+        - The machine that sends work (jobs, the MCP tools, its page)
+        - A machine that lends itself (donor)
+        - Setting it up (the pasted line, connect, join)
+        - The documentation
+    validations:
+      required: true
+  - type: textarea
+    id: did
+    attributes:
+      label: What you did
+      description: The commands, or what you asked your agent for.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What happened, and what you expected
+      description: For a job, paste what `nectary jobs status <job>` and `nectary jobs logs <job>` say.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Of the package or the image, or the commit; and how each piece was started (Docker, npm, the pasted line).
+    validations:
+      required: true
+  - type: input
+    id: machines
+    attributes:
+      label: Machines
+      description: System and architecture of each, the versions of Node and Docker, and whether they are on one network.

@@ -14,6 +14,8 @@ FROM base
 COPY package.json /app/
 COPY --from=deps /deps/node_modules /app/node_modules
 COPY src /app/src
+# For the machines that join: the node hands them this program whole, and a donor builds its image from it.
+COPY images/general /app/images/general
 # `docker exec <container> nectary node show` and the rest. /data is the node: what it knows is there and nowhere else.
 RUN ln -s /app/src/cli/nectary.ts /usr/local/bin/nectary && mkdir -m 700 /data && chown node:node /data
 
@@ -21,7 +23,9 @@ ENV NECTARY_HOME=/data
 USER node
 WORKDIR /data
 VOLUME /data
-# 7070: donors and projects, in plain HTTP for something in front that speaks TLS, or in TLS with --own-certificate.
-# 7080: the page to run it from, to be published on 127.0.0.1 only.
-EXPOSE 7070 7080
-ENTRYPOINT ["nectary", "node", "--in-container", "--listen=0.0.0.0:7070", "--page=0.0.0.0:7080"]
+# The machines and the page to run it from, over TLS. With --behind-proxy, plain HTTP for something in front that speaks it.
+# What `docker exec` speaks to stays inside.
+EXPOSE 7443
+# `nectary node` with what a container needs (src/cli/nectary.ts), and the flags given after the name of the image; or, with
+# `try` there, all of Nectary in this one container, to have a look.
+ENTRYPOINT ["nectary", "in-container"]

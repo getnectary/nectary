@@ -210,6 +210,7 @@ describe('the sealed part of a job', () => {
     ['a path that leaves the folder', { inputs: [{ kind: 'blob', sha256: clearHash, size: 1, path: '../a', stored: storedHash, key: blobKey }] }],
     ['a blob input with no key', { inputs: [{ kind: 'blob', sha256: clearHash, size: 1, path: 'a', stored: storedHash }] }],
     ['empty instructions', { run: { kind: 'agent', instructions: '' } }],
+    ['a context the job does not carry', { run: { kind: 'agent', instructions: 'x', context: ['AGENTS.md'] } }],
     ['a command with no words', { run: { kind: 'command', argv: [] } }],
   ] as [string, Record<string, unknown>][])('cannot be sealed with %s', (_name, overrides) => {
     expect(codeOf(() => sealSecret('job', { ...jobSecret(), ...overrides } as JobSecretDraft, jobKey, PART.job(JOB), nonce(1)))).toBe('bad_request');
@@ -222,6 +223,13 @@ describe('the sealed part of a job', () => {
     expect(jobSecretProblem(job, JobSecretSchema.parse(jobSecret({ inputs: [] })))).toMatch(/does not use/);
     expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [] })), secret)).toMatch(/does not name/);
     expect(jobSecretProblem(SealedJobSchema.parse(sealedJob({ blobs: [{ sha256: storedHash, size: 100 }] })), secret)).toMatch(/size/);
+  });
+
+  it('says what the agent is to work by in the sealed part, and nothing of it in the clear one', () => {
+    const run = { kind: 'agent' as const, instructions: INSTRUCTIONS, context: ['numbers.txt'] };
+    const sealed = sealSecret('job', jobSecret({ run }), jobKey, PART.job(JOB), nonce(1));
+    expect(openSecret('job', sealed, jobKey, PART.job(JOB)).run).toEqual(run);
+    expect(SealedJobSchema.parse({ ...sealedJob(), run: { kind: 'agent', adapters: ['fake'], context: ['numbers.txt'] } }).run).toEqual({ kind: 'agent', adapters: ['fake'] });
   });
 
   it('takes a folder as an archive: a sealed blob like any other, named in the clear part, its path and hash only in the sealed one', () => {

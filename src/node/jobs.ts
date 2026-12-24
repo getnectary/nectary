@@ -85,6 +85,8 @@ export interface WorkerInfo {
   any_image?: true;
   /** It runs the setup a `command` job of this project brings: `any` of them, or `ask`, once its owner has read it and said yes. */
   setup?: 'any' | 'ask';
+  /** Its agents get the context a job brings. Absent: the donor is of before, and would run one without saying so. */
+  context?: true;
   /** What its default image carries, as it declares it. */
   image_notes?: string;
   /** The hosts a job may reach from there; a job that needs another does not go to it. */
@@ -391,6 +393,7 @@ export class Jobs {
         ...(known.offer.models === undefined ? {} : { models: { ...known.offer.models } }),
         ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
         ...(setupsOf(known.offer, project) === null ? {} : { setup: setupsOf(known.offer, project)! }),
+        ...(known.offer.context === true ? { context: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
         egress: reachOf(known.offer, project),
         ...(known.offer.env_for?.[project] === undefined ? {} : { env: [...known.offer.env_for[project]] }),

@@ -1,13 +1,13 @@
 // A node that made its own certificate, and the clients that know it by the key in its address.
 
-import { X509Certificate } from 'node:crypto';
+import { createHash, createPrivateKey, X509Certificate } from 'node:crypto';
 import { createServer as createHttpsServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { createServer as createTlsServer } from 'node:tls';
+import { connect, createServer as createTlsServer } from 'node:tls';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
 import { HttpNodeLink, HttpSession, NoReply, readAddress, shownAt } from '../../src/donor/index.ts';
-import { MemoryStore, Node, NodeServer, ownCertificate, PIECE_BYTES, type Offer } from '../../src/node/index.ts';
+import { bothCertificates, browserCertificate, curlPins, MemoryStore, Node, NodeServer, ownCertificate, PIECE_BYTES, type Offer } from '../../src/node/index.ts';
 import { NectaryError, sha256Hex } from '../../src/protocol/index.ts';
 import { newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
 
@@ -61,6 +61,44 @@ describe('the certificate a node makes', () => {
     expect(read.ca).toBe(false);
     expect(read.subject).toBe('CN=nectary node');
     expect(new Date(read.validTo).getUTCFullYear()).toBe(9999);
+  });
+});
+
+describe('the certificate for browsers, which take no Ed25519', () => {
+  const seed = new Uint8Array(32).fill(7);
+  const made = browserCertificate(seed);
+
+  it('has a key that comes from that of the node, is kept as it was once made, and is made anew for another key', () => {
+    const read = new X509Certificate(made.cert);
+    expect(read.publicKey.asymmetricKeyDetails).toMatchObject({ namedCurve: 'prime256v1' });
+    expect(read.verify(read.publicKey)).toBe(true);
+    expect(read.checkPrivateKey(createPrivateKey(made.key))).toBe(true);
+    // A browser told to go on remembers this very certificate: its signature is another each time it is made.
+    expect(browserCertificate(seed, made.cert)).toEqual(made);
+    const others = browserCertificate(new Uint8Array(32).fill(8), made.cert);
+    expect(others.cert).not.toBe(made.cert);
+    expect(browserCertificate(seed, 'not a certificate').key).toBe(made.key);
+  });
+
+  it('is given to whoever cannot take the other, on the same port, and the machines go on seeing the key of the node', async () => {
+    const clock = new VirtualClock(T0);
+    const mine = ownCertificate(seed);
+    const server = new NodeServer({ node: new Node(new MemoryStore(), clock, new SeededRandom(7)), clock, random: new SeededRandom(8), admitted: { projects: [project.id], donors: [donor.id] }, tls: bothCertificates(mine, made) });
+    closing.push(() => server.close());
+    const url = await server.listen();
+    expect(await new HttpProjectLink({ url: `${url}/#${mine.pin}`, key: project }).workers()).toEqual([]);
+    const seen = (sigalgs: string) =>
+      new Promise<string>((resolve, reject) => {
+        const socket = connect({ host: '127.0.0.1', port: Number(new URL(url).port), rejectUnauthorized: false, sigalgs }, () => {
+          const key = socket.getPeerX509Certificate()!.publicKey.export({ type: 'spki', format: 'der' });
+          socket.destroy();
+          resolve(`sha256//${createHash('sha256').update(key).digest('base64')}`);
+        });
+        socket.on('error', reject);
+      });
+    // The line for a new machine names both keys: which one its curl is shown depends on what it was built with.
+    const pins = curlPins(made.cert, mine.cert).split(';');
+    expect([await seen('ecdsa_secp256r1_sha256'), await seen('ed25519')]).toEqual(pins);
   });
 });
 

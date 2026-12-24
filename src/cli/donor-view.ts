@@ -13,7 +13,7 @@ export interface NodeContact {
   since_ms: number;
 }
 
-const REFUSED: ErrorCode[] = ['bad_signature', 'forbidden', 'unauthenticated'];
+const REFUSED: ErrorCode[] = ['bad_request', 'bad_signature', 'forbidden', 'unauthenticated'];
 
 /** The same link, noting when the node stops answering and when it is back. */
 export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: NodeLink; contact: NodeContact } {

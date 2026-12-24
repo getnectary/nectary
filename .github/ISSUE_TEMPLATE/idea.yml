@@ -1,0 +1,24 @@
+name: An idea, or where you got stuck
+description: Something you wanted to do and could not, or could but only with pain.
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        There is no telemetry, so this is the only way it is known. Nectary is kept small on purpose: no hosted service,
+        no billing, no strangers. An idea that fits that is far more likely to be taken.
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What you were trying to do
+      description: The work itself, not the feature. "Build the Android app on the desktop from the laptop" says more than "support caches".
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do now instead
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help

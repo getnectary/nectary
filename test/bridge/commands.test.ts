@@ -159,6 +159,23 @@ describe('commands: start to close', () => {
     expect(job.needs.stall_s).toBe(60);
   });
 
+  it('passes with --context what the agent is to work by, says when there is none, and refuses it for a command', async () => {
+    const dir = folder();
+    writeFileSync(join(dir, 'AGENTS.md'), 'rules\n');
+    const w = world();
+    w.donor(donorA);
+    await w.clock.advanceAsync(1_000);
+    const run = shell(w, { cwd: dir, stdin: 'Do it' });
+    const given = await run(['start'], { agent: 'fake', instructions: '-', context: ['AGENTS.md', 'AGENTS.md=api/AGENTS.md'] });
+    expect(given).toMatchObject({ code: 0, err: '' });
+    expect(w.jobOf(given.out.trim()).run).toMatchObject({ context: ['context/AGENTS.md', 'context/api/AGENTS.md'] });
+    expect((await run(['status', given.out.trim()])).out).toContain('context: context/AGENTS.md, context/api/AGENTS.md\n');
+    const none = await run(['start'], { agent: 'fake', instructions: '-' });
+    expect(none).toMatchObject({ code: 0, err: expect.stringContaining('--context AGENTS.md') });
+    expect((await run(['status', none.out.trim()])).out).toContain('context: none\n');
+    expect(await run(['start'], { context: ['AGENTS.md'] }, ['make'])).toMatchObject({ code: 2, err: expect.stringContaining('--context is for an agent job') });
+  });
+
   it('starts a command job from the words after --, and the same request id gets the same job', async () => {
     const w = world();
     const first = await shell(w)(['start'], { 'request-id': 'b1' }, ['make', '--json', 'all']);

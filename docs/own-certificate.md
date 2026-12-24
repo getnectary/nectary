@@ -25,7 +25,11 @@ authority. Only the connection to the node is trusted this way. The rest of what
 - Where the machine has a name on the network, such as `my-mac.local`, give that and the address may change:
   `--listen 0.0.0.0:7443 --public-url https://my-mac.local:7443`. Every machine has to be able to find that name.
 - `tls.key` lost or replaced makes it another node to everyone: they connect again with new codes.
-- In a container the node does not do this by itself, since something in front may speak TLS: `--own-certificate`.
+- Browsers do not take a certificate with a key of that kind, so at the same port they are shown a second one, whose key comes
+  from the first. They warn, once, since no authority vouches for it: go on. The start of the node prints its fingerprint,
+  for whoever wants to compare it with what the browser shows. It is kept in `~/.nectary/node/browser.pem`.
+- The line that the page gives for a new machine has `curl` check both keys before it takes a byte (`--pinnedpubkey`): its `-k`
+  leaves out the authorities, and not the check.
 
 ## That of a proxy in front
 
@@ -34,6 +38,9 @@ The node stays on `127.0.0.1`, and what brings HTTPS to it has a certificate tha
 ```sh
 nectary node --public-url https://node.example
 ```
+
+In a container, where it cannot stay on `127.0.0.1`, `--behind-proxy` as well:
+[The node in a container](node-image.md#behind-something-that-speaks-tls).
 
 ## One you give it
 
@@ -53,5 +60,6 @@ Clients check it as any other. If an authority of your own signed it, each progr
   goes on.
 - A donor stopped in the middle of a job and started again runs that job from its beginning, if the job was started with
   more than one attempt (`--attempts`). With one attempt the job ends `lost`.
-- A donor started over SSH with `nohup` dies with the session where logind has `KillUserProcesses=yes`. There,
-  `systemd-run --user --unit=<name> <start command>` keeps it up while the user has a session open.
+- Where logind ends what a user leaves running (`KillUserProcesses=yes`), a donor started over SSH with `nohup` dies with the
+  session. `nectary donor start` starts it through `systemd-run --user` there, and says what keeps it up after you log out:
+  `loginctl enable-linger`.

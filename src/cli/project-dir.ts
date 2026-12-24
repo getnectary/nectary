@@ -2,7 +2,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fail } from './common.ts';
+import { NectaryError } from '../protocol/index.ts';
 
 export const DEFAULT_DIR = '.nectary';
 /** The node and donors the bridge was last started with, so the plain commands need no flags. */
@@ -29,7 +29,7 @@ export function readConfig(dir: string): { node: string; donors: string[] } | nu
   try {
     return parseConfig(readFileSync(path, 'utf8'));
   } catch {
-    fail(`${path}: not {"node", "donors"}; delete it and give --node and --donor`);
+    throw new NectaryError('bad_request', `${path}: not {"node", "donors"}; delete it and give --node and --donor`);
   }
 }
 

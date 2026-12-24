@@ -4,7 +4,8 @@ For a queen that wants the whole suite run without loading its own machine. A `c
 dependencies go in, the reports come back in `out/`. The example is this repository (Node, pnpm, vitest); what is
 particular to it is said.
 
-With the MCP tools the same words are the fields of `start`.
+With the MCP tools the same words are the fields of `start`: [Jobs from an agent](../mcp.md#start). Every flag used here:
+[Jobs from a terminal](../sending-jobs.md).
 
 ## 1. Look at the donor first
 
@@ -84,7 +85,7 @@ if it passes, look first at what was left out, then at the donor's system.
 
 ## Measured
 
-2026-12-22, this repository, from a Mac to a Linux donor of 20 cores, 16 asked for: 21.7 s in all on the donor, 439 ms of it
-fetching inputs it mostly had already, 21.2 s running types and 3505 tests, all passed. The first run, with the dependencies
-(58 MB) and two copies of the tree to test, took 3.8 s for its inputs. A job starts up to some fifteen seconds after it is
-sent, or when the one before it ends.
+One run, of this repository, from a Mac to a Linux donor of 20 cores, 16 asked for: 21.7 s in all on the donor, 439 ms of it
+fetching inputs it mostly had already, 21.2 s running the types and the whole suite, all passed. The first run, with the
+dependencies (58 MB) and two copies of the tree to test, took 3.8 s for its inputs. A job starts within seconds of being sent, or
+when the one before it ends on a donor with one slot.

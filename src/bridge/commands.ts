@@ -7,7 +7,8 @@
 
 import { asNectaryError, NectaryError, type JobState } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { AsideEntry, Bridge, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
+import type { AsideEntry, JobView, LogsAnswer, OpenJob, ResultView, SendAnswer, WaitAnswer, WorkerView } from './bridge.ts';
+import type { BridgeCalls } from './calls.ts';
 import { tools } from './mcp.ts';
 import { errorWords, isNodeError, oneLine, sayError } from './said.ts';
 import { duration, printable } from './words.ts';
@@ -24,6 +25,8 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
 
   start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
                                       a model by a name that workers shows; without it, the first of the donor's
+        --context <from>[=<to>]  what the agent is to work by (repeatable): the project's rules, such as AGENTS.md, or
+                               the folder of a skill. It loads none by itself, not even those among the files
   start [flags] -- <command> [args]                                    start a command job
         --file <from>[=<to>]   pass a file or folder (repeatable); the last = splits, so a name
                                with = in it ends in one: --file 'a=b=' is the file a=b
@@ -47,8 +50,9 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   open                                every job that waits or runs, and its last line
   aside                               entries of the journal the bridge could not check, and why
   aside --remove <id>|--all           take them out of the journal for good
-  line                                the same for a status line: nothing when none is open
-  page [--port <n>]                   a page on this machine with every job, its timeline, output and files
+  line                                those that are open in a few words, for a status line; nothing when none is
+  page                                opens the page of the jobs of this machine, as nectary queen does
+        --port <n>             one for this project alone, until the command is stopped
 
 Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --donor <id>, --key <file>
 wait exits 0 done, 1 failed, 3 lost, 4 expired, 5 cancelled, 6 closed, 7 still going after --max-s; 2 is an error
@@ -60,6 +64,7 @@ export interface CommandFlags {
   instructions?: string;
   model?: string;
   file?: string[];
+  context?: string[];
   exclude?: string[];
   ref?: string[];
   needs?: string;
@@ -97,6 +102,10 @@ export interface Face {
   state(state: JobState, words: string): string;
   /** How a result ended, and its summary. */
   ended(done: boolean, words: string): string;
+  /** Why a command was refused, and under it what else the refusal said. */
+  refused(words: string): string;
+  /** A donor and all that is known of it. */
+  worker(worker: WorkerView): string;
   /** A time mark, a size, what another wrote: beside the point of the line. */
   dim(text: string): string;
   /** What names the lines under it. */
@@ -104,7 +113,7 @@ export interface Face {
 }
 
 /** Runs one command and returns its exit code. `argv`: the words after `--`, for `start`. */
-export async function runCommand(bridge: Bridge, words: string[], flags: CommandFlags, argv: string[] | null, io: CommandIo): Promise<number> {
+export async function runCommand(bridge: BridgeCalls, words: string[], flags: CommandFlags, argv: string[] | null, io: CommandIo): Promise<number> {
   const [name, ...args] = words;
   const json = flags.json === true;
   try {
@@ -122,6 +131,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         const started = await call<Started>('start', await startArgs(flags, argv, io));
         // To stderr: stdout is the job id and nothing else, for a script to take.
         if (!json) io.err(joinedWords(started.joined));
+        if (!json && flags.agent !== undefined && flags.context === undefined) io.err('the agent works by no rules nor skills of yours: --context AGENTS.md passes them\n');
         if (!json && started.skipped !== undefined) io.err(skippedWords(started.skipped));
         if (!json && started.withheld !== undefined) io.err(`never sent, the bridge's own:\n${started.withheld.map((path) => `  ${printable(path)}\n`).join('')}`);
         if (!json && started.unmatched_exclude !== undefined) {
@@ -176,7 +186,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         if (!json) io.err(joinedWords(listed.joined));
         if (!json) io.err((listed.asking ?? []).map((one) => `asks to work for you: donor ${oneLine(one.key)}${one.online ? '' : ', offline now'}. If it is the key that machine printed: ${oneLine(one.accept)}\n`).join(''));
         return show(listed, (value) =>
-          value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the donor says: ${oneLine(worker.donor_said)}\n`}`).join(''),
+          io.face !== undefined ? value.workers.map((worker) => io.face!.worker(worker)).join('\n') : value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the donor says: ${oneLine(worker.donor_said)}\n`}`).join(''),
         );
       }
       case 'open': {
@@ -191,9 +201,9 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         const { remove = [], all = false } = flags;
         if (all && remove.length > 0) throw usage('aside takes --remove <id> or --all, not both');
         const removing = all || remove.length > 0;
-        const entries = removing ? bridge.removeAside(all ? 'all' : remove) : bridge.aside();
+        const entries = await (removing ? bridge.removeAside(all ? 'all' : remove) : bridge.aside());
         return show(removing ? { removed: entries } : { aside: entries }, () =>
-          entries.length === 0 ? 'no entry of the journal is left aside\n' : entries.map((entry) => `${removing ? 'removed ' : ''}${asideWords(entry, io.clock.nowMs())}\n`).join(''),
+          entries.length === 0 ? 'no entry of the journal is left aside\n' : entries.map((entry) => `${removing ? 'removed ' : ''}${asideWords(entry, io.clock.nowMs(), io.face)}\n`).join(''),
         );
       }
       default:
@@ -202,7 +212,8 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
   } catch (thrown) {
     const error = asNectaryError(thrown);
     if (json) io.out(`${JSON.stringify({ error: sayError(error) }, null, 2)}\n`);
-    io.err(`${errorWords(error)}\n`);
+    const words = errorWords(error);
+    io.err(`${json || io.face === undefined ? words : io.face.refused(words)}\n`);
     return EXIT.error;
   }
 }
@@ -215,7 +226,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
  * answer is waited for: the job goes on without it, and so does this. A job carried on by a new
  * one (its donor vanished) is followed there.
  */
-async function follow(bridge: Bridge, first: string, maxMs: number | null, json: boolean, io: CommandIo): Promise<number> {
+async function follow(bridge: BridgeCalls, first: string, maxMs: number | null, json: boolean, io: CommandIo): Promise<number> {
   const from = io.clock.nowMs();
   const say = (text: string): void => (json ? io.err(text) : io.out(text));
   // With --json the lines go to stderr, for whoever reads the answer: plain.
@@ -365,13 +376,13 @@ async function startArgs(flags: CommandFlags, argv: string[] | null, io: Command
   }
   const args: Record<string, unknown> = { run };
   if (flags.exclude !== undefined && flags.file === undefined) throw usage('--exclude is for the folders passed with --file');
-  if (flags.file !== undefined) {
-    const exclude = flags.exclude === undefined ? {} : { exclude: flags.exclude };
-    args.files = flags.file.map((value) => {
-      const at = value.lastIndexOf('=');
-      return at < 0 ? { from: value, ...exclude } : { from: value.slice(0, at), to: value.slice(at + 1), ...exclude };
-    });
-  }
+  const place = (value: string): { from: string; to?: string } => {
+    const at = value.lastIndexOf('=');
+    return at < 0 ? { from: value } : { from: value.slice(0, at), to: value.slice(at + 1) };
+  };
+  if (flags.file !== undefined) args.files = flags.file.map((value) => ({ ...place(value), ...(flags.exclude === undefined ? {} : { exclude: flags.exclude }) }));
+  if (argv === null) args.context = (flags.context ?? []).map(place);
+  else if (flags.context !== undefined) throw usage('--context is for an agent job');
   if (flags.ref !== undefined) {
     args.refs = flags.ref.map((value) => {
       try {
@@ -421,7 +432,9 @@ function usage(message: string): NectaryError {
 function viewWords(view: JobView, face?: Face): string {
   const next = view.restarted_as === undefined ? '' : `carried on as job ${view.restarted_as}\n`;
   const first = face === undefined ? `${view.state}: ${oneLine(view.summary)}` : face.state(view.state, oneLine(view.summary));
-  return `${first}\n${saidWords(view, '\n', face)}${next}`;
+  // Said when there is none too: an agent that worked by no rules is what its reader would not expect.
+  const context = view.context === undefined ? '' : `context: ${view.context.length === 0 ? 'none' : view.context.map(printable).join(', ')}\n`;
+  return `${first}\n${saidWords(view, '\n', face)}${context}${next}`;
 }
 
 /** What others wrote about the job, each named for who wrote it. */
@@ -437,9 +450,10 @@ export function openWords(jobs: OpenJob[]): string {
   return jobs.map((job) => `${job.job_id.slice(0, 8)} ${oneLine(job.summary)}${job.last_line === '' ? '' : ` | ${oneLine(job.last_line).trim().slice(0, 120)}`}\n`).join('');
 }
 
-function asideWords(entry: AsideEntry, nowMs: number): string {
+function asideWords(entry: AsideEntry, nowMs: number, face?: Face): string {
   const since = duration(roundSecond(Math.max(0, nowMs - entry.since_ms)));
-  return `${entry.id} job ${entry.job_id ?? '(unknown)'}, left aside ${since} ago: ${oneLine(entry.why)}`;
+  const which = `${entry.id} job ${entry.job_id ?? '(unknown)'}, left aside ${since} ago:`;
+  return `${face?.dim(which) ?? which} ${oneLine(entry.why)}`;
 }
 
 function resultWords(result: ResultView, face?: Face): string {

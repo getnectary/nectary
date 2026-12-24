@@ -8,8 +8,8 @@
 // lists: `claude`, `kimi`, `codex` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
 // behind it; owner-only file; several of them behind one CLI go in the policy, under `providers`;
 // `--claude-config-dir`: the login to use, when it is not the one in ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
-// Before anything else it builds the general image, if a project may run `command` jobs in Docker and this
-// machine lacks it or has an older one (docs/general-image.md; `"general_image": false` in the policy: never).
+// If a project may run `command` jobs in Docker and this machine lacks the general image or has an older one, it is
+// built behind the work, which goes meanwhile in a small one (docs/general-image.md; `"general_image": false` in the policy: never).
 // Prints the donor's key id, which the node's operator admits, then shows its jobs: live on a
 // terminal, a line per event elsewhere or with --plain.
 
@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import {
   agentToolsFor,
   reachFor,
@@ -55,11 +55,17 @@ import {
 } from '../donor/index.ts';
 import type { DonorBox, Job, KeyPair } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
+import { fingerprint, NectaryError } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { fail, flags, isMain, loadIdentity, onCrash, onSignal, type Options } from './common.ts';
+import { Approvals, letWords, wants } from './approvals.ts';
+import { openDesk, type Desk } from './donor-desk.ts';
+import { openedLines } from './donor-door.ts';
+import { DonorView } from './donor-page.ts';
 import { donorEventText, donorLines, watchLink } from './donor-view.ts';
-import { prepareImage } from './image.ts';
+import { buildBehind, readyImages } from './image.ts';
 import { openLive } from './screen.ts';
+import { launch, type Place } from './service.ts';
 
 /** What a runner module exports by default: the runner and the workspaces it works in. */
 export type RunnerFactory = (clock: Clock, link: NodeLink) => { runner: Runner; workspaces: Workspaces; ledger?: Ledger; earlierRunOver?: (sandbox: 'docker' | 'host' | undefined) => boolean };
@@ -296,22 +302,78 @@ export const OPTIONS = {
   'kimi-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the kimi CLI gets' },
   codex: { type: 'string', default: 'codex', value: '<program>', help: 'the Codex CLI (default codex)' },
   'codex-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the codex CLI gets' },
+  'open-page': { type: 'string', value: '<address>', help: 'has its page open to other machines too, over https and behind a password: 0.0.0.0:7444, or off (default off)' },
+  page: { type: 'string', value: '<address>', help: 'where its page is, on this machine only: 127.0.0.1:<port> (default 7078, or the next that is free), or off' },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
   'claim-every-ms': { type: 'string', value: '<ms>', help: 'how often to ask a node that does not hold the question until there is a job (default 15000)' },
   'beat-every-ms': { type: 'string', value: '<ms>', help: 'how often to send a heartbeat for running jobs (default 20000)' },
 } as const satisfies Options;
 
-export async function main(argv: string[]): Promise<void> {
+/** The folder of a donor on its machine, as `nectary` knows it: where its page and the word of the commands reach it. */
+export interface DonorPlace {
+  place: Place;
+  /** What `nectary` is here, to start it again. */
+  program: string;
+  /** Started by `nectary donor start`: in no terminal, and nobody else starts it again. */
+  alone: boolean;
+  settings: string;
+  keepPage: (page: string) => void;
+}
+
+const LOOK_MS = 500;
+/** What its jobs ask of its owner is looked for this often, page or no page: it is said in the log too. */
+const ASKS_EVERY_MS = 15_000;
+
+export async function main(argv: string[], at?: DonorPlace): Promise<void> {
   const values = flags(argv, OPTIONS, 'node src/cli/donor.ts');
   if (values.node === undefined) fail('--node <url> is required');
+  const node = values.node;
   const { key, box } = loadIdentity(values.key, systemRandom);
-  if (values.runner === undefined) {
-    // Before the screen opens: a build prints for minutes, and its owner wants to see it.
-    const problem = prepareImage({ policy: values.policy, say: (line) => void process.stderr.write(`${line}\n`) });
-    if (problem !== null) fail(`${values.policy}: ${problem}`);
-  }
   const live = openLive(systemClock, values.plain);
   onCrash(() => live.stop());
+  /** Ends what this process started, once: by a signal, or by a word of its owner. */
+  let leave: () => Promise<void> = () => Promise.resolve();
+  const end = (): void => void leave().finally(() => process.exit(0));
+  let renew: () => void = () => undefined;
+  const asking = new HttpNodeLink({ url: node, key });
+  const note = (text: string): void => live.log.add(systemClock.nowMs(), text);
+  /** The policy was changed from here: it is taken up at once. */
+  let takeUp: () => void = () => undefined;
+  const approvals = new Approvals({
+    policyFile: values.policy,
+    asked: () => asking.session.call({ method: 'GET', path: '/v1/asks' }),
+    clock: systemClock,
+    onAsk: (ask) => note(`job ${ask.job_id.slice(0, 8)} waits, for project ${fingerprint(ask.project)}: it asks to ${wants(ask)}. Yes is said ${at === undefined ? 'with nectary allow' : 'on its page, nectary donor page, or with nectary allow'}`),
+    onChange: (ask, how) => {
+      note(`${how === 'once' ? `job ${ask.job_id.slice(0, 8)} alone` : `every job from now on`}, for project ${fingerprint(ask.project)}, may ${letWords(ask, how, false)}: said on its page`);
+      takeUp();
+    },
+  });
+  const view = new DonorView({ machine: hostname().replace(/\.(local|lan|home)$/, ''), key: key.id, node, policyFile: resolve(values.policy), clock: systemClock, log: live.log, approvals, names: () => asking.session.call({ method: 'GET', path: '/v1/queens' }) });
+  let desk: Desk | null = null;
+  if (at !== undefined) {
+    // Before anything is touched: another donor may be at work in this folder.
+    desk = await openDesk({ ...at, page: values.page, openPage: values['open-page'], say: note, node, view, stop: end, renew: () => renew() });
+  }
+  else if (values['open-page'] !== undefined && values['open-page'] !== 'off') fail('--open-page goes with nectary donor, which keeps the page');
+  leave = async () => desk?.close();
+  onSignal(() => leave());
+  if (desk !== null) process.stdout.write('url' in desk.page ? `its page is on ${desk.page.url}: nectary donor page opens it\n` : `${desk.page.problem}\n`);
+  if (desk !== null && desk.opened !== null) process.stdout.write(`${openedLines(desk.opened).join('\n')}\n`);
+  let behind = false;
+  if (values.runner === undefined) {
+    // Said before the screen opens: getting an image takes a while, and its owner wants to see why.
+    const said = (line: string): void => {
+      view.doing = line;
+      process.stderr.write(`${line}\n`);
+    };
+    const images = await readyImages({ policy: values.policy, say: said });
+    if (images.problem !== null) {
+      await leave();
+      fail(`${values.policy}: ${images.problem}`);
+    }
+    ({ behind } = images);
+  }
   const host = values.runner === undefined;
   let agents: HostAgents = {};
   if (host) {
@@ -357,7 +419,7 @@ export async function main(argv: string[]): Promise<void> {
   } catch (error) {
     fail(`${values.policy}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const onProblem = (text: string): void => live.log.add(systemClock.nowMs(), text);
+  const onProblem = note;
   let runner: RunnerFactory;
   if (values.runner === undefined) {
     runner = hostRunner(
@@ -369,16 +431,17 @@ export async function main(argv: string[]): Promise<void> {
   } else {
     runner = ((await import(pathToFileURL(resolve(values.runner)).href)) as { default: RunnerFactory }).default;
   }
-  process.stdout.write(`nectary donor ${key.id} working for ${values.node}\n`);
+  process.stdout.write(`nectary donor ${key.id} working for ${node}\n`);
   if (Object.keys(file.current.projects).length === 0) onProblem(`it takes no job yet: ${values.policy} names no project`);
   let contact: ReturnType<typeof watchLink>['contact'] | null = null;
-  const node = values.node;
+  let draining = false;
   const { donor, stop } = startDonor({
     nodeUrl: node,
     key,
     box,
     policy: file.current,
-    newPolicy: () => file.poll(),
+    // With no slot it takes nothing more, and what runs goes on.
+    newPolicy: () => (draining ? { ...file.current, slots: 0 } : file.poll()),
     runner,
     onEvent: (event) => live.log.add(event.at_ms, donorEventText(event)),
     onProblem,
@@ -390,10 +453,39 @@ export async function main(argv: string[]): Promise<void> {
     ...(values['claim-every-ms'] === undefined ? {} : { claimEveryMs: Number(values['claim-every-ms']) }),
     ...(values['beat-every-ms'] === undefined ? {} : { beatEveryMs: Number(values['beat-every-ms']) }),
   });
-  onSignal(() => {
+  takeUp = () => donor.policyChanged();
+  let stopAsking = (): void => undefined;
+  const lookAtAsks = (): void => {
+    approvals.current(ASKS_EVERY_MS);
+    stopAsking = systemClock.after(ASKS_EVERY_MS, lookAtAsks);
+  };
+  lookAtAsks();
+  view.begin({ snapshot: () => donor.snapshot(), contact: () => contact });
+  const building = behind
+    ? buildBehind({ policy: values.policy, say: onProblem }, (line) => {
+        view.doing = line;
+      })
+    : null;
+  leave = async () => {
+    stopAsking();
+    building?.stop();
     live.stop();
     stop();
-  });
+    await desk?.close();
+  };
+  renew = () => {
+    draining = true;
+    const look = (): void => {
+      // One that waits, or that the node cannot take now, is in the ledger, and goes on from there.
+      const busy = donor.snapshot().jobs.some(({ phase }) => phase === 'running' || (phase === 'sending' && contact?.answers === true));
+      if (busy) return void systemClock.after(LOOK_MS, look);
+      void leave().finally(() => {
+        launch(at!.place, at!.program, ['donor', 'run']);
+        process.exit(0);
+      });
+    };
+    look();
+  };
   live.show((size) => donorLines({ id: key.id, node, contact: contact!, snapshot: donor.snapshot(), log: live.log, now_ms: systemClock.nowMs() }, size));
 }
 

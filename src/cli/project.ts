@@ -6,9 +6,9 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Bridge, DirJournal, HttpProjectLink } from '../bridge/index.ts';
 import { WatchedFile } from '../donor/index.ts';
-import { isKeyId, type KeyId } from '../protocol/index.ts';
+import { isKeyId, NectaryError, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, loadIdentity } from './common.ts';
+import { loadIdentity } from './common.ts';
 import { namesIn, takeJoined } from './joined.ts';
 import { CONFIG, parseConfig, prepareDir, readConfig, saveConfig } from './project-dir.ts';
 
@@ -19,19 +19,32 @@ export interface ProjectFlags {
   donor: string[];
 }
 
+export interface OpenProject {
+  bridge: Bridge;
+  project: KeyId;
+  node: string;
+  /** What is never passed to a job: its folder and the file of its key. */
+  own: string[];
+}
+
+const toStderr = (line: string): void => void process.stderr.write(`${line}\n`);
+
 /**
  * `keep`: these flags become the project's (a bridge that starts). The donors in the project's file are
  * then read again as it changes; those given to one command for itself are not.
  */
-export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge; project: KeyId; own: string[] } {
+export function openBridge(values: ProjectFlags, keep = false, say = toStderr): OpenProject {
+  const refuse = (message: string): never => {
+    throw new NectaryError('bad_request', message);
+  };
   const saved = readConfig(values.dir);
   const node = values.node ?? saved?.node;
   const donors = values.donor.length > 0 ? values.donor : (saved?.donors ?? []);
-  if (node === undefined) fail('--node <url> is required, or a project made with nectary join or nectary init');
+  if (node === undefined) return refuse('--node <url> is required, or a project made with nectary join or nectary init');
   // One just made accepts nobody yet: its donors come into its file while the bridge runs.
-  if (donors.length === 0 && saved === null) fail('--donor <key id> is required: the donors this project accepts');
+  if (donors.length === 0 && saved === null) refuse('--donor <key id> is required: the donors this project accepts');
   const bad = donors.find((key) => !isKeyId(key));
-  if (bad !== undefined) fail(`not a key id: ${bad}`);
+  if (bad !== undefined) refuse(`not a key id: ${bad}`);
   prepareDir(values.dir);
   const keyFile = values.key ?? join(values.dir, 'project.key');
   const { key, secrets } = loadIdentity(keyFile, systemRandom);
@@ -49,7 +62,7 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
             if (wrong !== undefined) throw new Error(`not a key id: ${wrong}`);
             return listed;
           },
-          say: (line) => void process.stderr.write(`${line}\n`),
+          say,
         })
       : null;
   const bridge = new Bridge({
@@ -61,8 +74,8 @@ export function openBridge(values: ProjectFlags, keep = false): { bridge: Bridge
     names: () => namesIn(values.dir),
     clock: systemClock,
     random: systemRandom,
-    journal: new DirJournal(join(values.dir, 'journal'), { say: (text) => void process.stderr.write(`${text}\n`) }),
-    onProblem: (text) => void process.stderr.write(`${text}\n`),
+    journal: new DirJournal(join(values.dir, 'journal'), { say }),
+    onProblem: say,
   });
-  return { bridge, project: key.id, own: [resolve(values.dir), resolve(keyFile)] };
+  return { bridge, project: key.id, node, own: [resolve(values.dir), resolve(keyFile)] };
 }

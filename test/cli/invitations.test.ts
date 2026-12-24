@@ -298,8 +298,8 @@ describe('from the page', () => {
     const page = await w.browser();
     /** The code shown, if one is. */
     const shown = () => {
-      const code = page.at('made').all().find((one) => one.className === 'code');
-      return code === undefined || page.at('made').hidden ? undefined : readCode(String(code.children[0]).replace('nectary join ', ''));
+      const code = page.at('made').all().find((one) => one.tag === 'code');
+      return code === undefined ? undefined : readCode(code.textContent.replace('nectary join ', ''));
     };
     expect(shown()).toBeUndefined();
     page.at('invite-name').value = ' laptop ';
@@ -310,6 +310,7 @@ describe('from the page', () => {
     await w.connect(donorB, code.token!);
     await page.refresh();
     expect(shown()).toBeUndefined();
+    expect(page.at('made').textContent).toContain('laptop is in');
     expect(page.at('invitations').textContent).toContain(`by ${donorB.id}`);
     expect(page.at('projects').textContent).toContain('laptop');
 

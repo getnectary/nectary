@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nectary · your jobs</title>
+<style>/* face */
+.cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.list { flex: 1 1 320px; min-width: 0; }
+.detail { flex: 999 1 520px; min-width: 0; padding: 18px 20px; }
+.job { display: grid; gap: 2px; width: 100%; text-align: left; white-space: normal; padding: 12px 16px; border: 0; border-top: 1px solid var(--line); border-left: 3px solid transparent; background: transparent; min-height: 44px; }
+.job:first-child { border-top: 0; }
+.job .what { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.job:hover { background: var(--ground); }
+.job.chosen { border-left-color: var(--accent); }
+.group { padding: 10px 16px 6px; border-top: 1px solid var(--line); }
+.group:first-child { border-top: 0; }
+.head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-start; margin-bottom: 8px; }
+.head h2 { flex: 1 1 280px; margin: 0; font-size: 17px; color: var(--ink); overflow-wrap: anywhere; }
+.donors { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.donors > .empty { grid-column: 1 / -1; }
+.donor { padding: 12px 16px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; display: grid; gap: 2px; align-content: start; min-width: 0; }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.step { border-top: 3px solid var(--line); padding-top: 6px; color: inherit; }
+.step.run { border-top-color: var(--run); } .step.wait { border-top-color: var(--wait); } .step.good { border-top-color: var(--accent); } .step.bad { border-top-color: var(--bad); }
+.file { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.file:first-child { border-top: 0; }
+.file .line { flex: 1 1 240px; }
+.first { padding: 18px 20px; display: grid; gap: 12px; }
+.may { display: grid; gap: 2px; flex: 1 1 100%; border: 0; margin: 0; padding: 0; }
+.may legend { padding: 0 0 4px; }
+.may label { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; cursor: pointer; }
+.may input { flex: none; min-height: 0; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); transform: translateY(2px); }
+.may .small { display: block; }
+</style>
+</head>
+<body>
+<main>
+  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span>this machine sends work</span></h1><nav id="places" aria-label="Pages of this machine" hidden></nav><p class="small push" id="node"></p></header>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div id="content" hidden>
+    <h2>Machines that work for you<span id="donors-count"></span></h2>
+    <div class="panel donors" id="donors"></div>
+    <div class="adds under"><button type="button" class="add" id="add-lender"><b>+ A machine that lends itself</b><span class="small">It does the work this one sends. One line, pasted there.</span></button></div>
+    <div class="panel box under" id="lender" hidden>
+      <form id="lend">
+        <input id="lend-name" aria-label="Name of the machine" placeholder="a name for it, such as linux" autocomplete="off" spellcheck="false" autocapitalize="none">
+        <select id="lend-project" aria-label="Whom it works for" hidden></select>
+        <fieldset class="may">
+          <legend>What it may run for you. Its owner can change it there, and only there.</legend>
+          <label><input type="checkbox" checked disabled><span>Commands, in Docker<span class="small">Apart from the rest of that machine. Any job may ask for more: its owner says</span></span></label>
+          <label><input type="checkbox" id="may-host"><span>Commands on the machine itself<span class="small">With all that the user who pastes the line can do there. Needed where there is no Docker</span></span></label>
+          <label><input type="checkbox" id="may-claude"><span>Claude Code<span class="small">On the machine itself, with the login it has there</span></span></label>
+          <label><input type="checkbox" id="may-kimi"><span>Kimi<span class="small">The same; it runs any command it wants</span></span></label>
+          <label><input type="checkbox" id="may-codex"><span>Codex<span class="small">The same; it runs any command it wants</span></span></label>
+          <label id="may-any-label"><input type="checkbox" id="may-any"><span>Those agents may run any command<span class="small">Else they read and write files, and run what the policy of that machine lists</span></span></label>
+          <label><input type="checkbox" id="may-page"><span>Its page opens from other machines too<span class="small">For one with no screen: what jobs ask of its owner is said yes to there. Over https, with a password set on the first visit</span></span></label>
+        </fieldset>
+        <button type="submit" class="go">Make its line</button>
+      </form>
+      <div id="made"></div>
+      <div id="out"></div>
+    </div>
+    <h2>Jobs<span id="count"></span></h2>
+    <div class="cols">
+      <div class="panel list" id="list"></div>
+      <div class="panel detail" id="detail"></div>
+    </div>
+  </div>
+</main>
+<script>
+'use strict';
+/* face */
+const { ask, call } = local('nectary queen');
+let state = { projects: [] };
+let chosen = null;
+/** Until a job is chosen by hand, the newest is the one shown. */
+let picked = false;
+/** The one the page of the node sent whoever reads this to. */
+let wanted = new URLSearchParams(location.search).get('job');
+let missed = '';
+let detail = null;
+
+const plural = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`;
+const jobsOf = () => state.projects.flatMap((project) => project.jobs.map((job) => ({ ...job, project: project.id })));
+const isOpen = (job) => job.state !== undefined && (MARK_OF[job.state] === 'wait' || MARK_OF[job.state] === 'run');
+
+function donorCard(donor) {
+  const mark = !donor.online ? marked('off', 'offline') : donor.free_slots > 0 ? marked('good', 'ready') : marked('run', 'busy');
+  return make(
+    'div',
+    'donor',
+    make('div', 'what', donor.name),
+    make('div', 'small', mark, donor.online ? ` · ${plural(donor.free_slots, 'free slot')}` : donor.last_seen_ms === null ? ' · never seen' : ` · seen ${took(state.now_ms - donor.last_seen_ms)} ago`),
+    make('div', 'small', `${donor.runs} · ${donor.key}`),
+  );
+}
+
+function drawDonors() {
+  const donors = state.projects.flatMap((project) => project.donors ?? []);
+  at('donors-count').textContent = donors.length === 0 ? '' : `${donors.filter((one) => one.online).length} of ${donors.length} online`;
+  const cards = donors.map(donorCard);
+  for (const { donors_error } of state.projects) if (donors_error !== undefined) cards.push(make('p', 'empty', donors_error));
+  if (cards.length === 0) cards.push(make('p', 'empty', 'None yet: nobody does the work this machine sends.'));
+  at('donors').replaceChildren(...cards);
+}
+
+// ---- a machine that lends itself ----
+
+/** Those made here: a line is a secret, so it is shown where it was asked for and nowhere else. */
+const made = new Map();
+const AGENTS = ['claude', 'kimi', 'codex'];
+const ticked = (name) => at(`may-${name}`).checked;
+
+/** What was ticked, as the words that go after the code. */
+function flags() {
+  const agents = AGENTS.filter(ticked);
+  return [ticked('host') ? '--host' : '', ...agents.map((name) => `--agent ${name}`), agents.length > 0 && ticked('any') ? '--any-command' : '', ticked('page') ? '--open-page' : ''].filter(Boolean).join(' ');
+}
+
+/** An agent works with the login of its owner, so on the machine itself; and two of them cannot be held to some commands. */
+function drawMay() {
+  const agents = AGENTS.filter(ticked);
+  const loose = ticked('kimi') || ticked('codex');
+  if (agents.length > 0) at('may-host').checked = true;
+  at('may-host').disabled = agents.length > 0;
+  at('may-any-label').hidden = agents.length === 0;
+  if (loose) at('may-any').checked = true;
+  at('may-any').disabled = loose;
+}
+
+function openLender(open) {
+  at('lender').hidden = !open;
+  at('add-lender').className = open ? 'add open' : 'add';
+}
+
+/** One request for each press: sent again after a cut, it is the same line and not a second one. */
+let request = null;
+
+async function lend() {
+  const project = at('lend-project').value || state.projects.find((one) => one.id !== undefined)?.id;
+  const name = at('lend-name').value.trim();
+  const wants = JSON.stringify([project, name]);
+  if (request?.wants !== wants) request = { wants, id: [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('') };
+  try {
+    const line = await call('POST', 'line', { action: 'give', project, request: request.id, ...(name === '' ? {} : { name }) });
+    made.set(line.id, { ...line, project, name, flags: flags() });
+  } catch (error) {
+    return notice(error.message);
+  }
+  request = null;
+  at('lend-name').value = '';
+  await refresh();
+}
+
+async function takeBack(project, id) {
+  let problem = '';
+  try {
+    await call('POST', 'line', { action: 'take_back', project, id });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
+function madeRow({ id, project, name, code, install, flags: words, alone, until_ms: until }) {
+  const given = state.projects.find((one) => one.id === project)?.invitations.find((one) => one.id === id);
+  const whose = name === '' ? 'That machine' : name;
+  if (given?.donor !== undefined) return make('p', 'line', marked('good', `${whose} is in`), ' and takes the work this machine sends from now on.');
+  if (given === undefined) return make('p', 'line', marked('off', `The line of ${name || 'that machine'} is good no more.`));
+  const line = [install === null ? 'nectary join' : install, code, words].filter(Boolean).join(' ');
+  return make(
+    'div',
+    'made',
+    make('p', '', `Paste this in a terminal of ${name === '' ? 'the machine that is to work for this one' : name}, a Mac or Linux:`),
+    toCopy(`line ${id}`, line),
+    alone ? make('p', 'wait', 'Only this machine reaches its node by the address in this line. For another machine, first say on the page of the node how others reach it.') : null,
+    make('p', 'small', `${install === null ? 'It connects that machine' : 'It puts Nectary there, connects it'}, and starts what takes the work, which goes on with the terminal closed. Good once, for ${took(until - state.now_ms)} more: whoever runs it first gets in.${words === '' ? '' : ` What it may run is at its end: ${words}`}`),
+    make('div', 'file', make('span', 'line', marked('wait', 'waiting for it to come in')), button(`take-back ${id}`, '', 'Take back', () => takeBack(project, id))),
+  );
+}
+
+let drawnLines = '';
+
+function drawLender() {
+  const projects = state.projects.filter((one) => one.id !== undefined);
+  // Nothing can be done with nobody to do it: the way to the first one is open from the start.
+  if (drawnLines === '' && projects.length > 0 && projects.every((one) => one.donors.length === 0)) openLender(true);
+  at('add-lender').disabled = projects.length === 0;
+  at('lend-project').hidden = projects.length < 2;
+  const names = projects.map((one) => `${one.id} ${one.name}`).join('\n');
+  if (at('lend-project').title !== names) {
+    at('lend-project').title = names;
+    at('lend-project').replaceChildren(...projects.map((one) => Object.assign(make('option', '', `for ${one.name}`), { value: one.id })));
+    at('lend-project').value = projects[0]?.id ?? '';
+  }
+  const lines = [...made.values()].map(madeRow);
+  const out = projects.flatMap((project) =>
+    project.invitations
+      // One made here has its line above, and its own way back.
+      .filter((one) => one.donor === undefined && !made.has(one.id))
+      .map((one) => make('div', 'row', make('div', 'grow', make('div', 'line', make('span', 'what', one.name ?? one.id.slice(0, 8)), ' ', marked('wait', `its line is good for ${took(Math.ceil((one.until_ms - state.now_ms) / 60000) * 60000)} more`))), button(`take-back ${one.id}`, '', 'Take back', () => takeBack(project.id, one.id)))),
+  );
+  const says = [...lines, ...out].map((one) => one.textContent.replace(/Good once, for [^:]*:/, '')).join('\n');
+  // Drawn again only when it says something else: a line that is being selected stays so.
+  if (drawnLines === `.${says}`) return;
+  drawnLines = `.${says}`;
+  at('made').replaceChildren(...lines);
+  at('out').replaceChildren(...out);
+}
+
+at('add-lender').addEventListener('click', () => {
+  openLender(at('lender').hidden);
+  if (!at('lender').hidden) at('lend-name').focus();
+});
+at('lend').addEventListener('submit', (event) => {
+  event.preventDefault();
+  return lend();
+});
+for (const name of AGENTS) at(`may-${name}`).addEventListener('change', drawMay);
+
+function jobRow(job) {
+  const row = button(`job ${job.job_id}`, job.job_id === chosen?.id ? 'job chosen' : 'job', '', () => choose(job));
+  row.append(
+    make('span', 'what', job.what),
+    job.state === undefined
+      ? make('span', 'small bad', job.error)
+      : make('span', 'small', stated(job.state), isOpen(job) ? ` for ${took(job.in_state_ms)}` : ` ${took(job.in_state_ms)} ago`, `${job.donor === undefined ? '' : ` · ${job.donor}`} · ${job.job_id.slice(0, 8)}`),
+  );
+  return row;
+}
+
+function drawList() {
+  const jobs = jobsOf();
+  const more = state.projects.reduce((sum, project) => sum + (project.more ?? 0), 0);
+  at('count').textContent = `${jobs.length + more} kept, ${jobs.filter(isOpen).length} open`;
+  const rows = [];
+  for (const project of state.projects) {
+    // One project is the usual case, and needs no name.
+    if (state.projects.length > 1) rows.push(make('p', 'small group', project.name));
+    if (project.error !== undefined) rows.push(make('p', 'empty bad', project.error));
+    rows.push(...project.jobs.map((job) => jobRow({ ...job, project: project.id })));
+    if (project.more > 0) rows.push(make('p', 'empty', `… ${project.more} older, not shown`));
+  }
+  if (jobs.length === 0) rows.push(make('p', 'empty', 'No job yet.'));
+  at('list').replaceChildren(...rows);
+}
+
+function steps({ view, row, settled }) {
+  // The node tells each change of state, not when the job reached it: the first step starts when this machine sent the job, by its own clock.
+  const first = view.timeline[0];
+  const entries = [{ to: first === undefined ? view.state : first.from, at_ms: row.created_at_ms, mine: true }, ...view.timeline];
+  return make('div', 'steps', ...entries.map((entry, index) => {
+    const next = entries[index + 1];
+    const time = next === undefined ? `${took(view.in_state_ms)} ${settled ? 'ago' : 'so far'}` : `${entry.mine ? 'about ' : ''}${took(next.at_ms - entry.at_ms)}`;
+    return make('div', `step ${MARK_OF[entry.to] ?? 'off'}`, make('div', 'what', entry.to), make('div', 'small', time));
+  }));
+}
+
+function needsLines(sent) {
+  const { needs } = sent;
+  const lines = [`${sent.run.kind} job · ${plural(sent.inputs, 'input')} · up to ${plural(sent.attempts, 'attempt')}`];
+  if (needs.image !== undefined) lines.push(`image ${needs.image}`);
+  if (needs.setup !== undefined) lines.push('brings a setup');
+  if (needs.egress !== undefined && needs.egress.length > 0) lines.push(`may reach ${needs.egress.join(', ')}`);
+  if (sent.run.kind === 'agent') lines.push(`agent ${sent.run.adapters.join(', ')}${sent.run.model === undefined ? '' : ` · ${sent.run.model}`}`);
+  return lines;
+}
+
+const asked = ({ project, id }) => `project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`;
+
+async function save(job, name) {
+  try {
+    const blob = await (await ask('GET', `file?${asked(job)}&name=${encodeURIComponent(name)}`)).blob();
+    const link = make('a', '');
+    link.href = URL.createObjectURL(blob);
+    link.download = name.split('/').pop();
+    link.click();
+    URL.revokeObjectURL(link.href);
+    notice('');
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+async function stop({ project, id }) {
+  let problem = '';
+  try {
+    await call('POST', 'job', { action: 'stop', project, id });
+  } catch (error) {
+    problem = error.message;
+  }
+  await refresh();
+  if (problem !== '') notice(problem);
+}
+
+function drawDetail() {
+  if (chosen === null || detail === null || detail.row.job_id !== chosen.id) {
+    if (jobsOf().length > 0) return at('detail').replaceChildren(make('p', 'soft', 'Choose a job to see what it is doing, why, and what it printed.'));
+    if (state.projects.every((project) => project.donors.length === 0)) return at('detail').replaceChildren(make('p', 'soft', 'First, a machine that lends itself. Then ask your agent to run something there.'));
+    return at('detail').replaceChildren(
+      make('div', 'first', make('p', '', 'Your agent has the tools: ask it to run something on another machine. Or send one yourself, from any terminal here:'), toCopy('example', "nectary jobs start -- sh -c 'uname -a; date'")),
+    );
+  }
+  const { row, view, sent, result } = detail;
+  const job = chosen;
+  // Stopping is all that is done from here: closing a job is its agent's, which may still want its files.
+  const acts = detail.settled ? '' : button('stop', '', 'Stop', () => stop(job));
+  const summary = make('p', 'line', stated(view.state), ` ${view.summary}`);
+  summary.id = 'summary';
+  const parts = [make('div', 'head', make('h2', '', row.what), acts), summary];
+  if (view.donor_said !== undefined) parts.push(make('p', 'small', `the donor says: ${view.donor_said}`));
+  if (view.node_said !== undefined) parts.push(make('p', 'small', `the node says: ${view.node_said}`));
+  if (view.restarted_as !== undefined) parts.push(make('p', 'small', `carried on as job ${view.restarted_as}`));
+  parts.push(make('h3', '', 'Timeline'), steps(detail));
+  const brought = view.context === undefined ? [] : [`works by ${view.context.join(', ') || 'no rules nor skills of yours'}`];
+  parts.push(make('h3', '', 'Sent'), ...[...needsLines(sent), ...brought].map((line) => make('p', 'small', line)));
+  if (detail.tail.trim() !== '') {
+    const tail = make('pre', '', detail.tail);
+    tail.id = 'tail';
+    parts.push(make('h3', '', `Last output${detail.phase === null ? '' : ` · ${detail.phase}`}`), tail);
+  }
+  if (detail.result_error !== undefined) parts.push(make('h3', '', 'Result'), make('p', 'bad', detail.result_error));
+  if (result !== null) {
+    const message = make('pre', '', result.message.trim() === '' ? '(no message)' : result.message);
+    message.id = 'message';
+    parts.push(make('h3', '', `Result · ${result.status}${result.exit_code === undefined ? '' : ` · exit ${result.exit_code}`}`), message);
+    if (result.files.length > 0) {
+      const files = make('div', '', ...result.files.map((file) => make('div', 'file', make('span', 'line', file.name), make('span', 'small', bytes(file.size)), button(`save ${file.name}`, '', 'Save', () => save(job, file.name)))));
+      files.id = 'files';
+      parts.push(make('h3', '', `Files of out/ · ${result.files.length}`), files);
+    }
+  }
+  at('detail').replaceChildren(...parts);
+}
+
+async function choose(job) {
+  chosen = { project: job.project, id: job.job_id };
+  picked = true;
+  missed = '';
+  redraw(drawList);
+  await refresh();
+}
+
+async function refresh() {
+  try {
+    state = await call('GET', 'state');
+    const jobs = jobsOf();
+    if (wanted !== null) {
+      const job = jobs.find((one) => one.job_id === wanted);
+      if (job !== undefined) [chosen, picked] = [{ project: job.project, id: job.job_id }, true];
+      else missed = `Job ${wanted.slice(0, 8)} is not one of the last that this machine sent: its detail is on the one that did.`;
+      wanted = null;
+    }
+    if (chosen !== null && !jobs.some((job) => job.job_id === chosen.id)) [chosen, picked] = [null, false];
+    const newest = jobs.reduce((best, job) => (best === null || job.created_at_ms > best.created_at_ms ? job : best), null);
+    if (!picked && newest !== null) chosen = { project: newest.project, id: newest.job_id };
+    detail = chosen === null ? null : await call('GET', `job?${asked(chosen)}`);
+    notice(missed);
+    at('content').hidden = false;
+  } catch (error) {
+    notice(error.message);
+  }
+  const nodes = [...new Set(state.projects.map((project) => project.node).filter((node) => node !== undefined))];
+  at('node').textContent = nodes.length === 0 ? '' : `through ${nodes.join(', ')}`;
+  redraw(() => {
+    drawDonors();
+    drawLender();
+    drawList();
+    drawDetail();
+  });
+  await around('queen', call);
+}
+
+drawMay();
+keepOn(refresh);
+</script>
+</body>
+</html>

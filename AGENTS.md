@@ -14,9 +14,13 @@ No hosted service, no billing, no strangers.
 ```
 
 - **Bridge** (`src/bridge`): next to the queen. Holds the project's key, signs and seals jobs, checks results.
+- **Queen's service** (`src/queen`): one for each machine that sends work, started by the first command that needs it. It has the
+  bridges of her projects and the page of her jobs; `nectary bridge` and `nectary jobs` are its clients.
 - **Node** (`src/node`): keeps jobs and results and hands them on. Holds nobody's private key and cannot read a job.
 - **Donor** (`src/donor`): asks for work, checks the signature and its own policy, runs the job, signs the result.
 - **Protocol** (`src/protocol`): the contract between them: messages, error codes, the table of job states, sealing.
+- **Pages** (`src/cli/*-page.html`): of the node, of who sends work and of a donor. `face.css` and `face.js` are what they share, and
+  `look.ts` is the same face in a terminal; what is piped stays bare text.
 - **Commands** (`src/cli`): `nectary` and its words. `src/runtime` has the real clock and random source; `src/testkit` the false ones.
 
 ## What does not bend

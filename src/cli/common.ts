@@ -2,24 +2,30 @@
 
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { donorBoxFromSeed, keyPairFromSeed, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
+import { donorBoxFromSeed, keyPairFromSeed, NectaryError, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
+import { depthOn, folded, helpWords, refused } from './look.ts';
 
 /** A command's flags as parseArgs takes them, each with what `--help` says of it. */
 export type Options = Record<string, NonNullable<ParseArgsConfig['options']>[string] & { help: string; value?: string }>;
 
-function usage(command: string, options: Options): string {
+/** `width`: folds what each flag is said to do; without it, a flag is one line, for a program that looks for it. */
+export function flagRows(options: Options, width?: number): string[] {
   const rows: Array<[string, string]> = Object.entries(options).map(([name, { value, help }]) => [value === undefined ? `--${name}` : `--${name} ${value}`, help]);
   rows.push(['--help', 'print this and exit']);
-  const width = Math.max(...rows.map(([flag]) => flag.length));
-  return [`Usage: ${command} [flags]`, ...rows.map(([flag, help]) => `  ${flag.padEnd(width)}  ${help}`), ''].join('\n');
+  const wide = Math.max(...rows.map(([flag]) => flag.length));
+  if (width === undefined) return rows.map(([flag, help]) => `  ${flag.padEnd(wide)}  ${help}`);
+  const margin = ' '.repeat(wide + 4);
+  return rows.flatMap(([flag, help]) => folded(help, margin, width).map((line, at) => (at === 0 ? `  ${flag.padEnd(wide)}  ${line.trimStart()}` : line)));
 }
+
+const usage = (command: string, options: Options): string => [`Usage: ${command} [flags]`, ...flagRows(options), ''].join('\n');
 
 export function flags<T extends Options>(argv: string[], options: T, command: string) {
   // Looked for before parsing, so that no other flag, right or wrong, stands in its way.
   if (argv.includes('--help')) {
     // Written at once: the exit must not cut off what a pipe has not taken yet.
-    writeSync(1, usage(command, options));
+    writeSync(1, helpWords(usage(command, options), depthOn(process.stdout)));
     process.exit(0);
   }
   try {
@@ -105,9 +111,25 @@ export function writeJson(path: string, value: Record<string, unknown>): void {
   renameSync(temp, path);
 }
 
-export function fail(message: string): never {
-  process.stderr.write(`${message}\n`);
+/** What a command takes, for whoever asked it for something else. */
+export function failUsage(text: string): never {
+  process.stderr.write(`${helpWords(text, depthOn(process.stderr))}\n`);
   process.exit(2);
+}
+
+export function fail(message: string): never {
+  process.stderr.write(`${refused(message, depthOn(process.stderr))}\n`);
+  process.exit(2);
+}
+
+/** Runs a command. What it was refused is for a person to read; anything else is a fault, and keeps its stack. */
+export async function orFail(run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (thrown) {
+    if (!(thrown instanceof NectaryError)) throw thrown;
+    fail(thrown.message);
+  }
 }
 
 /** True when this module is the program node was started with, not an import. */

@@ -28,20 +28,43 @@ interface JoinedFile {
   taken: string[];
   given: Given[];
   names: Record<KeyId, string>;
+  /** By invitation, the donor that came with it. */
+  came: Record<string, KeyId>;
 }
 
 function read(dir: string): JoinedFile {
   const file = join(dir, FILE);
   const saved = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Partial<JoinedFile>) : {};
-  return { taken: saved.taken ?? [], given: saved.given ?? [], names: saved.names ?? {} };
+  return { taken: saved.taken ?? [], given: saved.given ?? [], names: saved.names ?? {}, came: saved.came ?? {} };
 }
 
 const write = (dir: string, file: JoinedFile): void => writeJson(join(dir, FILE), { ...file });
 
-/** Notes an invitation, so that whoever comes by it is looked for. */
-export function noteGiven(dir: string, one: Given): void {
+/** Notes an invitation, so that whoever comes by it is looked for. One noted before stays as it was. Answers until when it is good. */
+export function noteGiven(dir: string, one: Given): number {
   const file = read(dir);
-  write(dir, { ...file, given: [...file.given.filter((other) => other.id !== one.id), one] });
+  const before = file.given.find(({ id }) => id === one.id);
+  if (before !== undefined) return before.until_ms;
+  if (!file.taken.includes(one.id)) write(dir, { ...file, given: [...file.given, one] });
+  return one.until_ms;
+}
+
+export interface GivenRow {
+  id: string;
+  name?: string;
+  /** Until when the line is good; missing once somebody came by it. */
+  until_ms?: number;
+  /** Who came by it, in short. */
+  donor?: string;
+}
+
+/** The invitations that are out, and those by which somebody came. */
+export function givenIn(dir: string, nowMs: number): GivenRow[] {
+  const { given, came, names } = read(dir);
+  return [
+    ...given.filter(({ until_ms }) => until_ms > nowMs).map(({ id, name, until_ms }) => ({ id, ...(name === undefined ? {} : { name }), until_ms })),
+    ...Object.entries(came).map(([id, donor]) => ({ id, donor: fingerprint(donor), ...(names[donor] === undefined ? {} : { name: names[donor] }) })),
+  ];
 }
 
 /**
@@ -87,7 +110,7 @@ export async function newcomers(dir: string, node: string, key: KeyPair, timeout
 export function take(dir: string, donors: Array<{ id: string; donor: KeyId }>): NewDonor[] {
   const config = readConfig(dir);
   if (donors.length === 0 || config === null) return [];
-  const { taken, given, names } = read(dir);
+  const { taken, given, names, came } = read(dir);
   const fresh = donors.map(({ id, donor }) => {
     const name = given.find((one) => one.id === id)?.name;
     return { id, donor, ...(name === undefined ? {} : { name }) };
@@ -98,6 +121,7 @@ export function take(dir: string, donors: Array<{ id: string; donor: KeyId }>): 
     taken: [...taken, ...fresh.map(({ id }) => id)],
     given: given.filter(({ id }) => !fresh.some((one) => one.id === id)),
     names: { ...names, ...Object.fromEntries(fresh.flatMap(({ donor, name }) => (name === undefined ? [] : [[donor, name]]))) },
+    came: { ...came, ...Object.fromEntries(fresh.map(({ id, donor }) => [id, donor])) },
   });
   return fresh;
 }

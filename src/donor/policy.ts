@@ -345,6 +345,8 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     ...(models.length === 0 ? {} : { models: Object.fromEntries(models) }),
     ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
     ...(any.length === 0 ? {} : { any_image: any }),
+    // Of this program and not of its owner's choice: one of before does not say it, and would run an agent without.
+    context: true,
     projects: Object.keys(policy.projects),
     free_slots: Math.max(0, freeSlots),
     holding,
@@ -377,6 +379,15 @@ export function agentToolsFor(policy: Policy, job: Job): string[] {
 const modelName = z.string().max(128).regex(MODEL_NAME, 'a model, by the name the CLI takes: claude-sonnet-5-6');
 const modelNames = z.array(modelName).min(1).max(MAX_MODELS);
 
+/**
+ * A host as the node takes one in what a donor offers. One written another way (with a port, a scheme, a star or a capital)
+ * would make the node refuse the whole offer, and the donor would take no work and not know why.
+ */
+const host = z
+  .string()
+  .max(253)
+  .regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/, 'a host, by its name alone and in small letters: registry.npmjs.org');
+
 const PolicySchema = z.object({
   projects: z.record(
     z.string().refine(isKeyId, 'not a key id'),
@@ -386,7 +397,7 @@ const PolicySchema = z.object({
       agent_tools: z.array(agentTool).max(64).optional(),
       images: z.literal('any').optional(),
       setups: z.union([z.literal('any'), z.array(z.string().regex(/^[0-9a-f]{64}$/, 'a setup, by the hash of its text, as nectary allow writes it')).max(1024)]).optional(),
-      egress: z.union([z.literal('any'), z.array(z.string())]).optional(),
+      egress: z.union([z.literal('any'), z.array(host)]).optional(),
       env: z.object({ file: z.string().min(1), names: z.array(z.string().regex(ENV_NAME, 'a variable, by its name: USER_API_KEY')).max(64) }).optional(),
     }),
   ),
@@ -410,8 +421,8 @@ const PolicySchema = z.object({
   }),
   models: z.record(z.string(), z.union([modelName, modelNames])).optional(),
   providers: z.record(z.string(), z.array(z.object({ env: z.string().min(1).optional(), models: modelNames })).min(1)).optional(),
-  egress: z.union([z.literal('any'), z.array(z.string())]).default([]),
-  grants: z.record(z.string().regex(/^[0-9a-f]{32}$/, 'not a job id'), z.object({ project: z.string().refine(isKeyId, 'not a key id'), egress: z.array(z.string()).max(64).optional(), image: z.string().max(512).optional(), setup: z.string().regex(/^[0-9a-f]{64}$/).optional() })).optional(),
+  egress: z.union([z.literal('any'), z.array(host)]).default([]),
+  grants: z.record(z.string().regex(/^[0-9a-f]{32}$/, 'not a job id'), z.object({ project: z.string().refine(isKeyId, 'not a key id'), egress: z.array(host).max(64).optional(), image: z.string().max(512).optional(), setup: z.string().regex(/^[0-9a-f]{64}$/).optional() })).optional(),
   agent_images: z.record(z.string(), z.array(z.string()).min(1)).optional(),
   relay_image: z.string().optional(),
   max_wall_s: z.number().int().positive(),

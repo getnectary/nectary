@@ -65,6 +65,11 @@ export function secretFor(project: KeyPair, invitationId: string): string {
   return toBase64Url(Buffer.from(sha256Hex(project.sign(utf8(`nectary/invitation-secret.v1\n${invitationId}`))), 'hex'));
 }
 
+/** The token of the invitation a project gives at that request: the same each time, so that one asked for twice is one. */
+export function tokenFor(project: KeyPair, request: string): string {
+  return toBase64Url(Buffer.from(sha256Hex(project.sign(utf8(`nectary/invitation-token.v1\n${request}`))), 'hex'));
+}
+
 /** What the donor that holds the code shows the project, through the node. */
 export function proofOf(secret: string, donor: KeyId): string {
   return createHmac('sha256', secret).update(`nectary/joined.v1\n${donor}`).digest('base64url');

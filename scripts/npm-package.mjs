@@ -54,6 +54,11 @@ for (const entry of readdirSync(src, { recursive: true, withFileTypes: true })) 
   mkdirSync(dirname(to), { recursive: true });
   if (!name.endsWith('.ts') || name === SENT_AS_TEXT) cpSync(from, to);
   if (name.endsWith('.ts')) {
+    // A script for the browser beside a module of the same name would be lost under what the module becomes.
+    if (existsSync(from.replace(/\.ts$/, '.js'))) {
+      console.error(`src/${name} and its .js namesake would be one file in the package: rename one`);
+      process.exit(2);
+    }
     writeFileSync(to.replace(/\.ts$/, '.js'), ts.transpileModule(readFileSync(from, 'utf8'), { fileName: name, compilerOptions }).outputText);
   }
 }

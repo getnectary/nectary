@@ -107,7 +107,7 @@ describe('a node that made its own certificate', () => {
     expect(nectary(laptop, ['invite'])).toMatchObject({ code: 2, err: expect.stringContaining('nectary invite queen [name], where the node runs') });
     expect(nectary(laptop, ['invite', 'queen'])).toMatchObject({ code: 2, err: expect.stringContaining('goes on the machine of the node') });
     expect(nectary(worker, ['join', joining, '--host', '--no-start']).code).toBe(0);
-    expect(json(join(worker, 'donor', 'donor.json'))).toEqual({ node: address });
+    expect(json(join(worker, 'donor', 'donor.json'))).toMatchObject({ node: address });
     await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/);
 
     const jobs = (...args: string[]) => nectary(laptop, ['jobs', ...args]);
@@ -276,7 +276,12 @@ describe('a node run from its page', () => {
 
     const page = join(home, 'node', 'page.json');
     const { token } = json(page);
-    expect(run('page').out.trim()).toBe(`${json(page).url}/#${token}`);
+    // What lets a browser in is not the token, and is good once.
+    const address = run('page').out.trim();
+    expect(address.startsWith(`${json(page).url}/#`)).toBe(true);
+    expect(address).not.toContain(token);
+    const enter = () => fetch(`${json(page).url}/enter`, { method: 'POST', body: JSON.stringify({ ticket: new URL(address).hash.slice(1) }) });
+    expect([await (await enter()).json(), (await enter()).status]).toEqual([{ token }, 401]);
     expect(statSync(page).mode & 0o077).toBe(0);
     await expect.poll(() => node.said()).toContain(`blocked from the page: donor`);
     expect(node.said()).not.toContain(token);

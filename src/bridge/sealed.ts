@@ -135,7 +135,7 @@ export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPa
     return { ...input, ...ref };
   });
   const stored = new Map(inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [[input.stored, { sha256: input.stored, size: sealedBlobSize(input.size) }] as const] : [])));
-  const run = job.run.kind === 'agent' ? { kind: 'agent' as const, instructions: job.run.instructions, ...(job.run.model === undefined ? {} : { model: job.run.model }) } : job.run;
+  const run = job.run.kind === 'agent' ? { kind: 'agent' as const, instructions: job.run.instructions, ...(job.run.model === undefined ? {} : { model: job.run.model }), ...(job.run.context === undefined ? {} : { context: job.run.context }) } : job.run;
   const sealed = sealSecret('job', { run, inputs }, jobKey, PART.job(job.job_id), random.bytes(12));
   const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = job;
   return seal(
@@ -179,7 +179,7 @@ export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
   const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = sealed;
   const run =
     secret.run.kind === 'agent' && sealed.run.kind === 'agent'
-      ? { kind: 'agent' as const, instructions: secret.run.instructions, adapters: sealed.run.adapters, ...(secret.run.model === undefined ? {} : { model: secret.run.model }) }
+      ? { kind: 'agent' as const, instructions: secret.run.instructions, adapters: sealed.run.adapters, ...(secret.run.model === undefined ? {} : { model: secret.run.model }), ...(secret.run.context === undefined ? {} : { context: secret.run.context }) }
       : secret.run.kind === 'command' && sealed.run.kind === 'command'
         ? secret.run
         : null;

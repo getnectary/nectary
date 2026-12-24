@@ -75,6 +75,8 @@ export const OfferSchema = z.object({
   models: z.record(adapterName, z.union([modelName, z.array(modelName).min(1).max(MAX_MODELS)])).optional(),
   /** Projects whose `command` jobs may name any public image, not only those in `images`; the donor pulls it. */
   any_image: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
+  /** Its agents get the context a job brings (`run.context`, sealed: the node cannot tell which jobs do). A donor of before does not say it. */
+  context: z.boolean().optional(),
   /** What a job that names no image finds in the donor's, as the donor declares it: nobody can check it. */
   image_notes: z.string().min(1).max(MAX_IMAGE_NOTES).optional(),
   /** Hosts the donor lets a job reach, or `any`. A job needing a host outside it does not fit. */

@@ -812,6 +812,62 @@ function rewrite(envelope: Envelope, change: (payload: Record<string, unknown>) 
   return { ...envelope, payload: toBase64Url(utf8(JSON.stringify(change(payload)))) };
 }
 
+describe('bridge: what an agent is to work by', () => {
+  const RULES = { path: 'context/AGENTS.md', bytes: utf8('Use Vuetify.\n') };
+  const BRINGS: Run = { ...SUMMARISE, context: [RULES.path] } as Run;
+  const before = { kinds: ['agent' as const], adapters: ['fake'], sandboxes: ['docker' as const], images: [], resources: {}, projects: [project.id], free_slots: 1 };
+
+  it('reaches the donor sealed: the node cannot tell that the job brings any', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA });
+    await w.clock.advanceAsync(1_000);
+    const { job_id } = await w.bridge.start({ run: BRINGS, files: [RULES] });
+    expect(fromUtf8(fromBase64Url(w.store.getJob(project.id, job_id)!.envelope.payload)!)).not.toContain('context');
+    expect(await w.during(w.bridge.wait(job_id, 120_000), 120_000)).toMatchObject({ state: 'done', context: [RULES.path] });
+    expect(a.runner.runs).toHaveLength(1);
+    expect(w.jobOf(job_id).run).toEqual(BRINGS);
+  });
+
+  it('a donor of before, which would run the agent without it in silence, is left out, and so is one never seen', async () => {
+    const w = world();
+    w.node.leases.claim(donorA.id, 'by-hand', before);
+    await expect(w.bridge.start({ run: BRINGS, files: [RULES] })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor this project accepts says that its agents get the context/) });
+    expect(w.store.listJobs(project.id)).toEqual([]);
+    // With none it goes where it always did.
+    const plain = await w.bridge.start({ run: SUMMARISE });
+    expect(w.jobOf(plain.job_id).donors.deny).toEqual([]);
+    w.donor({ key: donorB });
+    await w.clock.advanceAsync(1_000);
+    expect((await w.bridge.workers()).map((worker) => worker.context)).toEqual([undefined, true]);
+    const { job_id } = await w.bridge.start({ run: BRINGS, files: [RULES] });
+    expect(w.jobOf(job_id).donors.deny).toEqual([donorA.id]);
+  });
+
+  it('goes on with the job that takes the place of one whose donor is gone', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA });
+    await w.clock.advanceAsync(1_000);
+    const { job_id } = await w.bridge.start({ run: BRINGS, files: [RULES] });
+    await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    a.donor.stop();
+    a.link.reachable = false;
+    await w.clock.advanceAsync(120_000);
+    const next = w.jobOf((await w.bridge.send(job_id, 'Add a title.')).job_id);
+    expect(next.run).toEqual({ ...BRINGS, instructions: `${SUMMARISE.kind === 'agent' ? SUMMARISE.instructions : ''}\n\nAdd a title.` });
+    expect(next.inputs.map((input) => input.path)).toContain(RULES.path);
+  });
+
+  it('counts with the model: neither a donor without the one nor one without the other gets the job', async () => {
+    const w = world();
+    w.node.leases.claim(donorA.id, 'by-hand', { ...before, models: { fake: 'sonnet' } });
+    w.donor({ key: donorB, policy: { models: { fake: ['haiku'] } } });
+    await w.clock.advanceAsync(1_000);
+    await expect(w.bridge.start({ run: { ...BRINGS, model: 'sonnet' } as Run, files: [RULES] })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/has the model sonnet/) });
+    const { job_id } = await w.bridge.start({ run: { ...BRINGS, model: 'haiku' } as Run, files: [RULES] });
+    expect(w.jobOf(job_id).donors.deny).toEqual([donorA.id]);
+  });
+});
+
 describe('bridge: the model a job asks for', () => {
   const asks = (model: string, adapters = ['fake']): Run => ({ kind: 'agent', instructions: 'x', adapters, model });
   const LIMITED: FakeScript = { end: { kind: 'crash', at_ms: 1_000, error: 'You have hit your usage limit', reason: 'provider_rate_limited' } };

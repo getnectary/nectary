@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security hole
+    url: https://github.com/getnectary/nectary/security/advisories/new
+    about: Not here. This opens a private report that only the maintainer reads.
+  - name: The documentation
+    url: https://github.com/getnectary/nectary/tree/main/docs
+    about: Setting it up, sending jobs, lending a machine, and what to do when something waits.

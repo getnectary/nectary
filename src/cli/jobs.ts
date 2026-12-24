@@ -8,14 +8,17 @@ import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { COMMANDS_HELP, runCommand } from '../bridge/index.ts';
+import { Tickets } from '../node/index.ts';
 import { NectaryError, toBase64Url } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, isMain } from './common.ts';
-import { jobsPage } from './jobs-page.ts';
+import { fail, isMain, orFail } from './common.ts';
+import { linesOf } from './lend-line.ts';
 import { statusLine } from './line.ts';
-import { depthOf, faceOf } from './look.ts';
+import { depthOf, depthOn, faceOf, helpWords } from './look.ts';
 import { openBridge } from './project.ts';
 import { DEFAULT_DIR } from './project-dir.ts';
+import { queenPage } from './queen-page.ts';
+import type { Service } from './queen.ts';
 
 function parse(args: string[]) {
   try {
@@ -34,6 +37,7 @@ function parse(args: string[]) {
         instructions: { type: 'string' },
         model: { type: 'string' },
         file: { type: 'string', multiple: true },
+        context: { type: 'string', multiple: true },
         exclude: { type: 'string', multiple: true },
         ref: { type: 'string', multiple: true },
         needs: { type: 'string' },
@@ -53,35 +57,45 @@ function parse(args: string[]) {
   }
 }
 
-/** `called`: how its user started it, for the help. */
-export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Promise<void> {
+/**
+ * `called`: how its user started it, for the help. `service`: the one of this machine, which has the bridge of a
+ * project that is set up; a node, a key or a donor given as a flag is for this command alone, and so is its bridge.
+ */
+export async function main(argv: string[], called = 'node src/cli/jobs.ts', service?: Service): Promise<void> {
   // What follows `--` is the job's own command: none of it is a flag of this one.
   const at = argv.indexOf('--');
   const { values, positionals } = parse(at < 0 ? argv : argv.slice(0, at));
   if (values.help || argv.length === 0) {
-    process.stdout.write(COMMANDS_HELP.replace('node src/cli/jobs.ts', called));
+    process.stdout.write(helpWords(COMMANDS_HELP.replace('node src/cli/jobs.ts', called), depthOn(process.stdout)));
     process.exitCode = values.help ? 0 : 2;
     return;
   }
   // A reader that goes away (`| head`) ends the command, not with a stack trace.
   process.stdout.on('error', () => process.exit(0));
+  const flagged = values.node !== undefined || values.key !== undefined || values.donor.length > 0;
+  const through = flagged || !existsSync(join(values.dir, 'bridge.json')) ? undefined : service;
   if (positionals[0] === 'line') {
     // A project that never used Nectary has no jobs to show and no reason to hear about it.
     if (values.node === undefined && !existsSync(join(values.dir, 'bridge.json'))) return;
-    const line = await statusLine(openBridge(values).bridge, values.dir, systemClock);
+    const line = await statusLine(((await through?.openIfRunning(resolve(values.dir))) ?? openBridge(values)).bridge, values.dir, systemClock);
     process.stdout.write(line, () => process.exit(0));
     return;
   }
   if (positionals[0] === 'page') {
+    // The service has the page of every project, at an address that stays.
+    if (through !== undefined && values.port === undefined) return through.page();
     const port = values.port === undefined ? 0 : Number(values.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`--port takes a port number, not ${values.port}`);
     // Made anew each time and kept nowhere: the page lasts as long as this command.
     const token = toBase64Url(systemRandom.bytes(32));
-    const at = await jobsPage(openBridge(values).bridge, token).listen(port);
-    process.stdout.write(`the jobs of this project, on this machine only, until this command is stopped:\n${at}/#${token}\n`);
+    const tickets = new Tickets(systemClock, systemRandom);
+    const { bridge, project, node } = openBridge(values);
+    const one = { dir: resolve(values.dir), id: project, node, bridge, takeIn: async () => void (await bridge.meet()), lines: linesOf(resolve(values.dir), node, () => node) };
+    const at = await queenPage({ projects: { all: () => [one] }, clock: systemClock, token, tickets }).listen(port);
+    process.stdout.write(`the jobs of this project, on this machine only, until this command is stopped. Good once, for two minutes:\n${at}/#${tickets.give()}\n`);
     return;
   }
-  const { bridge, own } = openBridge(values);
+  const { bridge, own } = (await through?.open(resolve(values.dir))) ?? openBridge(values);
   const code = await runCommand(bridge, positionals, values, at < 0 ? null : argv.slice(at + 1), {
     clock: systemClock,
     cwd: process.cwd(),
@@ -89,7 +103,7 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Pro
     out: (data) => void process.stdout.write(data),
     err: (data) => void process.stderr.write(data),
     // A person at a terminal gets the marks and the table; a pipe, and so an agent, the plain lines it always got.
-    ...(process.stdout.isTTY === true ? { face: faceOf(depthOf(process.env), () => process.stdout.columns ?? 80) } : {}),
+    ...(process.stdout.isTTY === true ? { face: faceOf(depthOf(process.env), () => process.stdout.columns || 80) } : {}),
     read: async (path) => {
       if (path === '-') return text(process.stdin);
       try {
@@ -103,4 +117,4 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Pro
   process.stdout.write('', () => process.exit(code));
 }
 
-if (isMain(import.meta.url)) await main(process.argv.slice(2));
+if (isMain(import.meta.url)) await orFail(() => main(process.argv.slice(2)));

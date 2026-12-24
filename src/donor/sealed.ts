@@ -142,7 +142,7 @@ export function takeJob(envelope: unknown, box: DonorBox | null, inputs: SealedI
   const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = sealed;
   const run =
     secret.run.kind === 'agent' && sealed.run.kind === 'agent'
-      ? { kind: 'agent' as const, instructions: secret.run.instructions, adapters: sealed.run.adapters, ...(secret.run.model === undefined ? {} : { model: secret.run.model }) }
+      ? { kind: 'agent' as const, instructions: secret.run.instructions, adapters: sealed.run.adapters, ...(secret.run.model === undefined ? {} : { model: secret.run.model }), ...(secret.run.context === undefined ? {} : { context: secret.run.context }) }
       : secret.run.kind === 'command'
         ? { kind: 'command' as const, argv: secret.run.argv }
         : null;

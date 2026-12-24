@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildImage, loadImage, prepareImage, saveImage, type ImageCommand } from '../../src/cli/image.ts';
+import { buildBehind, buildImage, loadImage, readyImages, saveImage, SMALL_NOTES, type ImageCommand } from '../../src/cli/image.ts';
 import { hostPolicyProblem } from '../../src/cli/donor.ts';
-import { parsePolicy } from '../../src/donor/index.ts';
+import { DEFAULT_RELAY_IMAGE, parsePolicy } from '../../src/donor/index.ts';
 import { MAX_IMAGE_NOTES } from '../../src/node/index.ts';
 import { newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 import { standInDocker, type State } from './stand-in-docker.ts';
@@ -230,92 +230,99 @@ describe('the general image', { timeout: 30_000 }, () => {
 
 describe('a donor that starts', { timeout: 30_000 }, () => {
   const builds = (m: ReturnType<typeof machine>) => m.calls().filter((call) => call[0] === 'build').length;
+  /** As a donor does: what a job runs in at once, and then, behind the work, the general image. */
+  const starts = async (command: ImageCommand) => {
+    const at: Array<string | null> = [];
+    const ready = await readyImages(command);
+    if (ready.behind) await buildBehind(command, (line) => void at.push(line)).done;
+    return { ...ready, at };
+  };
 
-  it('builds the image it lacks, once: with it there it builds nothing and leaves the policy alone', () => {
+  it('has a small image at once, and the general one behind it, once: with it there it gets and builds nothing', async () => {
     const m = machine();
     m.dockerfile(1);
-    expect(prepareImage(m.command)).toBeNull();
-    expect(m.said[0]).toMatch(/building the general image, version 1: this machine does not have it/);
+    expect(await readyImages(m.command)).toEqual({ problem: null, behind: true });
+    expect(builds(m)).toBe(0);
+    expect(m.policy()).toMatchObject({ images: [DEFAULT_RELAY_IMAGE], image_notes: SMALL_NOTES });
     expect(hostPolicyProblem(m.policy())).toBeNull();
+
+    const { at } = await starts(m.command);
+    expect(at).toEqual([expect.stringContaining('building the general image'), null]);
+    expect(m.said.at(-1)).toMatch(/general 1/);
+    expect(m.policy().images).toEqual([expect.stringMatching(/^nectary-general@sha256:/), DEFAULT_RELAY_IMAGE]);
+    // The words of the small one are not its owner's: they go with it.
+    expect(m.policy().image_notes).toBe('general 1: gcc 12, make');
     const before = m.text();
-    expect(prepareImage(m.command)).toBeNull();
-    expect(builds(m)).toBe(1);
+    expect(await starts(m.command)).toEqual({ problem: null, behind: false, at: [] });
+    expect([builds(m), m.calls().filter((call) => call[0] === 'pull').length]).toEqual([1, 1]);
     expect(m.text()).toBe(before);
   });
 
-  it('builds again when the Dockerfile is newer, or the image is gone from docker, and not when it is older', () => {
+  it('builds again when the Dockerfile is newer, or the image is gone from docker, and not when it is older; an older one works meanwhile', async () => {
     const m = machine();
     m.dockerfile(2);
-    prepareImage(m.command);
+    await starts(m.command);
     m.dockerfile(3);
-    prepareImage(m.command);
+    expect(await readyImages(m.command)).toEqual({ problem: null, behind: true });
+    expect(m.policy().image_notes).toMatch(/^general 2/);
+    await starts(m.command);
     expect(m.policy().image_notes).toMatch(/^general 3/);
     m.setState({ images: {}, tags: {} });
-    prepareImage(m.command);
+    await starts(m.command);
     expect(builds(m)).toBe(3);
     m.dockerfile(1);
-    prepareImage(m.command);
+    await starts(m.command);
     expect(builds(m)).toBe(3);
   });
 
-  it('builds nothing where no command job can run in Docker, nor when the policy says no, nor with a docker that does not answer', () => {
+  it('does nothing where no command job can run in Docker, nor when the policy says no, nor with a docker that does not answer', async () => {
     const only = (kinds: string[], sandboxes: string[]) => ({ projects: { [project]: { kinds, sandboxes } } });
     for (const m of [machine(only(['agent'], ['docker'])), machine(only(['command'], ['host'])), machine({ general_image: false, images: [GCC] })]) {
       m.dockerfile(1);
-      expect(prepareImage(m.command)).toBeNull();
+      const before = m.text();
+      expect(await starts(m.command)).toMatchObject({ problem: null, behind: false });
       expect(builds(m)).toBe(0);
+      expect(m.text()).toBe(before);
     }
     const m = machine();
-    expect(prepareImage({ ...m.command, docker: join(m.dir, 'none') })).toBeNull();
+    expect(await starts({ ...m.command, docker: join(m.dir, 'none') })).toMatchObject({ problem: null, behind: false });
   });
 
-  it('a build that fails stops a donor with no other image, and one that has another goes on with it, saying so', () => {
-    const alone = machine();
-    alone.dockerfile(1, 'x', 'RUN false');
-    expect(prepareImage(alone.command)).toMatch(/could not build the general image: docker build .*failed/);
-
+  it('with an image of its owner it gets no small one, and a build that fails leaves it at work with what there is, saying so', async () => {
     const other = machine({ images: [GCC] });
     other.dockerfile(1, 'x', 'RUN false');
-    expect(prepareImage(other.command)).toBeNull();
-    expect(other.said.at(-1)).toContain(`A job that names no image runs in ${GCC}`);
+    expect(await starts(other.command)).toMatchObject({ problem: null });
+    expect(other.said.at(-1)).toMatch(/could not build the general image: docker build .*failed: RUN false: exit code 1\. It is tried again at the next start/);
     expect(other.policy().images).toEqual([GCC]);
 
     // Its own of before is gone from docker: it must not stay the first, or every job would try to pull it.
     const gone = machine({ images: [GCC] });
     gone.dockerfile(1);
-    prepareImage(gone.command);
+    await starts(gone.command);
     gone.setState({ images: {}, tags: {} });
     gone.dockerfile(2, 'x', 'RUN false');
-    expect(prepareImage(gone.command)).toBeNull();
+    expect(await starts(gone.command)).toMatchObject({ problem: null });
     expect(gone.policy().images).toEqual([GCC]);
     expect(gone.policy()).not.toHaveProperty('image_notes');
   });
 
-  it('a build that fails takes its own image out of the policy as it is by then: what the owner wrote meanwhile stays', () => {
-    const CLANG = `clang@sha256:${'d'.repeat(64)}`;
-    const m = machine({ images: [GCC] });
-    m.dockerfile(1);
-    prepareImage(m.command);
-    m.setState({ images: {}, tags: {} });
-    m.dockerfile(2, 'x', 'RUN false');
-    // The owner edits the policy while the image is being built: said just before the build begins.
-    const say = (line: string): void => {
-      m.command.say(line);
-      if (line.startsWith('building the general image')) m.edit({ egress: ['example.org'], images: [...m.policy().images, CLANG] });
-    };
-    expect(prepareImage({ ...m.command, say })).toBeNull();
-    expect(m.policy().images).toEqual([GCC, CLANG]);
-    expect(m.policy().egress).toEqual(['example.org']);
-    expect(m.policy()).not.toHaveProperty('image_notes');
+  it('with no image at all and none to be had, it says why and does not start', async () => {
+    const alone = machine();
+    alone.dockerfile(1);
+    alone.setState({ offline: true });
+    expect(await readyImages(alone.command)).toEqual({ problem: expect.stringMatching(/docker could not get node:24-alpine.*no route to host.*no other image/), behind: false });
+    expect(alone.policy().images).toEqual([]);
   });
 
-  it('keeps the older image, and works, when the build of a newer one fails', () => {
-    const m = machine();
+  it('what the owner wrote while the image was built stays', async () => {
+    const m = machine({ images: [GCC] });
     m.dockerfile(1);
-    prepareImage(m.command);
-    const before = m.text();
-    m.dockerfile(2, 'x', 'RUN false');
-    expect(prepareImage(m.command)).toBeNull();
-    expect(m.text()).toBe(before);
+    const { behind } = await readyImages(m.command);
+    expect(behind).toBe(true);
+    const building = buildBehind(m.command, () => undefined);
+    m.edit({ egress: ['example.org'] });
+    await building.done;
+    expect(m.policy().images).toEqual([expect.stringMatching(/^nectary-general@/), GCC]);
+    expect(m.policy().egress).toEqual(['example.org']);
   });
 });

@@ -287,7 +287,7 @@ describe('follow-up delivery rules', () => {
   });
 });
 
-describe('review of task 4', () => {
+describe('faults a review found', () => {
   it('leaves the job leased on an idle beat that first carries the follow-up: only a running beat starts it', () => {
     const world = setup();
     const job = doneJob(world);

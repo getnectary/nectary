@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Followup, Job } from '../protocol/index.ts';
 import type { AgentAdapter, AgentTurn } from './adapters/adapter.ts';
+import { withContext } from './context.ts';
 import type { DiskWorkspace } from './disk-workspace.ts';
 
 /** Where the agent's session is kept in the job's folder, for its follow-ups. */
@@ -49,6 +50,15 @@ export function turnFor(job: Job, adapters: AgentAdapter[], space: DiskWorkspace
   }
   const instructions = followup === undefined ? run.instructions : followup.instructions;
   return { adapter, turn: { instructions, session, tools, ...(model === undefined ? {} : { model }) } };
+}
+
+/**
+ * The turn with what the job brings to work by. Only once its inputs are in place, and only the first: a follow-up
+ * goes on in a session that has it, and by then the agent may have put anything in that folder.
+ */
+export function contextTurn(turn: AgentTurn, job: Job, space: DiskWorkspace, followup?: Followup): AgentTurn {
+  if (job.run.kind !== 'agent' || followup !== undefined) return turn;
+  return { ...turn, instructions: withContext(turn.instructions, job.run.context, space.work) };
 }
 
 export function saveSession(space: DiskWorkspace, { adapter, turn }: { adapter: string; turn: AgentTurn }, session: string, where: Where): void {

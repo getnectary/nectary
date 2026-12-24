@@ -16,6 +16,7 @@ export * from './egress-proxy.ts';
 export * from './credential-proxy.ts';
 export * from './secret-guard.ts';
 export { Mux } from './relay.ts';
+export { MAX_RULES_BYTES, withContext } from './context.ts';
 export * from './adapters/adapter.ts';
 export * from './adapters/claude.ts';
 export * from './adapters/kimi.ts';

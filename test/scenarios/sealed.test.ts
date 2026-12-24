@@ -1,4 +1,4 @@
-// Task 57: a job goes sealed from the bridge to the donor and back. The node keeps and hands on
+// A job goes sealed from the bridge to the donor and back. The node keeps and hands on
 // what it cannot read; the queen reads all of it; a donor with no key for a job does not run it;
 // and every message of a job names the one before it.
 

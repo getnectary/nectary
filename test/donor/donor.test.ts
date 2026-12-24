@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { explain, openStatus, type ClearResult } from '../../src/bridge/index.ts';
-import { Donor, NoReply, type DonorEvent, type NodeLink, type OutFile, type Policy, type Workspaces } from '../../src/donor/index.ts';
+import { Donor, FIRST_BEAT_MS, NoReply, type DonorEvent, type NodeLink, type OutFile, type Policy, type Workspaces } from '../../src/donor/index.ts';
 import { DEFAULT_LEASE_MS, MemoryStore, Node, type Beat, type ClaimAnswer, type Pieces } from '../../src/node/index.ts';
 import {
   MAX_RESULT_FILES,
@@ -231,13 +231,31 @@ describe('donor loop: a job from claim to result', () => {
     expect(openStatus(w.node.jobs.status(project.id, job.job_id), project.secrets).worker?.progress?.tail).toBe('reading notes\nwriting summary\n');
   });
 
+  it('says that work began soon after it did, and says nothing of one that is over by then', async () => {
+    let tap!: TapLink;
+    const w = world({ link: (inner) => (tap = new TapLink(inner)) });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(FIRST_BEAT_MS);
+    expect(tap.counters).toEqual([1]);
+    expect(openStatus(w.node.jobs.status(project.id, job.job_id), project.secrets)).toMatchObject({ state: 'running', worker: { progress: { phase: 'running' } } });
+
+    let quiet!: TapLink;
+    const short = world({ link: (inner) => (quiet = new TapLink(inner)), script: { end: { kind: 'exit', at_ms: 500, code: 0 } } });
+    const quick = short.submit(commandJob(project, keys));
+    short.donor.start();
+    await short.clock.advanceAsync(FIRST_BEAT_MS);
+    expect(short.results(quick.job_id)).toHaveLength(1);
+    expect(quiet.counters).toEqual([]);
+  });
+
   it('counts heartbeats from 1 on its lease and never repeats a counter', async () => {
     let tap!: TapLink;
     const w = world({ link: (inner) => (tap = new TapLink(inner)) });
     w.submit(agentJob(project, keys));
     w.donor.start();
     await w.clock.advanceAsync(2 * BEAT_MS);
-    expect(tap.counters).toEqual([1, 2]);
+    expect(tap.counters).toEqual([1, 2, 3]);
   });
 
   it('stops work that runs past max_wall_s and reports timeout with reason wall_time', async () => {
@@ -579,7 +597,7 @@ class HookLink implements NodeLink {
   }
 }
 
-describe('donor loop: faults found by the review of task 8', () => {
+describe('donor loop: faults a review found', () => {
   const QUICK: FakeScript = { files: [{ name: 'a.txt', content: 'a\n' }], end: { kind: 'finish', at_ms: 1_000, message: 'built' } };
 
   /** A donor back on its feet: nothing held, and the next job runs to done. */
@@ -914,7 +932,7 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     const status = openStatus(w.node.jobs.status(project.id, late.job_id), project.secrets);
     expect(status.state).toBe('leased');
     expect(status.worker?.progress).toMatchObject({ phase: 'starting', tail: expect.stringMatching(/waiting for fake: rate limited by its provider/) });
-    // Why is the donor's to say: since task 70 it is under `donor_said`, never in the bridge's own words.
+    // Why is the donor's to say: it is under `donor_said`, never in the bridge's own words.
     const told = explain(status, null, null);
     expect(told.summary).toMatch(/the work has not started yet\. The donor says why under donor_said/);
     expect(told.donor_said).toMatch(/waiting for fake: rate limited/);

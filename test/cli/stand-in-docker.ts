@@ -38,6 +38,11 @@ if (one === 'build') {
   if (state.used.includes(digest) && Object.values(state.tags).filter((other) => other === digest).length === 1) die('conflict: container is using it');
   delete state.tags[args[2]];
   drop();
+} else if (one === 'pull') {
+  const name = args.at(-1);
+  if (state.offline) die('no route to host');
+  state.images[digestOf(name)] = { labels: {}, arch: state.arch };
+  state.tags[name] = digestOf(name);
 } else if (one === 'images') {
   for (const [tag, digest] of Object.entries(state.tags)) if (tag.startsWith(two + ':')) console.log(flag('--format').replace('{{.Tag}}', tag.slice(two.length + 1)).replace('{{.Digest}}', digest));
 } else if (one === 'save') {
@@ -59,6 +64,8 @@ export interface State {
   used: string[];
   digests: boolean;
   arch: string;
+  /** It cannot get any image. */
+  offline?: boolean;
 }
 
 /** Puts a `docker` in the folder, with nothing in it: for a PATH, or to be named by itself. */

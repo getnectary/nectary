@@ -1,0 +1,19 @@
+# The actions are pinned by commit, so something has to say when one moves. The dependencies of the code are few and are
+# asked for first (AGENTS.md): they are told of, and grouped so that it is one pull request a month.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      all:
+        patterns: ['*']
+  - package-ecosystem: docker
+    directories: [/images/node, /images/general]
+    schedule:
+      interval: monthly

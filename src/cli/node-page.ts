@@ -11,12 +11,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { printable } from '../bridge/index.ts';
-import { DEFAULT_LEASE_MS, invitationId, PageServer, type DonorRecord, type InvitationChange, type KeyChange, type Node, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
+import { answerNodeCall, DEFAULT_LEASE_MS, FrontPage, httpsOrigin, invitationId, PageServer, Tickets, type Door, type DonorRecord, type InvitationChange, type KeyChange, type Node, type NodeCalls, type PageAnswer, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { fingerprint, NectaryError, toBase64Url, type JobState, type KeyId } from '../protocol/index.ts';
 import { calledIn, changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
 import { writeJson } from './common.ts';
-import { nodeOverview, type NodeOverview } from './node-view.ts';
+import { pageHtml } from './pages.ts';
+import type { Places } from './places.ts';
+import { nodeOverview, type Lately, type NodeOverview } from './node-view.ts';
 import { ago, short } from './screen.ts';
 
 /** Open jobs the page lists, the oldest; the rest are counted. */
@@ -32,8 +34,12 @@ export interface Deed {
 
 /** `name` and `of` are what a key is called at this node: the name it was invited by, or its fingerprint. */
 export interface NodeState {
-  /** Where donors and bridges reach the node, with its key when it made its own certificate. */
-  url: string;
+  /** Where donors and bridges reach the node, with its key when it made its own certificate. Null until somebody says it. */
+  url: string | null;
+  /** Null when that address can be changed from here; else why not. */
+  address_fixed: string | null;
+  /** What a machine with nothing on it runs to join, up to its code. Missing when this node hands out no program. */
+  install?: string;
   /** That key in short, as whoever connects with no code is shown it, to compare. */
   key_print?: string;
   now_ms: number;
@@ -51,9 +57,10 @@ export interface NodeState {
   invitations: Array<{ id: string; of?: string; name?: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
   /** Keys that come with no invitation are refused, and not shown as waiting. */
   invited_only: boolean;
-  jobs: { open: number; shown: Array<NodeOverview['open'][number] & { of: string }>; settled: Partial<Record<JobState, number>> };
+  jobs: { open: number; shown: ShownJob[]; settled: Partial<Record<JobState, number>>; /** The last that ended, the latest first. */ lately: ShownJob[] };
 }
 
+type ShownJob = NodeOverview['open'][number] & { of: string };
 type Offered = Pick<DonorRecord['offer'], 'free_slots' | 'kinds' | 'sandboxes' | 'adapters' | 'models' | 'paused' | 'resources' | 'image_notes'> & { projects: string[] };
 
 const DEEDS: Record<string, { text: string; odd?: true }> = {
@@ -84,12 +91,24 @@ function offered(offer: DonorRecord['offer'], nameOf: (key: KeyId) => string): O
   return { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects: projects.map(nameOf) };
 }
 
+/** Where other machines reach the node. */
+export interface NodeAddress {
+  /** With the key of the node when it made its own certificate; null while it is not known. */
+  now: () => string | null;
+  /** Null when the page may change it; else why not. */
+  fixed: string | null;
+  /** False when it was that one already. */
+  tell: (origin: string) => boolean;
+  /** The line of the installer, for that address. */
+  install?: () => string | undefined;
+}
+
 export interface PageParts {
   node: Node;
   store: Store;
   clock: Clock;
-  /** Where donors and bridges reach the node. */
-  url: string;
+  lately: Lately;
+  address: NodeAddress;
   admitted: () => AdmittedFile;
   /** The file of the keys let in; without one they were given by flags, and stay. */
   file: string | null;
@@ -103,15 +122,20 @@ export interface PageParts {
   say: (line: string) => void;
 }
 
-export function nodeState({ node, store, clock, url, admitted, file, invitedOnly }: PageParts): NodeState {
+export function nodeState({ node, store, clock, address, lately, admitted, file, invitedOnly }: PageParts): NodeState {
   const keys = admitted();
   const { projects, donors, invitations } = keys;
   const nameOf = (key: KeyId): string => calledIn(keys, key);
   const now = clock.nowMs();
   const overview = nodeOverview(node, store, donors);
+  const url = address.now();
+  const install = address.install?.();
+  const shown = (job: NodeOverview['open'][number]): ShownJob => ({ ...job, of: nameOf(job.project) });
   return {
     url,
-    ...(url.includes('#') ? { key_print: fingerprint(`ed25519:${url.slice(url.indexOf('#') + 1)}` as KeyId) } : {}),
+    address_fixed: address.fixed,
+    ...(install === undefined ? {} : { install }),
+    ...(url?.includes('#') === true ? { key_print: fingerprint(`ed25519:${url.slice(url.indexOf('#') + 1)}` as KeyId) } : {}),
     now_ms: now,
     since_ms: node.conduct.since_ms,
     fixed: file === null ? FIXED : null,
@@ -145,7 +169,7 @@ export function nodeState({ node, store, clock, url, admitted, file, invitedOnly
       }))
       .reverse(),
     invited_only: invitedOnly,
-    jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map((job) => ({ ...job, of: nameOf(job.project) })), settled: overview.settled },
+    jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map(shown), settled: overview.settled, lately: lately.jobs().map(shown) },
   };
 }
 
@@ -163,18 +187,40 @@ function changeKey({ file, admitted, takeUp, say }: PageParts, { action, role, k
   return changed;
 }
 
-export const pageServer = (parts: PageParts, token: string): PageServer =>
-  new PageServer({
-    html: readFileSync(new URL('./node-page.html', import.meta.url), 'utf8'),
-    token,
-    state: () => nodeState(parts),
-    change: (change) => changeKey(parts, change),
-    invite: (change) => {
-      if (parts.invitations === null) throw new NectaryError('forbidden', FIXED);
-      return parts.invitations.change(change);
-    },
-    inContainer: parts.inContainer ?? false,
+const nodeCalls = (parts: PageParts): NodeCalls => ({
+  state: () => nodeState(parts),
+  change: (change) => changeKey(parts, change),
+  invite: (change) => {
+    if (parts.invitations === null) throw new NectaryError('forbidden', FIXED);
+    // The code carries the address: with none, whoever gets it goes nowhere.
+    if (change.action === 'give' && parts.address.now() === null) throw new NectaryError('state_conflict', 'say first at which address other machines reach this node');
+    return parts.invitations.change(change);
+  },
+  address: (url) => {
+    if (parts.address.fixed !== null) throw new NectaryError('forbidden', parts.address.fixed);
+    return parts.address.tell(httpsOrigin(url));
+  },
+});
+
+const HTML = (): string => pageHtml('node-page.html');
+
+/** The page on this machine alone, by which the commands speak to the node too. */
+export const pageServer = (parts: PageParts, token: string, tickets: Tickets, door: Door | null = null, places?: Places): PageServer =>
+  new PageServer({ ...nodeCalls(parts), ...(places === undefined ? {} : { more: places }), html: HTML(), token, tickets, door, inContainer: parts.inContainer ?? false });
+
+/** The same page at the node's own port, behind a password. */
+export function frontPage(parts: PageParts, door: Door, name: string, files: Record<string, () => PageAnswer>): FrontPage {
+  const calls = nodeCalls(parts);
+  return new FrontPage({
+    call: (call, body) => answerNodeCall(calls, call, body),
+    // The first visit says where it was opened, whatever the node was started with: one whose address is fixed has no use for it.
+    address: (url) => void (parts.address.fixed === null && calls.address(url)),
+    html: HTML(),
+    door,
+    name,
+    files,
   });
+}
 
 // ---- the file that says where the page is, and the token for it ----------------------------------
 
@@ -186,14 +232,16 @@ export interface PageAccess {
   token: string;
   /** Where the node said it is reached, with its key if it made its own certificate. */
   node?: string;
+  /** The page open to the network, when there is one: where it is from this machine, or from any once the node has an address. */
+  front?: string;
 }
 
 export function readAccess(file: string): PageAccess | null {
   if (!existsSync(file)) return null;
   if ((statSync(file).mode & 0o077) !== 0) throw new Error(`${file}: others can read this token, and whoever has it runs the node: chmod 600 ${file}`);
-  const { url, token, node } = JSON.parse(readFileSync(file, 'utf8')) as Partial<PageAccess>;
+  const { url, token, node, front } = JSON.parse(readFileSync(file, 'utf8')) as Partial<PageAccess>;
   if (typeof url !== 'string' || typeof token !== 'string' || token.length < 32) throw new Error(`${file}: not what a node writes there: delete it and start the node again`);
-  return { url, token, ...(typeof node === 'string' ? { node } : {}) };
+  return { url, token, ...(typeof node === 'string' ? { node } : {}), ...(typeof front === 'string' ? { front } : {}) };
 }
 
 /** The token of before, or a new one: an address kept by its owner stays good when the node starts again. */
@@ -215,7 +263,7 @@ export function writeAccess(file: string, access: PageAccess): void {
 // ---- for a terminal ------------------------------------------------------------------------------
 
 /** One call to the page of a node that runs. Throws, with the reason, when it is not answered. */
-export async function callPage({ url, token }: PageAccess, path = '/state', change?: KeyChange | InvitationChange): Promise<unknown> {
+export async function callPage({ url, token }: PageAccess, path = '/state', change?: KeyChange | InvitationChange | Record<string, never>): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url + path, {
@@ -248,7 +296,7 @@ export function stateLines(state: NodeState): string[] {
   const deeds = (list: Deed[]): string[] => list.map(({ text, count, odd }) => `    ${odd ? '! ' : ''}${text}: ${count}`);
   const named = (key: KeyId, name: string): string => (name === fingerprint(key) ? key : `${name}  ${key}`);
   const lines = [
-    `nectary node ${state.url}`,
+    `nectary node ${state.url ?? 'with no address for other machines yet: its page asks for it'}`,
     ...(state.key_print === undefined ? [] : [`its key, for whoever connects to compare: ${state.key_print}`]),
     `sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} since ${since(state.since_ms)}`,
     `files kept: ${megabytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${megabytes(state.room.max_bytes)}`}`,

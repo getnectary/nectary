@@ -1,12 +1,12 @@
 # A toolchain as an input
 
-A `command` job runs in the donor's default image (`docs/general-image.md`; `nectary jobs workers` says what it carries). What it
-needs beyond that, it brings: an archive the vendor already publishes, as a `url` input with its sha256. The donor
-keeps the archive in its cache, so it is downloaded once; the job unpacks it in its own folder and puts it in
-its PATH. Nothing changes on the donor.
+A `command` job runs in the donor's default image ([The general image](general-image.md); `nectary jobs workers` says what it
+carries). What it needs beyond that, it brings: an archive the vendor already publishes, as a `url` input with its sha256. The
+donor keeps the archive in its cache, so it is downloaded once; the job unpacks it in its own folder and puts it in its PATH.
+Nothing changes on the donor.
 
 It works for what runs from the folder it is unpacked in: Go, a JDK, Node, Rust, a compiler. It does not for what
-`apt install` puts in the system: that is a setup (`docs/general-image.md`, "What a job installs by itself").
+`apt install` puts in the system: that is a setup ([What a job installs by itself](general-image.md#what-a-job-installs-by-itself)).
 
 Three things to know first:
 

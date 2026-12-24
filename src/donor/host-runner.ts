@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { NectaryError, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import type { AgentAdapter, AgentReader, AgentTurn } from './adapters/adapter.ts';
-import { savedSession, saveSession, turnFor } from './agent-turn.ts';
+import { contextTurn, savedSession, saveSession, turnFor } from './agent-turn.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 
@@ -192,7 +192,8 @@ export class HostRunner implements Runner {
   private plan(job: Job, space: DiskWorkspace, followup: Followup | undefined, tools: string[]): Plan {
     const run = job.run;
     if (run.kind === 'command') return { argv: run.argv, env: {}, stdin: null, agent: null };
-    const { adapter, turn } = turnFor(job, this.adapters(), space, 'host', tools, followup);
+    const { adapter, turn: asked } = turnFor(job, this.adapters(), space, 'host', tools, followup);
+    const turn = contextTurn(asked, job, space, followup);
     return { argv: adapter.command(turn), env: adapter.env(), stdin: adapter.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: adapter.reader() } };
   }
 

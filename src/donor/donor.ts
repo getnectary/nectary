@@ -121,6 +121,8 @@ export interface DonorOptions {
 
 export const DEFAULT_CLAIM_EVERY_MS = 15_000;
 export const DEFAULT_BEAT_EVERY_MS = 20_000;
+/** The first word of work that began does not wait for the period: until it comes, whoever sent the job is told that it has not. */
+export const FIRST_BEAT_MS = 2_000;
 /**
  * How long the node is asked to hold a claim it has nothing for. Under half its lease, so the donor
  * still reads as online if one is lost, and under what proxies and routers let a line be silent for.
@@ -290,6 +292,11 @@ export class Donor {
     this.held?.cut.abort();
   }
 
+  /** Its owner changed the policy a moment ago: it goes by it from now on, and not from the next time it would look. */
+  policyChanged(): void {
+    if (this.running) this.inBackground(this.claimOnce(), 'claiming');
+  }
+
   /** Agent CLIs, or some of their models, that take no job for now, and why. */
   paused(): Pause[] {
     return this.pauses.active(this.clock.nowMs());
@@ -326,6 +333,11 @@ export class Donor {
     work.phase = phase;
     work.sinceMs = this.clock.nowMs();
     this.reoffer();
+    if (phase !== 'running') return;
+    this.clock.after(FIRST_BEAT_MS, () => {
+      const still = this.running && this.works.get(work.job.job_id) === work && work.phase === 'running';
+      if (still && work.lease !== null && !work.beating) this.inBackground(this.beat(work, work.lease), `heartbeat of job ${work.job.job_id}`);
+    });
   }
 
   private about(job: Job): { at_ms: number; job_id: string; project: KeyId } {

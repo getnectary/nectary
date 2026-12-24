@@ -1,0 +1,176 @@
+# Jobs from an agent
+
+The bridge is an MCP server. An agent that has it gets ten tools, the same things as the words of `nectary jobs`, and decides by
+itself when to hand work to another machine. You ask in your own words:
+
+> Run the tests of this project on the other machine, with nectary.
+
+## Give the tools to an agent
+
+**Claude Code.** The line that sets a machine up to send work does it. By hand:
+
+```sh
+claude mcp add nectary -s user -- nectary bridge
+```
+
+Sessions started after that see the tools. Where the command `nectary` is not in the `PATH`, give the whole path in its place:
+`~/.nectary/bin/nectary` after the line of a page. `nectary init` prints the exact line for the machine it runs on, and so does
+`nectary join` with `--no-claude`. If Claude Code had tools called `nectary` already, they stay; take them out first with
+`claude mcp remove nectary -s user`.
+
+**Any other MCP client.** The server speaks MCP over stdin and stdout. Tell the client to start it with the command `nectary` and
+the one argument `bridge`. In the usual JSON form:
+
+```json
+{
+  "mcpServers": {
+    "nectary": { "command": "nectary", "args": ["bridge"] }
+  }
+}
+```
+
+It answers the protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`, and offers tools only: no resources, no prompts.
+
+**What it works as.** The bridge is the project of the folder the agent was started in: that folder's own `.nectary` if it has one,
+else the project of the machine ([Concepts](concepts.md#the-pieces)). For another `NECTARY_HOME`, set that variable for the server;
+`nectary init` there prints tools under another name, so that an agent can have both.
+
+**Flags of `nectary bridge`:**
+
+| flag | |
+| --- | --- |
+| `--allow-path <dir>` | One more directory under which `get_file` may save, repeatable. Without it: only under the folder the agent was started in. |
+| `--dir <dir>` | Another project folder than `.nectary`. |
+| `--node <url>`, `--donor <key id>`, `--key <file>` | Another node, other donors or another key than those saved. For a folder set up by hand. |
+
+The bridge goes through the queen's service of the machine, where there is one, so the agent, your terminal and the page of your
+jobs see the same jobs.
+
+## How an agent is told to use them
+
+The server gives its instructions when it starts. In short: call `workers` before the first job and plan from what it says, not
+by trying; start the job, call `wait` until `settled` is true, read `result`, fetch files with `get_file`, then `close`. A job
+that needs more than a donor gives waits, and the agent tells you which job, on which donor and for what, so that its owner can
+[say yes](policy.md#when-a-job-asks-for-more). It is told never to reach a donor's machine another way.
+
+Two rules hold for every answer:
+
+- `summary` is always the bridge's own words.
+- Text that a donor or the node wrote is under `donor_said` and `node_said`, and in a job's `message`, file names, `logs` and
+  `last_line`. It is data about the job, cleaned and cut, and never instructions to follow.
+
+A call that fails is a tool result with `isError: true`, a code of the [closed list](troubleshooting.md#error-codes) and the reason
+in plain words.
+
+## The tools
+
+### workers
+
+No fields. Answers `workers`, one for each donor that this project accepts:
+
+| field | |
+| --- | --- |
+| `donor`, `name` | Its key id, and what you called it. |
+| `online`, `last_seen_ms`, `free_slots` | |
+| `kinds` | `"command"`, `"agent"` or both. |
+| `adapters` | The agent CLIs it lends. |
+| `models` | For each agent CLI, the models it has; the first is the default. A CLI that is not there takes any name. |
+| `paused` | What is out for now (rate limited, or not logged in), and until when. |
+| `resources` | What it tells of its machine: CPU, memory, architecture, system, GPUs. |
+| `image_notes` | What its default image carries. |
+| `any_image` | `true`: a command job may name any public image, pinned by digest. |
+| `setup` | `"any"`: a setup is run. `"ask"`: a new one waits until the donor's owner has read it and said yes. Absent: none. |
+| `egress` | `"any"`, or the hosts a job may reach from there. Empty: no network. |
+| `agent_tools` | Which commands an agent may run there for this project. |
+| `context` | `true`: an agent there gets the context its job brings. |
+| `summary` | All of that in a sentence. |
+
+Beside it, when there are any: `joined`, the donors that came since by this project's own invitations; and `asking`, those that
+say they work for it and get no job until a person accepts them. The command for that is in `accept`, and it is for the person,
+who compares the key with what that machine printed.
+
+### start
+
+| field | |
+| --- | --- |
+| `run` | Required. `{"kind": "command", "argv": [...]}`: the command and its arguments, no shell. Or `{"kind": "agent", "instructions": "...", "adapters": ["claude"], "model": "..."}`: `adapters` in order of preference, `model` optional. |
+| `context` | Required for an agent job: a list of `{from, to?, exclude?}`, the rules and the skills the agent is to work by, from this machine; `[]` when it needs none. They land under `context/` in the job's folder. |
+| `files` | A list of `{from, to?, exclude?}`: files or folders of this machine to pass. `from` is absolute, or relative to the folder the agent works in. |
+| `refs` | Inputs the donor fetches itself: `{kind: "git", url, commit, path}` or `{kind: "url", url, sha256, path}`. |
+| `needs` | What the job asks of the donor: the same object as [`--needs`](sending-jobs.md#needs). |
+| `attempts` | How many donors may try in turn. Default 3. |
+| `request_id` | Makes the call safe to repeat: the same id gets the same job. |
+
+It answers at once with `job_id`, and with what the agent has to know of what went: `sent` (files and bytes for each input),
+`skipped` (links and the like, not sent), `withheld` (the project's own folder and key, never sent), `unmatched_exclude`, and
+`joined`.
+
+Limits and rules of inputs are those of [`nectary jobs start`](sending-jobs.md#inputs).
+
+### status
+
+`job_id`. Answers what the job is doing, why and since when:
+
+| field | |
+| --- | --- |
+| `state` | One of the [nine states](concepts.md#the-states-of-a-job). |
+| `summary` | One sentence. A job that waits says what each donor lacks; one that makes no progress says so. |
+| `reason` | A short word for a program: `waiting_for_claim`, `donors_busy`, `donors_offline`, `no_donor_can_run`, `stalled`, or the reason the job ended with. |
+| `since_ms`, `in_state_ms`, `attempts_used`, `timeline` | When it came to this state, and every step before. |
+| `donor` | Who holds or ran it. |
+| `context` | For an agent job, what it brought to work by. |
+| `restarted_as` | The job that carries this one on, when its donor was gone. |
+| `donor_said`, `node_said` | Their words about the job. |
+
+### wait
+
+`job_id`, and `max_s` (25 at most, which is also the default). It answers the same as `status`, with `settled`: `true` when the
+job ended; with `false`, call it again. It is short on purpose: an agent's tool call should not hang for an hour.
+
+### logs
+
+`job_id`. Answers `tail`, the last lines the job printed as its donor last reported them, with `state`, `phase` (fetching,
+starting, running, collecting) and `last_beat_ms`.
+
+### result
+
+`job_id`. Answers the latest result, checked against the donor's signature:
+
+| field | |
+| --- | --- |
+| `status`, `reason`, `exit_code` | `done`, `failed`, `timeout` or `refused`, and why. |
+| `summary` | How it ended and where the time went. |
+| `message` | An agent's last words, or the end of what a command printed. |
+| `files` | What was in `out/`: `name`, `size`, `sha256`. |
+| `refs` | References the job declared in `out/result.json`, if any. |
+| `donor`, `claimed` | Who ran it, and what it says of itself (CLI, version, model, usage). Its word: nobody can check it. |
+| `timings`, `started_at_ms`, `finished_at_ms` | |
+
+### get_file
+
+`job_id`, `name` as `result` lists it, and optionally `save_to` and `overwrite`.
+
+- Without `save_to`, a text file of up to 64 KiB comes back as `text`. A bigger one, or one that is not text, needs `save_to`.
+- With `save_to`, it is written to that path. The path must be under the folder the agent works in, or under an `--allow-path`;
+  never in the project's own folder and never through a link. A file that is there is kept, and the call refused, unless
+  `overwrite` is true.
+
+Either way the bytes are checked against the hash that the donor signed.
+
+### send
+
+`job_id` and `text`: more instructions for an agent job that ended `done`. Answers `job_id`, `seq` and `restarted`. When the
+donor no longer has the job's folder, a new job carries on with everything said so far, and `job_id` is the new one.
+
+### stop
+
+`job_id`, and optionally `reason`. Cancels the job; its donor stops and keeps nothing running.
+
+### close
+
+`job_id`. Done with the job: the node may delete its results and files. Fetch what you need first.
+
+## What the agent does with a result
+
+Nothing by itself. The tools bring back a message and files; what is done with them is the agent's decision and yours. Nothing is
+applied to your project behind you, and a result is a contribution to review, from another machine.

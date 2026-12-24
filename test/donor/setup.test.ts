@@ -35,6 +35,8 @@ const last = args.at(-1);
 if (one === 'image' && two === 'inspect') {
   if (!last.includes('@sha256:') && !fs.existsSync(at(last))) die('No such image');
   if (args.includes('{{.Size}}')) console.log(String(said('size', 1000)));
+} else if (one === 'create' && fs.existsSync(__dirname + '/blind')) {
+  die('Error response from daemon: invalid mount config for type "bind": bind source path does not exist: /host_mnt/x');
 } else if (one === 'commit') {
   fs.writeFileSync(at(last), '');
 } else if (one === 'image' && two === 'rm') {
@@ -116,6 +118,15 @@ describe('a setup in the policy', () => {
     const job = brings(VLC);
     expect(offerFrom(rules({ grants: { [job.job_id]: { project: project.id, setup: setupId(VLC) } } }, {}), 1, []).grants).toEqual({ [job.job_id]: { setup: setupId(VLC) } });
     expect(() => rules({}, { setups: ['vlc'] })).toThrow(/setups/);
+  });
+});
+
+describe('a job, on a donor whose folder Docker lost sight of', { timeout: 30_000 }, () => {
+  it('fails saying what to do about it', async () => {
+    const d = donor();
+    d.say('blind', 1);
+    const job = JobSchema.parse(commandJob(project, keys, { run: { kind: 'command', argv: ['make'] } }));
+    expect(await d.run(job)).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/start Docker Desktop again\. Docker says: .*does not exist/) });
   });
 });
 

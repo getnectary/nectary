@@ -84,6 +84,14 @@ describe('donor policy', () => {
     expect(parsePolicy(JSON.parse(JSON.stringify(once))).grants).toEqual(once.grants);
   });
 
+  it('takes a host only as the node takes one in an offer: one written another way would stop every claim', () => {
+    for (const host of ['Registry.npmjs.org', '*.npmjs.org', 'registry.npmjs.org:443', 'https://registry.npmjs.org', '']) {
+      expect(() => parsePolicy(policy({ egress: [host] })), host).toThrow(/a host, by its name alone/);
+      expect(() => parsePolicy(policy({ projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker'], egress: [host] } } })), host).toThrow(/a host, by its name alone/);
+    }
+    expect(parsePolicy(policy({ egress: ['registry.npmjs.org', '10.0.0.7', 'localhost'] })).egress).toEqual(['registry.npmjs.org', '10.0.0.7', 'localhost']);
+  });
+
   it('lets one job name the image its owner let it, from a registry it pulls from, and no other job', () => {
     const guest = `docker.io/library/gradle@sha256:${'b'.repeat(64)}`;
     const job = command({ needs: { image: guest } });
@@ -124,6 +132,7 @@ describe('donor policy', () => {
       egress: ['registry.npmjs.org'],
       agent_tools: { [project.id]: [] },
       setups_for: { [project.id]: [] },
+      context: true,
     });
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);
   });

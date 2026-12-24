@@ -57,6 +57,41 @@ function openJob(job: JobRecord, status: JobStatus): NodeOverview['open'][number
   };
 }
 
+/** How many of the jobs that ended are kept in sight. */
+const LATELY = 30;
+
+/** The last jobs that ended, the latest first: an operator looks for the one that just did. */
+export class Lately {
+  private readonly node: Node;
+  private readonly store: Store;
+  private readonly cursors = new Map<KeyId, number>();
+  private ended: Array<{ project: KeyId; job_id: string; at_ms: number }> = [];
+
+  constructor(node: Node, store: Store) {
+    this.node = node;
+    this.store = store;
+    for (const project of store.listProjects()) this.hear(project);
+    store.onEvents((project) => this.hear(project));
+  }
+
+  jobs(): NodeOverview['open'] {
+    return this.ended.flatMap(({ project, job_id }) => {
+      const job = this.store.getJob(project, job_id);
+      // One that was let go of, or that goes on with more instructions.
+      return job === null || !isSettled(job.state) ? [] : [openJob(job, withoutOutput(this.node.jobs.status(project, job_id)))];
+    });
+  }
+
+  private hear(project: KeyId): void {
+    for (const event of this.store.listEvents(project, this.cursors.get(project) ?? 0)) {
+      this.cursors.set(project, event.cursor);
+      if (event.kind !== 'state' || !isSettled(event.to)) continue;
+      this.ended = [...this.ended.filter((one) => one.job_id !== event.job_id), { project, job_id: event.job_id, at_ms: event.at_ms }];
+    }
+    this.ended = this.ended.sort((one, other) => other.at_ms - one.at_ms).slice(0, LATELY);
+  }
+}
+
 /** The same status with nothing the work printed. */
 function withoutOutput(status: JobStatus): JobStatus {
   return status.worker === undefined ? status : { ...status, worker: { ...status.worker, progress: null } };
@@ -64,6 +99,8 @@ function withoutOutput(status: JobStatus): JobStatus {
 
 export interface NodeScreen {
   url: string;
+  /** What its owner needs to open its page, while the first visit is still to come. */
+  door?: string[];
   overview: NodeOverview;
   log: EventLog;
   now_ms: number;
@@ -75,7 +112,7 @@ export interface NodeScreen {
 
 export function nodeLines(view: NodeScreen, height: number): Line[] {
   const { overview, now_ms: now, nameOf = fingerprint } = view;
-  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'brand' }, { text: '' }, { text: 'Donors', style: 'section' }];
+  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'brand' }, ...(view.door ?? []).map((text) => ({ text, style: 'wait' as const })), { text: '' }, { text: 'Donors', style: 'section' }];
   if (overview.donors.length === 0) lines.push({ text: '  none admitted', style: 'dim' });
   for (const donor of overview.donors) {
     const name = `  ${nameOf(donor.donor)}`;

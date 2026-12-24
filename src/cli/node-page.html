@@ -3,193 +3,118 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nectary node</title>
-<style>
-:root {
-  color-scheme: light dark;
-  --ground: light-dark(#f4f6ee, #0e100c);
-  --panel: light-dark(#ffffff, #151812);
-  --line: light-dark(#d3d8c6, #2c3225);
-  --ink: light-dark(#161a10, #e9eddf);
-  --soft: light-dark(#566049, #a3ab93);
-  --accent: light-dark(#44600a, #c8f23a);
-  --mark: light-dark(#7a5200, #f0c24a);
-  --mark-ground: light-dark(#fbf1d6, #2b2410);
-  --good: light-dark(#44600a, #c8f23a);
-  --bad: light-dark(#b0301f, #ff7a66);
-  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--ground); color: var(--ink); font: 14px/1.55 var(--mono); }
-main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 24px; }
-header svg { flex: none; }
-h1 { font-size: 20px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; text-transform: lowercase; }
-h2 { font-size: 13px; margin: 32px 0 8px; color: var(--accent); text-transform: lowercase; }
-h2 span { color: var(--soft); font-weight: 400; margin-left: 6px; }
-p { margin: 0; }
-.soft { color: var(--soft); }
-.panel { background: var(--panel); border: 1px solid var(--line); }
-.row { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 14px 16px; border-top: 1px solid var(--line); align-items: flex-start; }
-.row:first-child { border-top: 0; }
-.what { flex: 1 1 420px; min-width: 0; display: grid; gap: 4px; }
-.line { overflow-wrap: anywhere; }
-.name { font-weight: 600; font-variant-numeric: tabular-nums; }
-.name i { font-style: normal; font-weight: 400; margin-left: 10px; color: var(--soft); }
-.name .good { color: var(--good); }
-.name .bad { color: var(--bad); }
-.key, .code { font: 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
-.key { color: var(--soft); }
-.code button { font: 13px/1.4 var(--mono); min-height: 28px; padding: 2px 10px; margin-left: 8px; }
-.odd { color: var(--mark); font-weight: 600; }
-.notice { background: var(--mark-ground); color: var(--mark); padding: 10px 14px; margin: 0 0 16px; }
-.empty { padding: 14px 16px; color: var(--soft); }
-button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 0; background: var(--ground); padding: 6px 12px; min-height: 36px; }
-button { cursor: pointer; white-space: nowrap; }
-button:hover { border-color: var(--soft); }
-form button { background: var(--accent); border-color: var(--accent); color: var(--ground); font-weight: 600; }
-button.sure { background: var(--bad); border-color: var(--bad); color: var(--panel); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
+<title>Nectary · the node</title>
+<style>/* face */
+.odd { color: var(--wait); font-weight: 600; }
+summary { cursor: pointer; padding: 6px 0; color: var(--soft); }
+details > .panel, details > form { margin-top: 8px; }
 </style>
 </head>
 <body>
 <main>
-  <header><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1 id="title">Nectary node</h1><p class="soft" id="print"></p><p class="soft" id="strangers"></p><p class="soft" id="room"></p></header>
+  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span>the node</span></h1><nav id="places" aria-label="Pages of this machine" hidden></nav><p class="small push" id="title"></p><button type="button" id="leave" hidden>Log out</button></header>
   <p class="notice" id="notice" role="status" hidden></p>
+  <div class="panel box door" id="first" hidden>
+    <h2>This node is yours: set its password</h2>
+    <form id="first-form">
+      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
+      <label>Code<span class="small">The node printed it when it started. In Docker: docker logs nectary</span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
+      <label>Password<span class="small">Ten characters or more. It is for whoever runs this node: machines do not use it</span><input id="first-password" type="password" autocomplete="new-password" required></label>
+      <label id="first-where">Address<span class="small" id="first-hint"></span><input id="first-address" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <button type="submit" class="go">Set it and go in</button>
+    </form>
+  </div>
+  <div class="panel box door" id="enter" hidden>
+    <h2>The page of this node</h2>
+    <form id="enter-form">
+      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
+      <label>Password<input id="enter-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="go">Go in</button>
+    </form>
+    <p class="small">Forgotten? On the machine of the node: nectary node reset-password. In Docker: docker exec nectary nectary node reset-password</p>
+  </div>
   <div id="content" hidden>
-    <h2>Waiting to be let in<span id="waiting-count"></span></h2>
-    <div class="panel" id="waiting"></div>
-    <form id="add">
-      <input id="add-key" aria-label="Key id" placeholder="ed25519:… the key id that nectary join printed" autocomplete="off" spellcheck="false">
-      <select id="add-role" aria-label="Kind of key"><option value="donor">donor</option><option value="project">queen</option></select>
-      <button type="submit">Let in</button>
-    </form>
-    <h2>Donors<span id="donors-count"></span></h2>
-    <div class="panel" id="donors"></div>
-    <h2>Queens<span id="projects-count"></span></h2>
+    <div class="panel box" id="where" hidden>
+      <p id="where-why"></p>
+      <form id="where-form"><input id="where-address" aria-label="Address of this node for other machines" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go">Use this address</button></form>
+      <p class="small">To see it, on the machine of the node: ipconfig getifaddr en0 on a Mac, hostname -I on Linux.</p>
+    </div>
+    <div id="asking" hidden>
+      <h2>Asking to come in<span id="waiting-count"></span></h2>
+      <div class="panel" id="waiting"></div>
+    </div>
+    <h2>Add a machine</h2>
+    <div class="adds" id="adds">
+      <button type="button" class="add" id="add-sender"><b>+ One that sends work</b><span class="small">Where your agent or your terminal is. One line, pasted there.</span></button>
+      <button type="button" class="add" id="add-lender"><b>+ One that lends itself</b><span class="small">It does the work. Its line comes from a machine that sends.</span></button>
+    </div>
+    <div class="panel box under" id="sender" hidden>
+      <form id="invite"><input id="invite-name" aria-label="Name of the machine" placeholder="a name for it, such as laptop" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go">Make its line</button></form>
+      <div id="made"></div>
+    </div>
+    <div class="panel box under" id="lender" hidden>
+      <p>A machine that lends itself works for one that sends, and it is that one who says so. This node only lets them talk: if somebody broke into it, they could not put in a machine to read your jobs.</p>
+      <p id="lender-how"></p>
+      <p><a href="http://127.0.0.1:7077" target="_blank" rel="noreferrer">Open the page of the machine that sends</a> <span class="small">from a browser on that machine. If it does not open: nectary queen, there.</span></p>
+    </div>
+    <h2>They send work<span id="projects-count"></span></h2>
     <div class="panel" id="projects"></div>
-    <form id="invite">
-      <input id="invite-name" aria-label="Name of the queen" placeholder="a name for who will send work, such as laptop" autocomplete="off" spellcheck="false">
-      <button type="submit">Invite a queen</button>
-    </form>
-    <div class="panel" id="made" hidden></div>
-    <h2>Invitations<span id="invitations-count"></span></h2>
-    <div class="panel" id="invitations"></div>
+    <h2>They lend themselves<span id="donors-count"></span></h2>
+    <div class="panel" id="donors"></div>
     <h2>Jobs<span id="jobs-count"></span></h2>
     <div class="panel" id="jobs"></div>
+    <p class="small under">What a job says and brings back is sealed, and this node cannot read it: its detail opens on the machine that sent it.</p>
+    <details class="under"><summary>Invitations<span id="invitations-count"></span></summary><div class="panel" id="invitations"></div></details>
+    <details id="by-hand"><summary>Let a key in by hand</summary>
+      <form id="add">
+        <input id="add-key" aria-label="Key id" placeholder="ed25519:… as nectary join printed it" autocomplete="off" spellcheck="false" autocapitalize="none">
+        <select id="add-role" aria-label="What it does"><option value="donor">it lends itself</option><option value="project">it sends work</option></select>
+        <button type="submit">Let in</button>
+      </form>
+    </details>
+    <div class="foot"><p class="small" id="print"></p><p class="small" id="strangers"></p><p class="small" id="room"></p></div>
   </div>
 </main>
 <script>
 'use strict';
-// Everything shown is written as text. Donors and strangers choose much of it: none of it is ever read as HTML.
-const REFRESH_MS = 3000;
-const SURE_MS = 6000;
+/* face */
 const INVITATION_MS = 3600000;
-const at = (id) => document.getElementById(id);
+/** By the page of a machine that sends, at the address it has unless its owner chose another. */
+const SENDER = 'http://127.0.0.1:7077';
+let state = null;
 
-const given = location.hash.slice(1);
-if (given !== '') {
-  sessionStorage.setItem('token', given);
-  // Out of the address bar, and so out of the history and of a screen that is shared.
-  history.replaceState(null, '', location.pathname);
-}
-const token = sessionStorage.getItem('token');
-
-function make(tag, name, ...inside) {
-  const element = document.createElement(tag);
-  if (name) element.className = name;
-  element.append(...inside.filter((one) => one !== null && one !== ''));
-  return element;
+/** An address as people write it: with no https, and with no port when it is the one this page is at. */
+function whole(text) {
+  const bare = text.trim().replace(/^https:\/\//, '').replace(/\/+$/, '');
+  const port = location.port === '' ? '' : `:${location.port}`;
+  return `https://${bare}${/:\d+$/.test(bare) ? '' : port}`;
 }
 
-function button(id, text, act) {
-  const element = make('button', '', text);
-  element.id = id;
-  element.type = 'button';
-  element.addEventListener('click', act);
-  return element;
-}
-
-async function call(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  }).catch(() => {
-    throw new Error('The node does not answer. What is shown is from before.');
-  });
-  const answer = await response.json();
-  if (!response.ok) throw new Error(answer.error.message);
-  return answer;
-}
-
-function notice(text) {
-  at('notice').textContent = text;
-  at('notice').hidden = text === '';
-}
-
-function ago(ms) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
-  return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
-}
-
-function bytes(count) {
-  if (count < 1024 ** 2) return `${Math.ceil(count / 1024)} KB`;
-  if (count < 1024 ** 3) return `${(count / 1024 ** 2).toFixed(1)} MB`;
-  return `${(count / 1024 ** 3).toFixed(1)} GB`;
-}
+const { open, call, failed, isLocal } = doorway({
+  command: 'nectary node page',
+  silent: 'The node does not answer.',
+  refresh: () => refresh(),
+  more: () => {
+    const address = at('first-address').value.trim();
+    return { address: address === '' ? location.origin : whole(address) };
+  },
+  drawn: (first) => {
+    if (!first || at('first-address').value !== '') return;
+    at('first-address').value = isHere(location.hostname) ? '' : location.origin;
+    at('first-address').placeholder = `such as https://192.168.1.5${location.port === '' ? '' : `:${location.port}`}`;
+    at('first-hint').textContent = isHere(location.hostname)
+      ? 'What other machines call this one on your network: ipconfig getifaddr en0 on a Mac, hostname -I on Linux. Empty: this machine only, and it can be said later'
+      : 'Where other machines reach this node. It is the one you came by';
+  },
+});
 
 // ---- changes ----
 
-let sure = null;
-
-async function change(action, role, key, name) {
-  sure = null;
+/** Does one thing and draws what came of it. True when it was done. */
+async function act(path, body) {
   let problem = '';
   try {
-    await call('POST', 'keys', { action, role, key, ...(name === undefined ? {} : { name }) });
-  } catch (error) {
-    problem = error.message;
-  }
-  await refresh();
-  if (problem !== '') notice(problem);
-}
-
-const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'Let in', () => change('let_in', one.role, one.key, one.called));
-
-/** Asks once more in place: a slip here stops the work of a machine. */
-function block(role, key) {
-  const name = `${role} ${key}`;
-  const asked = sure !== null && sure.name === name && Date.now() < sure.until;
-  const element = button(`block ${name}`, asked ? 'Block now?' : 'Block', () => {
-    if (asked) return change('block', role, key);
-    sure = { name, until: Date.now() + SURE_MS };
-    draw();
-  });
-  if (asked) element.className = 'sure';
-  return element;
-}
-
-/** Those made here, by their id: the node knows no token, so this is the only place that can show one, once. */
-const made = new Map();
-
-const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-
-async function invite(name) {
-  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
-  const id = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  let problem = '';
-  try {
-    await call('POST', 'invitations', { action: 'give', id, for_ms: INVITATION_MS, ...(name === '' ? {} : { name }) });
-    const code = base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, token })));
-    made.set(id, { name, text: `nectary join nectary1.${code}` });
+    await call('POST', path, body);
   } catch (error) {
     problem = error.message;
   }
@@ -198,52 +123,41 @@ async function invite(name) {
   return problem === '';
 }
 
-async function takeBack(id) {
-  let problem = '';
-  try {
-    await call('POST', 'invitations', { action: 'take_back', id });
-  } catch (error) {
-    problem = error.message;
-  }
-  await refresh();
-  if (problem !== '') notice(problem);
-}
+const change = (action, role, key, name) => act('keys', { action, role, key, ...(name === undefined ? {} : { name }) });
 
-function copy(text) {
-  const element = button(`copy ${text}`, 'Copy', async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      element.textContent = 'Copied';
-    } catch {
-      element.textContent = 'Select it and copy';
-    }
-  });
-  return element;
+const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'go', 'Let in', () => change('let_in', one.role, one.key, one.called));
+
+/** Asks once more: a slip here stops the work of a machine. */
+const block = (role, key) => twice(`block ${role} ${key}`, 'Block', 'Block now?', () => change('block', role, key), draw);
+
+/** Those made here, by their id: the node knows no token, so this is the only place that can show one, once. */
+const made = new Map();
+const base64url = (some) => btoa(String.fromCharCode(...some)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+
+async function invite(name) {
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+  const id = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const code = `nectary1.${base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, token })))}`;
+  made.set(id, { id, name, code, install: state.install });
+  if (await act('invitations', { action: 'give', id, for_ms: INVITATION_MS, ...(name === '' ? {} : { name }) })) return true;
+  made.delete(id);
+  draw();
+  return false;
 }
 
 // ---- what is shown ----
 
-let state = null;
-const drawn = new Map();
-
-const WORD = { project: 'queen', donor: 'donor' };
-
 /** Draws a part again only when what it says changed, so that a selection in the rest is kept. */
 function part(id, count, items, nothing, row) {
   if (count !== null) at(`${id}-count`).textContent = count;
-  const rows = items.length === 0 ? [make('p', 'empty', nothing)] : items.map(row);
-  const says = rows.map((one) => one.textContent).join('\n');
-  if (drawn.get(id) === says) return;
-  drawn.set(id, says);
-  const focused = document.activeElement === null ? '' : document.activeElement.id;
-  at(id).replaceChildren(...rows);
-  if (focused !== '' && at(focused) !== null) at(focused).focus();
+  place(id, items.length === 0 ? (nothing === '' ? [] : [make('p', 'empty', nothing)]) : items.map(row));
 }
 
-const line = (text, name = 'line') => (text === '' ? null : make('div', name, text));
-const row = (what, ...buttons) => make('div', 'row', make('div', 'what', ...what), ...buttons);
-const named = (name, text, tone) => make('div', 'name', name, make('i', tone, text));
-const deeds = (list) => list.map((one) => line(`${one.text[0].toUpperCase()}${one.text.slice(1)}: ${one.count}`, one.odd ? 'line odd' : 'line'));
+const small = (text, name = 'small') => (text === '' ? null : make('div', name, text));
+const row = (what, ...buttons) => make('div', 'row', make('div', 'grow', ...what), ...buttons);
+const named = (name, ...more) => make('div', 'line', make('span', 'what', name), ' ', ...more);
+const deeds = (list) => list.map((one) => small(`${one.text[0].toUpperCase()}${one.text.slice(1)}: ${one.count}`, one.odd ? 'odd' : 'small'));
 
 function offer(one) {
   if (one.offer === null) return '';
@@ -259,87 +173,131 @@ function offer(one) {
   ].filter((text) => text !== '').join(' · ');
 }
 
+function madeRow({ id, name, code, install }) {
+  const given = state.invitations.find((one) => one.id === id);
+  const whose = name === '' ? 'That machine' : name;
+  if (given?.state === 'used') return make('p', 'line', marked('good', `${whose} is in.`), ' On it, the page of its jobs has the line for a machine that lends itself.');
+  if (given !== undefined && given.state !== 'open') return make('p', 'line', marked('off', `The line of ${name || 'that machine'} is good no more: ${given.state}.`));
+  const join = `nectary join ${code}`;
+  return make(
+    'div',
+    'made',
+    make('p', '', `Paste this in a terminal of ${name === '' ? 'the machine that is to send work' : name}, a Mac or Linux:`),
+    toCopy(`line ${id}`, install === undefined ? join : `${install} ${code}`),
+    make('p', 'small', `${install === undefined ? 'It connects that machine' : 'It puts Nectary there, connects it'}, gives Claude Code the tools and opens the page of its jobs. Good once, for an hour: whoever runs it first gets in. It is shown only here and now.`),
+    install === undefined ? null : make('p', 'small', 'Where Nectary is already, nothing is installed twice; there, nectary join and the code at the end of the line do the same.'),
+    make('p', '', marked('wait', 'waiting for it to come in')),
+  );
+}
+
+const jobRow = (job) => {
+  const link = make('a', 'small', 'detail');
+  link.href = `${SENDER}/?job=${job.job_id}`;
+  link.target = '_blank';
+  link.rel = 'noreferrer';
+  // Of one that ended, how: the rest is for the agent that reads it.
+  const says = state.jobs.lately.includes(job) ? job.summary.replace(/\. .*$/s, '.') : job.summary;
+  return row([make('div', 'line', job.stalled ? marked('bad', 'stalled') : stated(job.state), ` of ${job.of} · ${job.job_id.slice(0, 8)}`), small(says)], link);
+};
+
+function drawWhere() {
+  const missing = state.url === null;
+  const alone = !missing && isHere(new URL(state.url).hostname);
+  at('where').hidden = state.address_fixed !== null || !(missing || alone);
+  at('where-why').textContent = missing ? 'At which address do other machines reach this node? The lines for them carry it.' : `Only this machine reaches ${state.url.replace(/#.*/, '')}. For others, say what they call it on your network:`;
+  at('where-address').placeholder = `such as https://192.168.1.5${location.port === '' ? '' : `:${location.port}`}`;
+}
+
 function draw() {
   const now = state.now_ms;
   const can = state.fixed === null;
-  at('title').textContent = state.url;
-  at('print').textContent = state.key_print === undefined ? '' : `Its key, for whoever connects to compare: ${state.key_print}`;
-  at('strangers').textContent = `Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${ago(now - state.since_ms)}`;
+  at('title').textContent = state.url === null ? '' : state.url.replace(/#.*/, '');
+  at('print').textContent = state.key_print === undefined ? '' : `Its key, for a machine that connects with no line to compare: ${state.key_print}`;
+  at('strangers').textContent = `${state.invited_only ? 'It takes machines that bring an invitation only. ' : ''}Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${took(now - state.since_ms)}`;
   at('room').textContent = `Files kept: ${bytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${bytes(state.room.max_bytes)}`}`;
-  at('add').hidden = !can;
-  at('invite').hidden = !can;
+  at('by-hand').hidden = !can;
+  at('add-sender').hidden = !can;
   at('content').hidden = false;
+  drawWhere();
 
-  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused.' : 'Nobody. A machine that ran nectary connect shows here until it is let in.', (one) => row([
-    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, `asks to come in as a ${WORD[one.role]}${one.for === undefined ? '' : `, to work for ${one.for}`}${one.taken_out_ms === undefined ? '' : `; blocked ${ago(now - one.taken_out_ms)} ago`}`, one.taken_out_ms === undefined ? '' : 'bad'),
-    line(one.key, 'key'),
-    line(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, first ${ago(now - one.first_ms)} ago, last ${ago(now - one.last_ms)} ago. Anyone can ask, and the name is its own word: compare ${one.name} with what that machine printed.`),
+  at('asking').hidden = state.waiting.length === 0;
+  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused' : 'Nobody', (one) => row([
+    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, `wants to ${one.role === 'project' ? 'send work' : 'lend itself'}${one.for === undefined ? '' : `, for ${one.for}`}`, one.taken_out_ms === undefined ? '' : marked('bad', `blocked ${took(now - one.taken_out_ms)} ago`)),
+    small(one.key),
+    small(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, last ${took(now - one.last_ms)} ago. Anyone can ask, and the name is its own word: compare ${one.name} with what that machine printed.`),
   ], can ? letIn(one) : ''));
 
-  part('donors', state.donors.length, state.donors, 'None let in.', (one) => row([
-    named(one.name, one.seen_ms === null ? 'never seen' : one.online ? 'online' : `offline, last seen ${ago(now - one.seen_ms)} ago`, one.online ? 'good' : one.seen_ms === null ? '' : 'bad'),
-    line(one.key, 'key'),
-    line(offer(one)),
-    line(one.offer !== null && one.offer.image_notes ? `Says of its image: ${one.offer.image_notes}` : ''),
-    line(one.jobs.length === 0 ? '' : `Works on ${one.jobs.map((id) => id.slice(0, 8)).join(', ')}`),
-    ...deeds(one.deeds),
-  ], can ? block('donor', one.key) : ''));
+  part('made', null, [...made.values()], '', madeRow);
+  at('lender-how').textContent = state.projects.length === 0 ? 'First add one that sends work.' : `On ${state.projects.map((one) => one.name).join(' or ')}, open the page of its jobs, or run there: nectary invite donor <name>. It gives the line to paste on the machine that lends itself.`;
 
-  part('projects', state.projects.length, state.projects, 'None yet. Whoever sends work through this node comes in by an invitation from here.', (one) => row([
-    named(one.name, `${one.usage.open_jobs} of ${one.usage.max_open_jobs} open jobs, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}, ${one.usage.kept_jobs} of ${one.usage.max_kept_jobs} jobs kept`, ''),
-    line(one.key, 'key'),
+  part('projects', state.projects.length === 0 ? '' : String(state.projects.length), state.projects, 'None yet: add the machine your agent is on.', (one) => row([
+    named(one.name, make('span', 'small', `${one.usage.open_jobs} open job${one.usage.open_jobs === 1 ? '' : 's'} · ${one.usage.kept_jobs} kept, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}`)),
+    small(one.key),
     ...deeds(one.deeds),
   ], can ? block('project', one.key) : ''));
 
-  for (const id of made.keys()) if (!state.invitations.some((one) => one.id === id && one.state === 'open')) made.delete(id);
-  at('made').hidden = made.size === 0;
-  part('made', null, [...made.values()], '', (one) => row([
-    line(`Run this on the machine${one.name === '' ? '' : ` of ${one.name}`} that is to send work, within the hour. It is a secret, whoever uses it first gets in, and it is shown only here and now:`),
-    make('div', 'code', one.text, copy(one.text)),
-  ]));
-
-  part('invitations', '', state.invitations, 'None given.', (one) => row([
-    named(one.name === undefined ? one.id.slice(0, 8) : one.name, `${one.of === undefined ? 'a queen' : `a donor of ${one.of}`}, ${one.state}`, one.state === 'open' ? 'good' : ''),
-    line(one.used_ms !== undefined ? `Used ${ago(now - one.used_ms)} ago by ${one.used_by}` : one.state === 'open' ? `Good for ${ago(one.until_ms - now)} more` : `Given ${ago(now - one.given_ms)} ago, never used`),
-  ], can && one.state === 'open' ? button(`take-back ${one.id}`, 'Take back', () => takeBack(one.id)) : ''));
+  part('donors', state.donors.length === 0 ? '' : `${state.donors.filter((one) => one.online).length} of ${state.donors.length} online`, state.donors, 'None yet.', (one) => row([
+    named(one.name, one.online ? (one.jobs.length === 0 ? marked('good', 'ready') : marked('run', 'busy')) : marked('off', one.seen_ms === null ? 'never seen' : `offline, seen ${took(now - one.seen_ms)} ago`)),
+    small(offer(one)),
+    small(one.offer !== null && one.offer.image_notes ? `Says of its image: ${one.offer.image_notes}` : ''),
+    small(one.jobs.length === 0 ? '' : `Works on ${one.jobs.map((id) => id.slice(0, 8)).join(', ')}`),
+    small(one.key),
+    ...deeds(one.deeds),
+  ], can ? block('donor', one.key) : ''));
 
   const ended = Object.entries(state.jobs.settled).map(([name, count]) => `${count} ${name}`).join(', ');
-  part('jobs', `${state.jobs.open} open${ended === '' ? '' : `; ended: ${ended}`}`, state.jobs.shown, 'None waiting or running.', (job) => row([
-    named(job.job_id.slice(0, 8), `of ${job.of}${job.stalled ? ', stalled' : ''}`, job.stalled ? 'bad' : ''),
-    line(job.summary),
-  ]));
+  part('jobs', `${state.jobs.open} open${ended === '' ? '' : ` · ${ended}`}`, [...state.jobs.shown, ...state.jobs.lately], 'None yet.', jobRow);
+
+  part('invitations', state.invitations.length === 0 ? '' : ` ${state.invitations.length}`, state.invitations, 'None given.', (one) => row([
+    named(one.name === undefined ? one.id.slice(0, 8) : one.name, one.of === undefined ? 'to send work' : `to lend itself to ${one.of}`, ', ', one.state === 'open' ? marked('wait', 'open') : one.state),
+    small(one.used_ms !== undefined ? `Used ${took(now - one.used_ms)} ago by ${one.used_by}` : one.state === 'open' ? `Good for ${took(one.until_ms - now)} more` : `Given ${took(now - one.given_ms)} ago, never used`),
+  ], can && one.state === 'open' ? button(`take-back ${one.id}`, '', 'Take back', () => act('invitations', { action: 'take_back', id: one.id })) : ''));
 }
 
 async function refresh() {
   try {
+    if (!(await open())) return;
     state = await call('GET', 'state');
     notice(state.fixed === null ? '' : state.fixed);
     draw();
   } catch (error) {
+    await failed();
     notice(error.message);
   }
+  if (isLocal()) await around('node', call);
 }
 
-async function keepOn() {
-  if (!document.hidden) await refresh();
-  setTimeout(keepOn, REFRESH_MS);
-}
+// ---- what is done by hand ----
 
-at('add').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const key = at('add-key').value.trim();
-  if (key === '') return;
-  await change('let_in', at('add-role').value, key);
-  if (at('notice').hidden) at('add-key').value = '';
-});
+const flows = ['sender', 'lender'];
+for (const name of flows) {
+  at(`add-${name}`).addEventListener('click', () => {
+    for (const one of flows) {
+      const open = one === name && at(one).hidden;
+      at(one).hidden = !open;
+      at(`add-${one}`).className = open ? 'add open' : 'add';
+    }
+    if (name === 'sender' && !at('sender').hidden) at('invite-name').focus();
+  });
+}
 
 at('invite').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (await invite(at('invite-name').value.trim())) at('invite-name').value = '';
 });
 
-if (token === null) notice('This page needs its token: open the address that nectary node page prints on the machine of the node.');
-else keepOn();
+at('where-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (at('where-address').value.trim() !== '' && (await act('address', { url: whole(at('where-address').value) }))) at('where-address').value = '';
+});
+
+at('add').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const key = at('add-key').value.trim();
+  if (key !== '' && (await change('let_in', at('add-role').value, key))) at('add-key').value = '';
+});
+
+keepOn(refresh);
 </script>
 </body>
 </html>

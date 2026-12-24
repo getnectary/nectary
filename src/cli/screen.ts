@@ -100,12 +100,14 @@ export class EventLog {
     this.echo?.(`${timeOfDay(at_ms)} ${printable(text)}`);
   }
 
+  /** The last `count`, the newest first, as they happened. */
+  last(count: number): Array<{ at_ms: number; text: string }> {
+    return this.lines.slice(-Math.max(1, count)).reverse();
+  }
+
   /** Newest first. */
   recent(nowMs: number, count: number): Line[] {
-    return this.lines
-      .slice(-Math.max(1, count))
-      .reverse()
-      .map(({ at_ms, text }) => ({ text: `  ${ago(nowMs - at_ms).padStart(8)}  ${text}` }));
+    return this.last(count).map(({ at_ms, text }) => ({ text: `  ${ago(nowMs - at_ms).padStart(8)}  ${text}` }));
   }
 }
 
@@ -147,7 +149,7 @@ export function openLive(clock: Clock, plain: boolean): Live {
       if (!live) return;
       const terminal: Terminal = {
         write: (text) => void process.stdout.write(text),
-        size: () => ({ width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 }),
+        size: () => ({ width: process.stdout.columns || 80, height: process.stdout.rows || 24 }),
       };
       screen = new Screen(terminal, clock, render, depthOf(process.env));
       // However the process ends, the terminal is given back.

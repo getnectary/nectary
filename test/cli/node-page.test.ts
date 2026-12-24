@@ -6,7 +6,7 @@ import { request } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pageServer, stateLines } from '../../src/cli/node-page.ts';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
-import { DEFAULT_LEASE_MS, MAX_WAITING, WAITING_MS, type Admitted, type Offer } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, MAX_WAITING, Tickets, WAITING_MS, type Admitted, type Offer } from '../../src/node/index.ts';
 import { fingerprint, sha256Hex, type JobDraft } from '../../src/protocol/index.ts';
 import { commandJob, doneResult, newKeyPair, SeededRandom, sealerFor, T0 } from '../../src/testkit/index.ts';
 import { closeAll, HTML, refusal, TOKEN, world as anyWorld, type WorldOptions } from './page-world.ts';
@@ -230,14 +230,13 @@ describe('who may use the page', () => {
 
   it('never listens off this machine', async () => {
     const w = await world({ projects: [], donors: [] });
-    const page = pageServer({ node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, invitations: null, invitedOnly: false, takeUp: () => undefined, say: () => undefined }, TOKEN);
+    const page = pageServer(w.parts, TOKEN, new Tickets(w.clock, keys));
     await expect(page.listen(0, '0.0.0.0')).rejects.toThrow('for this machine only');
   });
 
   it('in a container it listens on all of it, and still answers to the names of this machine only, with its token', async () => {
     const w = await world({ projects: [], donors: [] });
-    const parts = { node: w.node, store: w.store, clock: w.clock, url: w.url, admitted: w.listed, file: w.file, invitations: null, invitedOnly: false, takeUp: () => undefined, say: () => undefined };
-    const page = pageServer({ ...parts, inContainer: true }, TOKEN);
+    const page = pageServer({ ...w.parts, inContainer: true }, TOKEN, new Tickets(w.clock, keys));
     const at = await page.listen(0, '0.0.0.0');
     const authorization = `Bearer ${TOKEN}`;
     try {
@@ -268,7 +267,7 @@ describe('text from others', () => {
     await w.donor(donorA).claim('a1', { ...OFFER, kinds: ['agent', 'command'], adapters: ['claude'], models: { claude: [EVIL] }, image_notes: EVIL });
     const donors = (await w.browser()).at('donors');
     expect(donors.textContent.split(EVIL)).toHaveLength(3);
-    expect(new Set(donors.all().map((one) => one.tag))).toEqual(new Set(['div', 'i', 'button']));
+    expect(new Set(donors.all().map((one) => one.tag))).toEqual(new Set(['div', 'span', 'button']));
     // The other ways text could become more than text.
     expect(HTML).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|setAttribute/);
     const policy = (await fetch(w.at)).headers.get('content-security-policy')!;

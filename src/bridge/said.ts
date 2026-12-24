@@ -194,6 +194,7 @@ const WorkersReply = z
       models: z.record(adapter, z.union([model, models])).optional(),
       any_image: z.literal(true).optional(),
       setup: z.enum(['any', 'ask']).optional(),
+      context: z.literal(true).optional(),
       image_notes: z.string().max(1024).optional(),
       // A node from before it said this says nothing, and the bridge then says nothing of it either.
       egress: z.union([z.literal('any'), z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).max(MAX_LIST)]).optional(),

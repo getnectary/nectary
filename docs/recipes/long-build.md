@@ -4,13 +4,14 @@ For a queen that wants a build of minutes or hours done elsewhere, in place of s
 the donor fetches the source by itself, builds in the image you name, and only the product comes back. The example is
 CPython 3.13.1 with PGO and LTO.
 
-With the MCP tools the same words are the fields of `start`.
+With the MCP tools the same words are the fields of `start`: [Jobs from an agent](../mcp.md#start). Every flag used here:
+[Jobs from a terminal](../sending-jobs.md).
 
 ## 1. Look at the donor first
 
 `nectary jobs workers` says whether it is online, its machine, what its default image holds, and whether a job may name any
-public image. With no `image` in the job it runs in that default one (`docs/general-image.md`); for a compiler it does
-not have, name an image, or bring the tools as an input (`docs/toolchains.md`).
+public image. With no `image` in the job it runs in that default one ([The general image](../general-image.md)); for a compiler it
+does not have, name an image, or bring the tools as an input ([A toolchain as an input](../toolchains.md)).
 
 ## 2. The script
 
@@ -45,12 +46,12 @@ nectary jobs start --file build.sh \
   `docker buildx imagetools inspect gcc:14`. The first use on a donor also pays for its download.
 - **The source as a git reference with the whole commit**, never a branch. Its host goes in `egress`, and must be in the
   donor's policy too; the build can then reach that host while it runs. A repository that is not public goes with
-  `--file <folder>`, as in `project-tests.md`.
+  `--file <folder>`, as in [a project's tests](project-tests.md).
 - **`max_wall_s`**: when it is stopped, whatever it is doing. Two or three times what the build should take.
 - **`stall_s`**: how long it may print nothing before `status` says it is stalled. It is not stopped. Longer than its
   longest quiet step: a link with LTO says nothing for minutes.
 - **`max_out_bytes`**: over it no file comes back and the job fails with `out_too_large`.
-- **`--attempts 2`**: a donor that restarts half way begins the build again. With 1, the job ends `lost`.
+- **`--attempts 2`**: a donor that restarts half way begins the build again. With 1, the job ends `lost`. Three if not given.
 
 ## 4. Meanwhile
 
@@ -75,7 +76,8 @@ nectary jobs close <job>
 
 ## Measured
 
-2026-12-22, CPython 3.13.1 in `gcc` 14.4.0, from a Mac to a Linux donor of 20 cores, 16 asked for: 7m 5s on the donor, of which
+One run, of CPython 3.13.1 in `gcc` 14.4.0, from a Mac to a Linux donor of 20 cores, 16 asked for: 7m 5s on the donor, of which
 518 ms for inputs (image and source were there from an earlier run; that one took 15.3 s) and 424 s the build. `python`,
 30 904 712 bytes, arrived with the hash the job printed. The same build on the Mac: 1249 s. It was sent with one attempt, and its
-script also printed the hash; the rest is as above.
+script also printed the hash; the rest is as above. Two different machines: it says what a bigger machine nearby is worth, not how
+fast Nectary is.

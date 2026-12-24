@@ -52,6 +52,12 @@ describe('the npm package', () => {
     expect(missing).toEqual([]);
   });
 
+  it('carries what a page takes in as it is in the repository', () => {
+    for (const name of ['face.js', 'face.css', 'node-page.html', 'queen-page.html', 'donor-page.html']) {
+      expect(readFileSync(join(made, 'lib', 'cli', name), 'utf8'), name).toBe(readFileSync(join(ROOT, 'src', 'cli', name), 'utf8'));
+    }
+  });
+
   it('runs a job from start to result', async () => {
     const home = folder();
     const node = await up(home, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/, program);
@@ -77,5 +83,5 @@ describe('the npm package', () => {
     expect(readdirSync(other)).toEqual(['mine.txt']);
     expect(make('1.2.4', '--out', made).status).toBe(0);
     expect(json(join(made, 'package.json')).version).toBe('1.2.4');
-  });
+  }, 60_000);
 });

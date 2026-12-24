@@ -4,16 +4,21 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanUp, env, folder as home } from './homes.ts';
 
 const NECTARY = join(import.meta.dirname, '..', '..', 'src', 'cli', 'nectary.ts');
 const URL_HERE = 'http://127.0.0.1:1';
 
 const dirs: string[] = [];
 const running: ChildProcess[] = [];
+/** For what names no --home: never that of whoever runs the tests. */
+let usual: string;
+beforeEach(() => void (usual = home()));
 afterEach(() => {
   for (const child of running.splice(0)) child.kill('SIGKILL');
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  cleanUp();
 });
 
 function folder(): string {
@@ -23,13 +28,13 @@ function folder(): string {
 }
 
 function nectary(args: string[], cwd = tmpdir()) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [NECTARY, ...args], { cwd, encoding: 'utf8', timeout: 20_000 });
+  const { status, stdout, stderr } = spawnSync(process.execPath, [NECTARY, ...args], { cwd, env: env(usual), encoding: 'utf8', timeout: 20_000 });
   return { code: status, out: stdout, err: stderr };
 }
 
 /** Starts a command that goes on, and waits for the line that says it is up. */
 function up(program: string, args: string[], pattern: RegExp): Promise<{ child: ChildProcess; line: string }> {
-  const child = spawn(process.execPath, [program, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [program, ...args], { env: env(usual), stdio: ['ignore', 'pipe', 'pipe'] });
   running.push(child);
   return new Promise((resolve, reject) => {
     let said = '';
@@ -47,7 +52,8 @@ function up(program: string, args: string[], pattern: RegExp): Promise<{ child: 
 const stopped = (child: ChildProcess): Promise<void> => new Promise((resolve) => (child.on('exit', () => resolve()), child.kill('SIGTERM')));
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
 
-describe('nectary, one command for every piece', () => {
+// Each starts several processes: on a busy machine that takes its time.
+describe('nectary, one command for every piece', { timeout: 30_000 }, () => {
   it('a donor and a node set up from nothing, called through a link, run a job; the second start needs no flags', async () => {
     const home = folder();
     const repo = folder();
@@ -62,7 +68,7 @@ describe('nectary, one command for every piece', () => {
     const jobs = (...args: string[]) => nectary(['jobs', ...args, '--node', url, '--donor', donor], repo);
     // Makes the project's key; the node does not let it in yet.
     expect(jobs('workers').code).toBe(2);
-    const bridge = spawnSync(process.execPath, [link, 'bridge', '--node', url, '--donor', donor], { cwd: repo, input: '', encoding: 'utf8', timeout: 20_000 });
+    const bridge = spawnSync(process.execPath, [link, 'bridge', '--node', url, '--donor', donor], { cwd: repo, env: env(usual), input: '', encoding: 'utf8', timeout: 20_000 });
     const project = /ed25519:\S+/.exec(bridge.stderr)![0];
 
     writeFileSync(join(home, 'node', 'admitted.json'), JSON.stringify({ projects: [project], donors: [donor] }));
@@ -71,14 +77,14 @@ describe('nectary, one command for every piece', () => {
     await stopped(first.child);
     const port = new URL(url).port;
     await up(link, ['node', '--home', home, '--listen', `127.0.0.1:${port}`, '--plain'], /listening on/);
-    await up(link, ['donor', '--home', home, '--claim-every-ms', '100', '--plain'], new RegExp(`working for ${url}`));
+    await up(link, ['donor', '--home', home, '--page', '127.0.0.1:0', '--claim-every-ms', '100', '--plain'], new RegExp(`working for ${url}`));
 
     // The bridge left the node and the donor in the project: no flags here either.
     const id = nectary(['jobs', 'start', '--', 'echo', 'hello'], repo).out.trim();
     expect(id).toMatch(/^[0-9a-f]{32}$/);
     expect(nectary(['jobs', 'wait', id, '--max-s', '15'], repo).code).toBe(0);
     expect(nectary(['jobs', 'result', id], repo).out).toContain('hello');
-    expect(json(join(home, 'donor', 'donor.json'))).toEqual({ node: url });
+    expect(json(join(home, 'donor', 'donor.json'))).toEqual({ node: url, page: '127.0.0.1:0' });
   }, 60_000);
 
   it('the first start of a donor makes a key and a policy that lets nobody in, both its owner\'s alone, and a second one changes neither', () => {
@@ -132,6 +138,33 @@ describe('nectary, one command for every piece', () => {
     expect(json(join(home, 'node', 'admitted.json'))).toEqual({ projects: [], donors: [key] });
     expect(json(join(home, 'node', 'node.json'))).toEqual({ listen: '127.0.0.1:0' });
     expect(nectary(['node', '--home', home, '--donor', key])).toMatchObject({ code: 2, err: expect.stringContaining('add them there') });
+  });
+
+  it('has a help of its own for each command, within 80 columns, with the flags of a node and of a donor', () => {
+    const helpOf = (command: string): string => {
+      const ran = nectary([command, '--help']);
+      expect(ran.code, ran.err).toBe(0);
+      for (const line of ran.out.split('\n')) expect(line.length, line).toBeLessThanOrEqual(80);
+      return ran.out;
+    };
+    const node = helpOf('node');
+    for (const said of ['the switchboard', 'node let-in <key>', 'node reset-password', '--max-gb <n>', '--behind-proxy']) expect(node).toContain(said);
+    expect(node).not.toContain('invite queen');
+    const donor = helpOf('donor');
+    for (const said of ['start, stop', 'reset-password', '--open-page <address>', '--policy <file>']) expect(donor).toContain(said);
+    expect(donor).not.toContain('switchboard');
+    expect(helpOf('connect')).toMatch(/connect <node> \[name\]\n[\s\S]*connect <node> \[name\] --for <queen>[\s\S]*--wait/);
+    for (const command of ['try', 'queen', 'image', 'init', 'invite', 'join', 'accept', 'allow']) expect(helpOf(command).split('\n').length, command).toBeGreaterThan(3);
+  });
+
+  it('names the words there are to whoever mistypes one of a node or a donor', () => {
+    expect(nectary(['donor', 'strat'])).toMatchObject({ code: 2, err: 'no strat in nectary donor: start, stop, status, page, reset-password, or nothing, which runs it here\n' });
+    expect(nectary(['node', 'letin'])).toMatchObject({ code: 2, err: expect.stringContaining('page, show, let-in, block, take-back, reset-password') });
+  });
+
+  it('ends quietly when whoever read what it prints is gone', () => {
+    const { stderr } = spawnSync('sh', ['-c', `'${process.execPath}' '${NECTARY}' --help | true`], { env: env(usual), encoding: 'utf8', timeout: 20_000 });
+    expect(stderr).toBe('');
   });
 
   it('says which commands there are, and refuses any other', () => {

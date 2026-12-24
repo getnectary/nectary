@@ -131,6 +131,62 @@ describe('bridge over MCP: the handshake', () => {
   });
 });
 
+describe('bridge over MCP: what an agent is to work by', () => {
+  it('goes under context/ and is named in the job, a file and a folder, and the same start again is the same job', async () => {
+    const w = world();
+    w.donor(donorA);
+    await w.clock.advanceAsync(1_000);
+    const cwd = tempDir();
+    writeFileSync(join(cwd, 'AGENTS.md'), 'Use Vuetify.\n');
+    symlinkSync('AGENTS.md', join(cwd, 'CLAUDE.md'));
+    mkdirSync(join(cwd, 'skills', 'cms'), { recursive: true });
+    writeFileSync(join(cwd, 'skills', 'cms', 'SKILL.md'), 'steps');
+    writeFileSync(join(cwd, 'skills', 'cms', 'draft.md'), 'no');
+    const c = client(w.bridge, cwd);
+    const args = { run: SUMMARISE, context: [{ from: 'CLAUDE.md' }, { from: 'AGENTS.md', to: 'api/AGENTS.md' }, { from: 'skills/cms/', exclude: ['draft.md'] }], files: [{ from: 'AGENTS.md' }], request_id: 'one' };
+    const { job_id, sent } = await c.ok<{ job_id: string; sent: Array<{ to: string }> }>('start', args);
+    expect(sent.map(({ to }) => to)).toEqual(['AGENTS.md', 'context/CLAUDE.md', 'context/api/AGENTS.md', 'context/cms']);
+    const context = ['context/CLAUDE.md', 'context/api/AGENTS.md', 'context/cms'];
+    expect(w.jobOf(job_id).run).toEqual({ ...SUMMARISE, context });
+    // What a link points to is sent, not the link.
+    expect(w.jobOf(job_id).inputs.find((input) => input.path === 'context/CLAUDE.md')).toMatchObject({ kind: 'blob', sha256: sha256Hex(utf8('Use Vuetify.\n')) });
+    expect(readArchive(folderOf(w, job_id, 'context/cms')).map((entry) => entry.path)).toEqual(['SKILL.md']);
+    expect(await c.ok('status', { job_id })).toMatchObject({ context });
+    expect((await c.ok<{ job_id: string }>('start', args)).job_id).toBe(job_id);
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+    await c.end();
+  });
+
+  it('an agent job that says nothing of it is refused, and one that says there is none is told so by status', async () => {
+    const w = world();
+    const c = client(w.bridge, tempDir());
+    expect(errorOf(await c.call('start', { run: SUMMARISE }))).toMatchObject({ code: 'bad_request', message: expect.stringMatching(/says its context.*loads no rules and no skills by itself.*\[\] when it needs none/) });
+    expect(w.store.listJobs(project.id)).toEqual([]);
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [] });
+    expect(w.jobOf(job_id).run).toEqual(SUMMARISE);
+    expect(await c.ok('status', { job_id })).toMatchObject({ context: [] });
+    await c.end();
+  });
+
+  it('refuses one that is not there, that leaves its folder, twice the same name, or for a command', async () => {
+    const w = world();
+    w.donor(donorA);
+    await w.clock.advanceAsync(1_000);
+    const cwd = tempDir();
+    writeFileSync(join(cwd, 'AGENTS.md'), 'x');
+    const c = client(w.bridge, cwd);
+    const refusal = async (args: Record<string, unknown>) => errorOf(await c.call('start', args));
+    expect((await refusal({ run: SUMMARISE, context: [{ from: 'gone.md' }] })).message).toMatch(/cannot read .*gone\.md: ENOENT/);
+    expect((await refusal({ run: SUMMARISE, context: [{ from: 'AGENTS.md', to: '../AGENTS.md' }] })).message).toMatch(/not a relative path inside the workspace/);
+    expect((await refusal({ run: SUMMARISE, context: [{ from: 'AGENTS.md' }, { from: 'AGENTS.md' }] })).message).toMatch(/duplicate/);
+    expect((await refusal({ run: SUMMARISE, context: 'AGENTS.md' })).message).toMatch(/context is a list/);
+    expect((await refusal({ run: SUMMARISE, context: ['AGENTS.md'] })).message).toMatch(/each of context needs from/);
+    expect((await refusal({ run: { kind: 'command', argv: ['true'] }, context: [{ from: 'AGENTS.md' }] })).message).toMatch(/for an agent job/);
+    expect(w.store.listJobs(project.id)).toEqual([]);
+    await c.end();
+  });
+});
+
 describe('bridge over MCP: the tools', () => {
   it('start reads files and folders from this machine into the job, and the same request_id gets the same job', async () => {
     const w = world();
@@ -142,6 +198,7 @@ describe('bridge over MCP: the tools', () => {
     const c = client(w.bridge, cwd);
     const args = {
       run: SUMMARISE,
+      context: [],
       files: [{ from: 'notes.md' }, { from: join(cwd, 'src'), to: 'code' }],
       request_id: 'summary-1',
     };
@@ -172,7 +229,7 @@ describe('bridge over MCP: the tools', () => {
     for (const left of ['.git/objects/pack', 'node_modules/dep/index.js', 'build/tmp/x.o', 'src/node_modules']) writeFileSync(join(repo, left), 'left out');
     writeFileSync(join(repo, 'build', 'keep', 'app.bin'), 'kept');
     const c = client(w.bridge, cwd);
-    const answer = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'repo', exclude: ['.git', 'node_modules', 'build/tmp'] }] });
+    const answer = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [], files: [{ from: 'repo', exclude: ['.git', 'node_modules', 'build/tmp'] }] });
     expect(answer).toEqual({ job_id: answer.job_id, sent: [{ to: 'repo', files: MAX_INPUTS + 44 + 3, bytes: expect.any(Number) }] });
     expect(w.jobOf(answer.job_id).inputs).toHaveLength(1);
     const entries = readArchive(folderOf(w, answer.job_id, 'repo'));
@@ -200,13 +257,13 @@ describe('bridge over MCP: the tools', () => {
     symlinkSync(cwd, join(cwd, 'again'));
     const own = [join(cwd, 'again', 'repo', '.nectary'), join(repo, 'secrets', 'other.key')];
     const c = client(w.bridge, cwd, own);
-    const answer = await c.ok<{ job_id: string; withheld: unknown; sent: unknown }>('start', { run: SUMMARISE, files: [{ from: 'repo' }] });
+    const answer = await c.ok<{ job_id: string; withheld: unknown; sent: unknown }>('start', { run: SUMMARISE, context: [], files: [{ from: 'repo' }] });
     expect(answer.withheld).toEqual(['repo/.nectary', 'repo/secrets/other.key']);
     expect(answer.sent).toEqual([{ to: 'repo', files: 2, bytes: 5 }]);
     expect(readArchive(folderOf(w, answer.job_id, 'repo')).map((entry) => entry.path)).toEqual(['a.txt', 'secrets', 'secrets/notes.txt']);
     // Without the bridge saying what is its own, all of it would go: the check is this one.
     const open = client(w.bridge, cwd);
-    const all = await open.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'repo' }] });
+    const all = await open.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [], files: [{ from: 'repo' }] });
     expect(readArchive(folderOf(w, all.job_id, 'repo')).map((entry) => entry.path)).toContain('.nectary/project.key');
     await c.end();
     await open.end();
@@ -222,7 +279,7 @@ describe('bridge over MCP: the tools', () => {
     symlinkSync(join(cwd, '.nectary'), join(cwd, 'cache'));
     const c = client(w.bridge, cwd, [join(cwd, '.nectary'), join(cwd, 'elsewhere.key')]);
     for (const from of ['.nectary', '.nectary/journal', '.nectary/project.key', 'elsewhere.key', 'innocent.txt', 'cache']) {
-      const refused = await c.call('start', { run: SUMMARISE, files: [{ from }] });
+      const refused = await c.call('start', { run: SUMMARISE, context: [], files: [{ from }] });
       expect(refused.isError, from).toBe(true);
       expect(refused.structuredContent, from).toMatchObject({ error: { code: 'bad_request', message: expect.stringContaining('never passed to a job') } });
     }
@@ -243,6 +300,7 @@ describe('bridge over MCP: the tools', () => {
     const c = client(w.bridge, cwd);
     const answer = await c.ok<Record<string, unknown>>('start', {
       run: SUMMARISE,
+      context: [],
       files: [{ from: 'repo', exclude: ['build', '*.pem', './build'] }, { from: 'docs', to: 'in/docs', exclude: ['build'] }, { from: 'notes.txt' }],
     });
     expect(answer.sent).toEqual([
@@ -268,7 +326,7 @@ describe('bridge over MCP: the tools', () => {
     symlinkSync(join(cwd, 'secret.txt'), join(cwd, 'repo', 'to-file'));
     symlinkSync(join(cwd, 'outside'), join(cwd, 'repo', 'to-folder'));
     const c = client(w.bridge, cwd);
-    const answer = await c.ok<{ job_id: string; skipped: unknown }>('start', { run: SUMMARISE, files: [{ from: 'repo', to: 'in/repo' }] });
+    const answer = await c.ok<{ job_id: string; skipped: unknown }>('start', { run: SUMMARISE, context: [], files: [{ from: 'repo', to: 'in/repo' }] });
     expect(answer.skipped).toEqual({ count: 2, first: ['in/repo/to-file', 'in/repo/to-folder'].sort() });
     const clear = folderOf(w, answer.job_id, 'in/repo');
     expect(readArchive(clear).map((entry) => entry.path)).toEqual(['a.txt']);
@@ -288,7 +346,7 @@ describe('bridge over MCP: the tools', () => {
     const served = serveMcp(w.bridge, { cwd, maxFolderBytes: 1000 }, input, output);
     const answers: string[] = [];
     createInterface({ input: output }).on('line', (line) => answers.push(line));
-    const ask = (id: number, files: unknown) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'start', arguments: { run: SUMMARISE, files } } }) + '\n');
+    const ask = (id: number, files: unknown) => input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'start', arguments: { run: SUMMARISE, context: [], files } } }) + '\n');
     ask(1, [{ from: 'big' }]);
     ask(2, [{ from: 'big', exclude: 'two.bin' }]);
     ask(3, [{ from: 'big', exclude: ['two.bin'] }]);
@@ -308,7 +366,7 @@ describe('bridge over MCP: the tools', () => {
     const cwd = tempDir();
     writeFileSync(join(cwd, 'notes.md'), 'some notes\n');
     const c = client(w.bridge, cwd);
-    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, files: [{ from: 'notes.md' }] });
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [], files: [{ from: 'notes.md' }] });
 
     const early = await w.during(c.ok<{ settled: boolean; state: string }>('wait', { job_id, max_s: 10 }), 10_000);
     expect(early.settled).toBe(false);
@@ -337,7 +395,7 @@ describe('bridge over MCP: the tools', () => {
   it('wait never holds a call longer than its cap, whatever max_s says', async () => {
     const w = world();
     const c = client(w.bridge, tempDir());
-    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE });
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [] });
     const started = w.clock.nowMs();
     const view = await w.during(c.ok<{ settled: boolean; state: string }>('wait', { job_id, max_s: 3600 }), 25_000);
     expect(view).toMatchObject({ settled: false, state: 'queued' });
@@ -348,7 +406,7 @@ describe('bridge over MCP: the tools', () => {
   it('status, stop and workers answer in plain words', async () => {
     const w = world();
     const c = client(w.bridge, tempDir());
-    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE });
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [] });
     expect(await c.ok('status', { job_id })).toMatchObject({ job_id, state: 'queued', summary: expect.any(String) });
     const { workers } = await c.ok<{ workers: Array<{ donor: string; online: boolean; summary: string }> }>('workers');
     expect(workers.map((worker) => worker.online)).toEqual([false, false]);
@@ -367,11 +425,11 @@ describe('bridge over MCP: the tools', () => {
     expect(errorOf(unknown).code).toBe('not_found');
     expect(unknown.content[0]!.text).toMatch(/^not_found: /);
     expect(errorOf(await c.call('status', {})).code).toBe('bad_request');
-    expect(errorOf(await c.call('start', { run: SUMMARISE, files: [{ from: 'missing.md' }] })).message).toMatch(/cannot read .*missing\.md: ENOENT/);
-    expect(errorOf(await c.call('start', { run: SUMMARISE, files: [{ from: cwd, to: '../escape' }] })).code).toBe('bad_request');
-    expect(errorOf(await c.call('start', { run: { kind: 'agent', instructions: '' } })).code).toBe('bad_request');
+    expect(errorOf(await c.call('start', { run: SUMMARISE, context: [], files: [{ from: 'missing.md' }] })).message).toMatch(/cannot read .*missing\.md: ENOENT/);
+    expect(errorOf(await c.call('start', { run: SUMMARISE, context: [], files: [{ from: cwd, to: '../escape' }] })).code).toBe('bad_request');
+    expect(errorOf(await c.call('start', { run: { kind: 'agent', instructions: '' }, context: [] })).code).toBe('bad_request');
 
-    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE });
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [] });
     expect(errorOf(await c.call('result', { job_id })).code).toBe('state_conflict');
     await w.clock.advanceAsync(120_000);
     expect(errorOf(await c.call('get_file', { job_id, name: 'blob.bin' })).message).toMatch(/not text: give save_to/);
@@ -388,7 +446,7 @@ describe('get_file with save_to', () => {
     w.donor(donorA);
     const cwd = tempDir();
     const c = client(w.bridge, cwd, own?.(cwd), savePaths);
-    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE });
+    const { job_id } = await c.ok<{ job_id: string }>('start', { run: SUMMARISE, context: [] });
     await w.clock.advanceAsync(120_000);
     return { w, c, cwd, job_id };
   }

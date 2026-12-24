@@ -242,14 +242,14 @@ describe('the start commands', () => {
     expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex only, not gemini/);
   });
 
-  it('donor: with no image in its policy, builds the general one and then starts work, with nothing else to run', { timeout: 30_000 }, async () => {
+  it('donor: with no image in its policy, starts work in a small one and builds the general one behind, with nothing else to run', { timeout: 30_000 }, async () => {
     const dir = workDir();
     standInDocker(dir);
     const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id);
     const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--work', join(dir, 'work')], { PATH: `${dir}:${process.env.PATH ?? ""}` });
     await donor.line(/working for/, 25_000);
-    expect(donor.errors.join('\n')).toMatch(/building the general image/);
-    expect((JSON.parse(readFileSync(policy, 'utf8')) as { images: string[] }).images).toEqual([expect.stringMatching(/^nectary-general@sha256:/)]);
+    expect(donor.errors.join('\n')).toMatch(/getting a small image to begin with/);
+    await expect.poll(() => (JSON.parse(readFileSync(policy, 'utf8')) as { images: string[] }).images[0], { timeout: 15_000 }).toMatch(/^nectary-general@sha256:/);
   });
 
   it('node: off loopback only with a certificate, which clients check', { timeout: 30_000 }, async () => {
@@ -264,8 +264,21 @@ describe('the start commands', () => {
     const lost = start('node', ['--listen', '0.0.0.0:0', '--in-container', ...admitted]);
     expect(await lost.exit()).toBe(2);
     expect(lost.errors.join('\n')).toMatch(/give --public-url/);
-    const inside = start('node', ['--listen', '0.0.0.0:0', '--in-container', '--public-url', 'https://node.example', ...admitted]);
-    expect(await inside.line(/listening on/)).toMatch(/http:\/\/0\.0\.0\.0:\d+$/);
+    const inside = start('node', ['--listen', '0.0.0.0:0', '--in-container', '--public-url', 'https://node.example', '--own-key', join(dir, 'tls.key'), ...admitted]);
+    expect(await inside.line(/listening on/)).toMatch(/https:\/\/0\.0\.0\.0:\d+#[\w-]{43}$/);
+    // Plain HTTP is for what speaks TLS in front of it: in a container or on this machine, and with the address of that.
+    const behind = ['--behind-proxy', '--public-url', 'https://node.example', ...admitted];
+    const proxied = start('node', ['--listen', '0.0.0.0:0', '--in-container', ...behind]);
+    expect(await proxied.line(/listening on/)).toMatch(/http:\/\/0\.0\.0\.0:\d+$/);
+    for (const [args, why] of [
+      [['--listen', '0.0.0.0:0', ...behind], /to the network/],
+      [['--listen', '127.0.0.1:0', '--behind-proxy', ...admitted], /give --public-url/],
+      [['--listen', '127.0.0.1:0', '--own-certificate', ...behind], /speaks no TLS itself/],
+    ] as const) {
+      const refused = start('node', [...args]);
+      expect(await refused.exit()).toBe(2);
+      expect(refused.errors.join('\n')).toMatch(why);
+    }
     const room = start('node', ['--listen', '127.0.0.1:0', '--max-gb', 'much', ...admitted]);
     expect(await room.exit()).toBe(2);
     expect(room.errors.join('\n')).toMatch(/number of gigabytes/);
@@ -383,7 +396,7 @@ describe('the start commands', () => {
       );
       await donor.line(/working for/);
       const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]));
-      const started = await tool('start', { run: { kind: 'agent', instructions: 'What is it?', adapters: ['claude'] } });
+      const started = await tool('start', { run: { kind: 'agent', instructions: 'What is it?', adapters: ['claude'] }, context: [] });
       const jobId = String(started.structuredContent.job_id);
       let view = (await tool('wait', { job_id: jobId, max_s: 10 })).structuredContent;
       for (let tries = 0; view.settled !== true && tries < 4; tries += 1) view = (await tool('wait', { job_id: jobId, max_s: 10 })).structuredContent;

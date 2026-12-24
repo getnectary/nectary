@@ -50,6 +50,16 @@ describe('job', () => {
     expect(JobSchema.parse(commandJob(project, random)).run.kind).toBe('command');
   });
 
+  it('takes as context files and folders the job itself carries', () => {
+    const inputs = [
+      { kind: 'blob', sha256: 'a'.repeat(64), size: 1, path: 'context/AGENTS.md' },
+      { kind: 'archive', sha256: 'b'.repeat(64), size: 1, path: 'context/cms' },
+    ];
+    const context = inputs.map((input) => input.path);
+    const run = { kind: 'agent', instructions: 'x', adapters: ['fake'], context };
+    expect(JobSchema.parse({ ...agentJob(project, random), run, inputs }).run).toEqual(run);
+  });
+
   it('ignores fields it does not know', () => {
     const job = JobSchema.parse({ ...commandJob(project, random), from_the_future: 1 });
     expect(job).not.toHaveProperty('from_the_future');
@@ -59,6 +69,10 @@ describe('job', () => {
     ['an unknown kind of run', (job) => ({ ...job, run: { kind: 'magic' } })],
     ['an agent run without instructions', (job) => ({ ...job, run: { kind: 'agent', adapters: ['fake'] } })],
     ['an agent run without adapters', (job) => ({ ...job, run: { kind: 'agent', instructions: 'x', adapters: [] } })],
+    ['a context that is empty', (job) => ({ ...job, run: { ...job.run, context: [] } })],
+    ['a context the job does not carry', (job) => ({ ...job, run: { ...job.run, context: ['context/AGENTS.md'] } })],
+    ['a context named twice', (job) => ({ ...job, run: { ...job.run, context: ['a', 'a'] }, inputs: [{ kind: 'blob', sha256: 'a'.repeat(64), size: 1, path: 'a' }] })],
+    ['a context in a git tree, which may hold links', (job) => ({ ...job, run: { ...job.run, context: ['r'] }, inputs: [{ kind: 'git', url: 'https://example.org/r.git', commit: 'a'.repeat(40), path: 'r' }] })],
     ['a command run without argv', (job) => ({ ...job, run: { kind: 'command', argv: [] } })],
     ['an expiry before creation', (job) => ({ ...job, expires_at_ms: job.created_at_ms })],
     ['a job id that is not 32 hex chars', (job) => ({ ...job, job_id: 'abc' })],

@@ -1,0 +1,158 @@
+# Install
+
+Every way to put Nectary on a machine, what it writes and where, how to take it out, and how to move to a newer one.
+
+## What it needs
+
+- **macOS or Linux.** Nobody has tried Windows: see [below](#windows).
+- **Node 22.18 or newer**, for everything but the node's container. The line of a page brings a Node of its own when the machine
+  has none.
+- **Docker**, on a machine that lends itself, for jobs in a container. Without it a donor can only run jobs directly on the machine
+  (`--host`). On the machine of the node, Docker is one way to run it and not the only one.
+- **An agent CLI** (Claude Code, Codex or Kimi), installed and logged in, on a donor that is to lend one.
+
+A machine that sends work needs nothing else.
+
+## The line of a page
+
+This is the usual way for every machine but the node's. The page of the node gives the line for a machine that sends work, and the
+page of that machine gives the line for one that lends itself ([Several machines](office.md)). It looks like this:
+
+```sh
+curl -sSfk --pinnedpubkey '<the keys of the node>' https://<node>:7443/install | sh -s -- nectary1.<code>
+```
+
+It needs `curl`, `tar` and `sh`. What it does, in order:
+
+1. It takes a script from the node. When the node made its own certificate, `curl` checks the node's keys before it takes a byte:
+   the `-k` leaves out the authorities, not the check ([Which certificate a node uses](own-certificate.md)).
+2. If the machine has no Node 22.18 or newer, it gets one from `nodejs.org`, some 55 MB, checks it against a SHA-256 that the
+   script carries, and keeps it for Nectary alone. On Alpine it stops and asks for `apk add nodejs`.
+3. It takes the program from the node, the very one that the node runs, and checks it against the sum in the script. So every
+   machine of a node runs the same version, and nothing has to be published anywhere.
+4. It writes the command `nectary`, and links it from `~/.local/bin` or `~/bin` if your terminal already looks for commands there.
+   No file of your shell is touched. If neither is in your `PATH`, the command is `~/.nectary/bin/nectary`.
+5. It runs `nectary join` with the code: the machine gets its key and is let in to the node.
+
+A line is a secret until it is used, good for one machine and for an hour unless said otherwise. Run again with a new line, it
+changes only what differs.
+
+## From npm
+
+```sh
+npm install -g @getnectary/cli      # Node 22.18 or newer
+nectary --help
+```
+
+The same program, for a machine where you would rather not paste a line, and for the node without Docker. Then `nectary join <code>`
+with the code at the end of a line, or `nectary node --listen <address>:7443` for a node.
+
+## The Docker image
+
+`ghcr.io/getnectary/nectary` is the node, and nothing else is needed on its machine:
+
+```sh
+docker run -d --name nectary --restart unless-stopped -p 7443:7443 -v nectary:/data ghcr.io/getnectary/nectary
+```
+
+All about it: [The node in a container](node-image.md). The same image with `try` after its name is a one-minute look at
+everything in one container. It is not a way to run a donor: a donor starts containers of its own, on its machine.
+
+## From a clone
+
+```sh
+pnpm install
+node src/cli/nectary.ts --help      # runs from the source, with no build
+```
+
+For a machine that reaches no registry and cannot reach the node with `curl`: `sh scripts/pack.sh` writes `dist/nectary.tgz`. Take it
+there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command. It needs Node 22.18 or newer and nothing else.
+
+## What is written where
+
+Everything is under one folder, `~/.nectary`, made for its user alone. `NECTARY_HOME=<dir>` names another: a second node, donor and
+queen on the same machine, with nothing in common with the first.
+
+| where | what |
+| --- | --- |
+| `~/.nectary/bin/nectary`, `app/`, `runtime/` | The command, the program, and the Node that came with it. Only with the line of a page. |
+| `~/.local/bin/nectary` or `~/bin/nectary` | A link to the command, when that folder is in your `PATH`. |
+| `~/.nectary/project/` | A machine that sends work: `project.key`, the node and the accepted donors in `bridge.json`, and the journal of its jobs. |
+| `<folder>/.nectary/` | The same for one folder, when it was set up with `--here`. It ignores itself for git. |
+| `~/.nectary/queen/` | The queen's service: the address of its page, its log (`queen.log`), its socket. |
+| `~/.nectary/donor/` | A machine that lends itself: `donor.key`, `policy.json`, the flags it was started with in `donor.json`, the folders of its jobs and its cache in `work/`, its log (`donor.log`). |
+| `~/.nectary/node/` | A node outside a container: its database `node.db`, who is let in (`admitted.json`), its flags (`node.json`), the key of its certificate (`tls.key`), the key of its page (`page.json`). |
+| the volume at `/data` | The same, for a node in a container. |
+
+Besides that folder:
+
+- **Claude Code** gets an MCP server called `nectary`, for your user: [Jobs from an agent](mcp.md).
+- **Docker, on a donor,** gets the images that the donor builds or pulls: `nectary-general`, `nectary-setup`, the images that jobs
+  name, and a small `node:24-alpine` for the way out of a job's container.
+
+The files that are keys (`project.key`, `donor.key`, `tls.key`, `page.json`) are what to look after. Whoever reads `project.key`
+can send work to your donors as you.
+
+## What runs, and when
+
+- **The queen's service** is started by the first command that needs it and stays, with the terminal closed. It listens on a socket
+  in `~/.nectary/queen` and has its page at `http://127.0.0.1:7077`, or the next free port ten further, kept from then on. When the
+  program on disk changes, the next command replaces it. `nectary queen stop` ends it; the jobs it sent go on.
+- **A donor** runs from `nectary donor start`, or from the line that lent the machine, until `nectary donor stop` or a restart of
+  the machine. It does not come back alone after a restart: its owner says when the machine is lent. `nectary donor`, with no word
+  after it, runs it in the terminal, which is what a unit of a service manager wants.
+- **A node** runs for as long as its container or its terminal does. Restarting it is up to whoever runs it.
+
+On a Linux machine that ends what a user leaves running at logout, the services are started through `systemd-run --user`, and the
+command says once what keeps them up after you log out: `loginctl enable-linger`.
+
+A service is not started from inside an agent's sandbox, where it would be held: there each `nectary jobs` command works by itself,
+and `nectary donor start` asks for a terminal of your own. `NECTARY_QUEEN=off` asks for the same on purpose: no service, each
+command by itself.
+
+### Windows
+
+Nobody has tried it. What the code does there: there is no service, since it rests on a socket that is a file. Each `nectary jobs`
+command and the MCP bridge work by themselves, there is no page of your jobs, and a donor runs only as `nectary donor` in a
+terminal that stays open. The line of a page is a shell script, so it would need WSL or the npm package.
+
+## Take it out
+
+On a machine that sends work or lends itself:
+
+```sh
+nectary donor stop                      # if it lends itself
+nectary queen stop                      # if it sends work
+claude mcp remove nectary -s user       # if Claude Code had the tools
+rm -rf ~/.nectary ~/.local/bin/nectary ~/bin/nectary
+npm uninstall -g @getnectary/cli        # if it came from npm
+```
+
+Also the `.nectary` of each folder that had a project of its own. On a donor, `docker image ls` shows the images it left:
+`nectary-general`, `nectary-setup` and those its jobs named.
+
+The node in a container: `docker rm -f nectary`, and `docker volume rm nectary` for everything it knew.
+
+The others do not hear that a machine is gone. To take its key out: `nectary node block <key id>` on the machine of the node, and
+for a donor, delete it from `"donors"` in the `bridge.json` of whoever sent it work.
+
+Deleting `project.key` or `donor.key` makes the machine a new one to everybody: it joins again with a new line.
+
+## A newer version
+
+There is no update command. Each piece is replaced where it is, and keeps its keys, its policy and its jobs.
+
+- **The node, in a container:** take the container away and run the new image over the same volume. Jobs waiting or running are
+  kept, and the machines connect again by themselves ([The node in a container](node-image.md#a-newer-version)). From npm: install
+  the new version and start `nectary node` again.
+- **A machine that got its program from the node:** paste a new line there, after the node is the newer one. It brings the node's
+  program, and changes nothing else: the key stays, and so does what a donor lends.
+- **A machine that got it from npm:** `npm install -g @getnectary/cli@latest`.
+- **Then,** on a machine that sends work, nothing: the next command starts the service again with the new program. On a donor,
+  `nectary donor start`: it starts again as it is now, at once or, if jobs run, when they end.
+
+**What to expect between versions.** Keep the node, the queens and the donors of one node on the same version: that is what the
+line of a page does by itself, and the only arrangement that has been used. The messages allow for a mixed one in small ways: a
+peer ignores a field it does not know, a bridge sends a job with a context only to a donor that says it takes one, and a message of
+a kind that a peer does not know is refused with `unsupported_version` and never guessed at. Nothing more is promised yet. If
+something stops working after only one side was updated, update the other first.

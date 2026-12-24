@@ -1,7 +1,8 @@
 // What the node's two listeners share: how a body is read and an answer written. Not part of the node's
 // public surface.
 
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { NectaryError } from '../protocol/index.ts';
 
 /**
@@ -10,6 +11,25 @@ import { NectaryError } from '../protocol/index.ts';
  * its length (zod before 4.6.6, GHSA-mrhx-c7xc-m3w5): a megabyte of them cost a fifth of a second and 150 MB.
  */
 export const MAX_JSON_VALUES = 20_000;
+
+/** Resolves with the port, once it listens there. Port 0 takes a free one. */
+export async function openServer(server: Server, port: number, host: string): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host.replace(/^\[|\]$/g, ''), () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  return (server.address() as AddressInfo).port;
+}
+
+/** Stops listening and cuts every open connection. */
+export async function closeServer(server: Server): Promise<void> {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeAllConnections();
+  await closed;
+}
 
 /** Where a request asks to go. What is not a path of this node is the caller's mistake, not a fault here. */
 export function target(asked: string): URL {
@@ -77,5 +97,6 @@ export function send(res: ServerResponse, status: number, type: string | null, b
   const headers: Record<string, string | number> = { ...more, 'content-length': body?.length ?? 0 };
   if (type !== null) headers['content-type'] = type;
   res.writeHead(status, headers);
-  res.end(body === null ? undefined : Buffer.from(body));
+  // A view, not a copy: the program that a machine installs from here is sent whole to each one that asks.
+  res.end(body === null ? undefined : Buffer.from(body.buffer, body.byteOffset, body.byteLength));
 }

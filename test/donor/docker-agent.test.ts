@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type AgentAdapter, DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspaces, DockerRunner, parsePolicy, type RunOutcome } from '../../src/donor/index.ts';
-import { JobSchema, type Job } from '../../src/protocol/index.ts';
+import { JobSchema, sha256Hex, utf8, type Job } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 import { containedAgent, LOGIN, loggedInAgent } from './contained-agent.ts';
@@ -86,7 +86,7 @@ describe.each([
   { name: 'a stand-in docker', here: true, docker: standIn },
   { name: 'the real docker', here: RELAY_HERE, docker: () => undefined },
 ])('an agent job in a container, with $name', { timeout: 60_000 }, ({ here, docker: makeDocker }) => {
-  async function world(agent?: AgentAdapter) {
+  async function world(agent?: AgentAdapter, blobs = (): Promise<Uint8Array> => Promise.reject(new Error('no blobs'))) {
     const provider = await site('forty-two');
     const policy = parsePolicy({
       projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } },
@@ -110,7 +110,7 @@ describe.each([
       egress: { lookup: async () => ['127.0.0.1'], reachable: () => true },
       ...(docker === undefined ? {} : { docker }),
     });
-    const workspaces = new DiskWorkspaces({ root: dir, blobs: () => Promise.reject(new Error('no blobs')), random: systemRandom });
+    const workspaces = new DiskWorkspaces({ root: dir, blobs, random: systemRandom });
     const start = (job: Job, space: DiskWorkspace, print: (chunk: string) => void) => runner.run(job, space, print);
     const turn = async (job: Job, space: DiskWorkspace, more?: string) => {
       const output: string[] = [];
@@ -150,6 +150,17 @@ describe.each([
     // It printed and wrote all of its environment, HOME included.
     expect(first.output).toContain('my env: ');
     for (const text of [everything(space.dir), first.output, second.output, JSON.stringify([first.outcome, second.outcome])]) expect(text).not.toContain(KEY);
+  });
+
+  it.skipIf(!here)('gets what the job brings to work by, in place before it starts, with its first turn only', async () => {
+    const rules = utf8('Use Vuetify.\n');
+    const w = await world(undefined, async () => rules);
+    const job = JobSchema.parse({ ...w.jobOf('What is it?'), run: { kind: 'agent', instructions: 'What is it?', adapters: ['claude'], context: ['context/AGENTS.md'] }, inputs: [{ kind: 'blob', sha256: sha256Hex(rules), size: rules.length, path: 'context/AGENTS.md' }] });
+    const space = w.workspaces.create(job.job_id) as DiskWorkspace;
+    expect((await w.turn(job, space)).outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect((await w.turn(job, space, 'And then?')).outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(w.provider.seen[0]!.body).toMatch(/--- context\/AGENTS\.md ---\nUse Vuetify\.\n[^]*The work:\n\nWhat is it\?$/);
+    expect(w.provider.seen[1]!.body).toBe('And then?');
   });
 
   it.skipIf(!here)('an agent talked into sending its keys away sends a token that opens nothing once the run is over', async () => {

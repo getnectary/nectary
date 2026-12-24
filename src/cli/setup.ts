@@ -27,15 +27,19 @@ import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { duration, HttpProjectLink, printable } from '../bridge/index.ts';
-import { ANY_COMMAND, dockerProblem, HttpNodeLink, type HttpSession, mayComeFrom, parsePolicy, readAddress, shownAt } from '../donor/index.ts';
-import { invitationId, isLoopback, MAX_INVITATION_MS, NAME, setupId, type Role } from '../node/index.ts';
-import { fingerprint, isKeyId, MAX_SETUP_CHARS, NectaryError, toBase64Url, type KeyId } from '../protocol/index.ts';
+import { ANY_COMMAND, dockerProblem, HttpNodeLink, type HttpSession, parsePolicy, readAddress, shownAt } from '../donor/index.ts';
+import { isLoopback, MAX_INVITATION_MS, NAME, type Role } from '../node/index.ts';
+import { fingerprint, isKeyId, NectaryError, toBase64Url, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { changeAdmitted } from './admitted.ts';
+import { OPEN_PAGE } from './donor-door.ts';
+import { asksIn, letWords, readable, wants, withLeave, type Ask } from './approvals.ts';
 import { fail, loadKey, writeJson } from './common.ts';
 import { HOST_ADAPTERS } from './donor.ts';
-import { DEFAULT_VALID_MS, proofOf, readCode, secretFor, urlProblem, validMs, writeCode, type Invitation } from './invitation.ts';
-import { nameDonor, newcomers, newDonorWords, noteGiven, take, takeBack } from './joined.ts';
+import { DEFAULT_VALID_MS, proofOf, readCode, urlProblem, validMs, writeCode, type Invitation } from './invitation.ts';
+import { nameDonor, newcomers, newDonorWords, take, takeBack } from './joined.ts';
+import { lendLine } from './lend-line.ts';
+import { aside, done, next, tell as say } from './look.ts';
 import { accessOf } from './node-page.ts';
 import { CONFIG, DEFAULT_DIR, prepareDir, readConfig, saveConfig } from './project-dir.ts';
 
@@ -49,7 +53,7 @@ function readJson(path: string): Json {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not an object');
     return raw as Json;
   } catch (error) {
-    fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new NectaryError('bad_request', `${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -60,8 +64,6 @@ function parse<T extends NonNullable<ParseArgsConfig['options']>>(args: string[]
     fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
   }
 }
-
-const say = (...lines: string[]): void => void process.stdout.write(`${lines.join('\n')}\n`);
 
 /** The project every folder with none of its own works as. */
 export const sharedProject = (home: string): string => join(home, 'project');
@@ -110,7 +112,7 @@ function localUrl(home: string): string | undefined {
 }
 
 /** True for the URL of the node of this home. Another port of this machine is the node of another home. */
-function isNodeHere(home: string, address: string): boolean {
+export function isNodeHere(home: string, address: string): boolean {
   const { url } = readAddress(address);
   const known = publicUrl(home);
   if (known !== undefined && url === readAddress(known).url) return true;
@@ -118,6 +120,12 @@ function isNodeHere(home: string, address: string): boolean {
   const local = localUrl(home);
   return isLoopback(hostname) && (local === undefined || new URL(local).port === port);
 }
+
+/**
+ * The address of a project's node for other machines. The project may reach one on its own machine by an address nobody
+ * else can use.
+ */
+export const forOthers = (home: string, node: string): string => (isNodeHere(home, node) ? publicUrl(home) : undefined) ?? node;
 
 /** Adds a key to those the node here lets in. */
 function admit(home: string, role: Role, key: KeyId, name?: string): void {
@@ -139,6 +147,10 @@ export interface Program {
   program: string;
   /** Its home is the one it takes with nothing said. */
   usual: boolean;
+  /** What a person types here to run it. */
+  called: string;
+  /** The command the installer of the node left here, which finds its own Node; null when it came some other way. */
+  command: string | null;
 }
 
 const KEPT = (dir: string, here: boolean | undefined): string => `kept in ${dir}, ${here === true ? 'for this folder only' : 'for every folder that has none of its own'}`;
@@ -180,13 +192,13 @@ export async function joinNode(args: string[], home: string, by: Program): Promi
   if (!(await comeIn(new HttpProjectLink({ url: node, key }).session, token, undefined, 'nectary join'))) fail(`${readAddress(node).url} is no node, or one of a version that knows no codes`);
   saveConfig(dir, node, before?.donors ?? []);
   say(
-    `connected to ${readAddress(node).url}`,
+    done(`connected to ${readAddress(node).url}`),
     `  as ${key.id}, ${KEPT(dir, values.here)}`,
     ...(before !== null && before.node !== node ? [`  the node is now this one, before ${before.node}: jobs that were open there stay there`] : []),
     `  ${values['no-claude'] === true ? `the tools in Claude Code: ${toolsLine(home, by)}` : addTools(home, by)}`,
     '',
-    `A machine to work for you:   nectary invite donor${values.here === true ? ' --here' : ''} <name>`,
-    'and run there the line it prints.',
+    'A machine to work for you: run there the line that this prints',
+    next(`  ${by.called} invite donor${values.here === true ? ' --here' : ''} <name>`),
   );
 }
 
@@ -267,7 +279,7 @@ export async function connect(args: string[], home: string, by: Program): Promis
   const waitMs = values.wait === undefined ? DEFAULT_WAIT_MS : (validMs(values.wait) ?? fail('--wait takes a time, such as 30m or 2h'));
   const whom = values.for;
   if (whom === undefined) {
-    const lending = (['host', 'agent', 'any-command', 'egress', 'no-start'] as const).find((flag) => values[flag] !== undefined);
+    const lending = (['host', 'agent', 'any-command', 'egress', 'open-page', 'no-start'] as const).find((flag) => values[flag] !== undefined);
     if (lending !== undefined) fail(`--${lending} is of a machine that lends itself: say whom it works for, with --for <queen>`);
   } else if (values.here !== undefined || values['no-claude'] !== undefined) fail('--here and --no-claude are of a machine that sends work, and --for of one that lends itself');
   else if (!isKeyId(whom) && !NAME.test(whom)) fail('--for <queen>: its name, or the key that nectary connect printed on its machine');
@@ -286,13 +298,13 @@ export async function connect(args: string[], home: string, by: Program): Promis
     await letIn(async () => void (await link.workers()), `a queen${name === undefined ? '' : ` called ${name}`}`, print, waitMs);
     saveConfig(dir, node, before?.donors ?? []);
     say(
-      `connected to ${readAddress(node).url}`,
+      done(`connected to ${readAddress(node).url}`),
       `  as queen ${name === undefined ? '' : `${name}, `}${print}, ${KEPT(dir, values.here)}`,
       ...(before !== null && before.node !== node ? [`  the node is now this one, before ${before.node}: jobs that were open there stay there`] : []),
       `  ${values['no-claude'] === true ? `the tools in Claude Code: ${toolsLine(home, by)}` : addTools(home, by)}`,
       '',
       'A machine to work for you. There:',
-      `  nectary connect ${where} <name> --for ${print}`,
+      next(`  nectary connect ${where} <name> --for ${print}`),
     );
     return null;
   }
@@ -313,7 +325,7 @@ export async function connect(args: string[], home: string, by: Program): Promis
   );
   const project = isKeyId(whom) ? whom : queenIn(queens, whom, values.yes);
   const { fresh } = lendTo(home, node, await project, values);
-  say('the node lets it in', '', `On the machine of ${isKeyId(whom) ? 'that queen' : whom}, for it to send work here:`, `  nectary accept ${print}${name === undefined ? '' : ` --name ${name}`}`, '');
+  say(done('the node lets it in'), '', `On the machine of ${isKeyId(whom) ? 'that queen' : whom}, for it to send work here:`, next(`  nectary accept ${print}${name === undefined ? '' : ` --name ${name}`}`), '');
   return { fresh, start: values['no-start'] !== true };
 }
 
@@ -329,9 +341,9 @@ async function queenIn(queens: Array<{ key: KeyId; name?: string }>, whom: strin
   return key;
 }
 
-function toolsWords(home: string, { program, usual }: Program): { name: string; words: string[] } {
+function toolsWords(home: string, { program, usual, command }: Program): { name: string; words: string[] } {
   const name = usual ? 'nectary' : `nectary-${basename(home).replace(/[^\w-]/g, '')}`;
-  return { name, words: ['mcp', 'add', name, '-s', 'user', ...(usual ? [] : ['-e', `NECTARY_HOME=${home}`]), '--', 'node', program, 'bridge'] };
+  return { name, words: ['mcp', 'add', name, '-s', 'user', ...(usual ? [] : ['-e', `NECTARY_HOME=${home}`]), '--', ...(command === null ? ['node', program] : [command]), 'bridge'] };
 }
 
 const toolsLine = (home: string, by: Program): string => ['claude', ...toolsWords(home, by).words].map(quoted).join(' ');
@@ -378,61 +390,25 @@ export async function invite(args: string[], home: string): Promise<void> {
   }
   const name = nameIn(positionals, 'nectary invite donor');
   const forMs = validity(values.valid);
-  // The project may reach a node on its own machine by an address nobody else can use.
-  const node = values.node ?? (isNodeHere(home, config.node) ? publicUrl(home) : undefined) ?? config.node;
+  const node = values.node ?? forOthers(home, config.node);
   const problem = urlProblem(node);
   if (problem !== null) fail(`--node: ${problem}`);
   const key = loadKey(join(dir, 'project.key'), systemRandom);
   if (isLoopback(new URL(node).hostname)) {
     process.stderr.write(`${node} is this machine only: for another one, start the node with --listen <address of this machine>:7443, or give --node here\n`);
   }
-  // Made here, so that the node knows its hash only.
-  const token = toBase64Url(systemRandom.bytes(32));
-  const id = invitationId(token);
+  let line;
   try {
-    // Before the node: one it gave and nobody noted would let in a donor that is never looked for.
-    noteGiven(dir, { id, until_ms: systemClock.nowMs() + forMs, ...(name === undefined ? {} : { name }) });
-    await new HttpProjectLink({ url: config.node, key }).invite(id, forMs, name);
+    line = await lendLine({ dir, key, node: config.node, shown: node, request: toBase64Url(systemRandom.bytes(16)), forMs, name });
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     process.stderr.write(`with no token for the node (${printable(why)}): whoever runs it has to let in the key that nectary join prints\n`);
     return say(`nectary join ${writeCode({ node, project: key.id })}`);
   }
-  process.stderr.write(`${secretNote(forMs)}; to take it back: nectary invite donor${values.here === true ? ' --here' : ''} --take-back ${id.slice(0, 8)}\n`);
-  say(`nectary join ${writeCode({ node, project: key.id, token, secret: secretFor(key, id) })}`);
+  process.stderr.write(`${secretNote(forMs)}; to take it back: nectary invite donor${values.here === true ? ' --here' : ''} --take-back ${line.id.slice(0, 8)}\n`);
+  if (line.install !== null) process.stderr.write(`where Nectary is not installed, this does it too: ${line.install} ${line.code}\n`);
+  say(`nectary join ${line.code}`);
 }
-
-/** How many jobs a donor keeps a leave of their own for: the oldest go first, and by then they are long done. */
-const GRANTS_KEPT = 32;
-
-interface Asked {
-  job_id: string;
-  project: KeyId;
-  hosts: string[];
-  image?: string;
-  /** The setup the job brings, whole: its owner reads it before saying yes. */
-  setup?: string;
-  queen?: string;
-}
-
-/** What the node says the waiting jobs ask of this donor: its word, so every part is checked for its shape before it is shown or kept. */
-function askedOf(told: unknown): Asked[] {
-  if (!Array.isArray(told)) return [];
-  return told.flatMap((one: Partial<Asked> | null): Asked[] => {
-    if (one === null || typeof one.job_id !== 'string' || !/^[0-9a-f]{32}$/.test(one.job_id) || !isKeyId(one.project) || !Array.isArray(one.hosts)) return [];
-    if (one.hosts.some((host) => typeof host !== 'string' || !/^[a-z0-9.-]{1,253}$/.test(host))) return [];
-    if (one.image !== undefined && (typeof one.image !== 'string' || !/^[A-Za-z0-9._:/@-]{1,512}$/.test(one.image))) return [];
-    if (one.setup !== undefined && (typeof one.setup !== 'string' || one.setup === '' || one.setup.length > MAX_SETUP_CHARS)) return [];
-    const queen = typeof one.queen === 'string' && NAME.test(one.queen) ? one.queen : undefined;
-    return [{ job_id: one.job_id, project: one.project, hosts: one.hosts, ...(one.image === undefined ? {} : { image: one.image }), ...(one.setup === undefined ? {} : { setup: one.setup }), ...(queen === undefined ? {} : { queen }) }];
-  });
-}
-
-const wants = ({ hosts, image, setup }: Asked): string =>
-  [...(hosts.length === 0 ? [] : [`reach ${hosts.join(', ')}`]), ...(image === undefined ? [] : [`run in the image ${image}`]), ...(setup === undefined ? [] : [`have a setup of ${setup.split('\n').length} line(s) run over its image, with the rights to install`])].join(', and ');
-
-/** A setup as its owner reads it: every line of it, and nothing that would move the cursor or hide a part. */
-const shown = (setup: string): string[] => ['Its setup, whole:', ...setup.split('\n').map((line) => `  | ${printable(line.replaceAll('\t', '    '))}`)];
 
 /**
  * On a donor's machine: what the jobs that wait ask of it beyond its policy, and the owner's leave for one of them.
@@ -446,18 +422,17 @@ export async function allow(args: string[], home: string): Promise<void> {
   const [word, ...more] = positionals;
   if (more.length > 0 || (word !== undefined && !/^[0-9a-f]{6,32}$/.test(word))) fail('nectary allow [<job>] --once|--always [--any-setup]: one job, by its id or the start of it, as nectary allow alone lists them');
   const policy = readJson(policyFile);
-  const grants = (policy.grants ?? {}) as Record<string, { project: string; egress?: string[]; image?: string; setup?: string }>;
-  const projects = (policy.projects ?? {}) as Record<string, Lent & { egress?: 'any' | string[]; images?: 'any'; setups?: 'any' | string[] }>;
-  const had = word === undefined ? [] : Object.keys(grants).filter((id) => id.startsWith(word));
+  const had = word === undefined ? [] : Object.keys((policy.grants ?? {}) as Json).filter((id) => id.startsWith(word));
   if (values.once === true && values.always !== true && had.length === 1) return say(`job ${had[0]!.slice(0, 8)} has that already, and it alone`);
 
-  let asked: Asked[];
+  const projects = (policy.projects ?? {}) as Json;
+  let asked: Ask[];
   try {
-    asked = askedOf(await new HttpNodeLink({ url: settings.node, key: loadKey(keyFile, systemRandom) }).session.call({ method: 'GET', path: '/v1/asks' })).filter(({ project }) => projects[project] !== undefined);
+    asked = asksIn(await new HttpNodeLink({ url: settings.node, key: loadKey(keyFile, systemRandom) }).session.call({ method: 'GET', path: '/v1/asks' })).filter(({ project }) => projects[project] !== undefined);
   } catch (error) {
     fail(`${readAddress(settings.node).url}: ${printable(error instanceof Error ? error.message : String(error))}`);
   }
-  const whose = (ask: Asked): string => `the queen ${ask.queen === undefined ? '' : `${ask.queen}, `}${fingerprint(ask.project)}`;
+  const whose = (ask: Ask): string => `the queen ${ask.queen === undefined ? '' : `${ask.queen}, `}${fingerprint(ask.project)}`;
   if (word === undefined) {
     if (asked.length === 0) return say('no job waits for more than this machine gives');
     return say(
@@ -470,29 +445,16 @@ export async function allow(args: string[], home: string): Promise<void> {
   const found = asked.filter(({ job_id }) => job_id.startsWith(word));
   if (found.length !== 1) fail(found.length > 1 ? `${word} is the start of more than one job: give more of it` : `no job ${word} waits for more than this machine gives: nectary allow lists those that do`);
   const ask = found[0]!;
-  if (values.once === values.always) fail([`job ${ask.job_id.slice(0, 8)} of ${whose(ask)}, asks to ${wants(ask)}`, ...(ask.setup === undefined ? [] : shown(ask.setup)), 'Say for how long: --once, that job alone, or --always, every job of that queen from now on'].join('\n'));
+  if (values.once === values.always) fail([`job ${ask.job_id.slice(0, 8)} of ${whose(ask)}, asks to ${wants(ask)}`, ...(ask.setup === undefined ? [] : ['Its setup, whole:', ...readable(ask.setup).map((line) => `  | ${line}`)]), 'Say for how long: --once, that job alone, or --always, every job of that queen from now on'].join('\n'));
   if (values['any-setup'] === true && (values.always !== true || ask.setup === undefined)) fail('--any-setup goes with --always, for a job that brings a setup: every setup of that queen is then run without being shown');
-  if (ask.image !== undefined && !mayComeFrom(ask.image, policy as { image_registries?: string[] })) fail(`${ask.image}: this machine pulls no image from there; the registries it does are in image_registries of ${policyFile}`);
-
-  const lent = projects[ask.project]!;
-  const reach = lent.egress === 'any' ? 'any' : [...new Set([...(lent.egress ?? []), ...ask.hosts])];
-  const setups = ask.setup === undefined ? undefined : lent.setups === 'any' || values['any-setup'] === true ? 'any' : [...new Set([...(lent.setups ?? []), setupId(ask.setup)])];
-  const next: Json =
-    values.once === true
-      ? { ...policy, grants: Object.fromEntries([...Object.entries(grants), [ask.job_id, { project: ask.project, ...(ask.hosts.length === 0 ? {} : { egress: ask.hosts }), ...(ask.image === undefined ? {} : { image: ask.image }), ...(ask.setup === undefined ? {} : { setup: setupId(ask.setup) }) }] as const].slice(-GRANTS_KEPT)) }
-      : { ...policy, projects: { ...projects, [ask.project]: { ...lent, ...(ask.hosts.length === 0 ? {} : { egress: reach }), ...(ask.image === undefined ? {} : { images: 'any' }), ...(ask.setup === undefined ? {} : { setups }) } } };
+  const how = values.once === true ? 'once' : 'always';
+  const anySetup = values['any-setup'] === true;
   try {
-    parsePolicy(next);
+    writeJson(policyFile, withLeave(policy, ask, how, anySetup));
   } catch (error) {
     fail(`${policyFile}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  writeJson(policyFile, next);
-  say(
-    values.once === true
-      ? `job ${ask.job_id.slice(0, 8)} of ${whose(ask)}, may ${wants(ask)}: that job alone`
-      : `every job of ${whose(ask)}, may ${[...(ask.hosts.length === 0 ? [] : [`reach ${ask.hosts.join(', ')}`]), ...(ask.image === undefined ? [] : ['run in any public image she names']), ...(ask.setup === undefined ? [] : [setups === 'any' ? 'have any setup she brings run' : 'have that setup run, and no other'])].join(', and ')}, from now on`,
-    'the donor takes it up by itself if it runs',
-  );
+  say(done(how === 'once' ? `job ${ask.job_id.slice(0, 8)} of ${whose(ask)}, may ${letWords(ask, how, anySetup)}: that job alone` : `every job of ${whose(ask)}, may ${letWords(ask, how, anySetup)}, from now on`), 'the donor takes it up by itself if it runs');
 }
 
 /**
@@ -529,7 +491,7 @@ export async function accept(args: string[], home: string): Promise<void> {
     for (const donor of positionals) if (local) admit(home, 'donor', donor);
     saveConfig(dir, config.node, [...new Set([...config.donors, ...positionals])]);
     if (values.name !== undefined) nameDonor(dir, positionals[0]!, values.name);
-    for (const donor of positionals) say(`accepted ${values.name === undefined ? '' : `${values.name}, `}donor ${fingerprint(donor)}: it gets your jobs from now on`);
+    for (const donor of positionals) say(done(`accepted ${values.name === undefined ? '' : `${values.name}, `}donor ${fingerprint(donor)}: it gets your jobs from now on`));
     if (!local && words.some((word) => isKeyId(word))) say(`whoever runs ${readAddress(config.node).url} has to let it in too`);
     return say('nectary jobs workers shows it once it runs');
   }
@@ -544,7 +506,7 @@ export async function accept(args: string[], home: string): Promise<void> {
   }
   const fresh = take(dir, came.filter(({ proven }) => proven));
   if (fresh.length === 0) return say('no new machine has joined with an invitation of this project');
-  say(...fresh.map((one) => `accepted ${newDonorWords(one)}`), 'nectary jobs workers shows it once it runs');
+  say(...fresh.map((one) => done(`accepted ${newDonorWords(one)}`)), 'nectary jobs workers shows it once it runs');
 }
 
 /** A policy that lets nobody in: which projects this machine works for is its owner's to say. Half the machine for a job. */
@@ -581,6 +543,7 @@ const LENDING = {
   agent: { type: 'string', multiple: true },
   'any-command': { type: 'boolean' },
   egress: { type: 'string', multiple: true },
+  'open-page': { type: 'boolean' },
   'no-start': { type: 'boolean' },
 } as const;
 
@@ -589,6 +552,7 @@ interface Lending {
   agent?: string[] | undefined;
   'any-command'?: boolean | undefined;
   egress?: string[] | undefined;
+  'open-page'?: boolean | undefined;
 }
 
 /** Where a donor of this home keeps its files, as it was last told. */
@@ -637,15 +601,16 @@ function lendTo(home: string, node: string, project: KeyId, values: Lending): { 
   }
   const key = loadKey(keyFile, systemRandom);
   writeJson(policyFile, next);
-  if (settings.node !== node) writeJson(settingsFile, { ...settings, node });
+  const page = values['open-page'] !== true || (settings['open-page'] !== undefined && settings['open-page'] !== 'off') ? {} : { 'open-page': OPEN_PAGE };
+  if (settings.node !== node || Object.keys(page).length > 0) writeJson(settingsFile, { ...settings, node, ...page });
 
   say(
-    `donor ${key.id}`,
-    `lends this machine to ${project}`,
+    aside(`donor ${key.id}`),
+    done(`lends this machine to ${project}`),
     `  jobs: ${lent.kinds.join(' and ')}; run ${lent.sandboxes.map((name) => (name === 'host' ? 'directly on this machine, as you' : 'in Docker')).join(' or ')}`,
     ...(lent.kinds.includes('agent') ? [`  agents: ${(next.adapters as string[]).join(', ')}, ${lent.agent_tools?.includes(ANY_COMMAND) === true ? 'with any command' : 'with no command but those in agent_tools'}`] : []),
-    `  limits and the rest: ${policyFile}`,
-    ...(settings.node !== undefined && settings.node !== node ? [`  the node is now ${node}, before ${String(settings.node)}: a donor that runs has to be started again`] : []),
+    aside(`  limits and the rest: ${policyFile}`),
+    ...(settings.node !== undefined && settings.node !== node ? [`  the node is now ${node}, before ${String(settings.node)}`] : []),
   );
   return { fresh, key };
 }
@@ -659,8 +624,8 @@ export async function joinProject(args: string[], home: string): Promise<{ fresh
   const { fresh, key } = lendTo(home, node, project, values);
   const { id } = key;
   const letIn = token === undefined ? false : await comeIn(new HttpNodeLink({ url: node, key }).session, token, secret === undefined ? undefined : proofOf(secret, id), 'nectary join');
-  if (letIn && secret !== undefined) say('the node lets it in, and whoever invited you sends it work from now on', '');
-  else say(...(letIn ? ['the node lets it in'] : []), '', 'On the machine of whoever invited you:', `  nectary accept ${id}`, '');
+  if (letIn && secret !== undefined) say(done('the node lets it in, and whoever invited you sends it work from now on'), '');
+  else say(...(letIn ? [done('the node lets it in')] : []), '', 'On the machine of whoever invited you:', next(`  nectary accept ${id}`), '');
   return { fresh, start: values['no-start'] !== true };
 }
 

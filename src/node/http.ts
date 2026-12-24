@@ -31,11 +31,13 @@ import {
 import type { Clock, Random } from '../ports.ts';
 import type { Admitted, Role } from './admission.ts';
 import type { Asked } from './conduct.ts';
+import type { FrontAnswer, FrontPage } from './front-page.ts';
 import { PIECE_BYTES, type Pieces } from './blob.ts';
 import { parseJson, readBody, send, target } from './http-common.ts';
 import { invitationId, joinInput, MAX_INVITATION_MS, NAME, type Invitations } from './invitations.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
+import type { NodeTls } from './own-certificate.ts';
 import type { BlobIntake } from './quota.ts';
 import { parseWire } from './wire.ts';
 
@@ -102,7 +104,7 @@ export interface NodeServerOptions {
    */
   publicUrls?: string[];
   /** Certificate chain and private key, PEM. Without them the node listens on loopback only. */
-  tls?: { cert: string; key: string };
+  tls?: NodeTls;
   /**
    * The network this listens on is a container's own: plain HTTP is served on any address of it, and what is
    * published, and the TLS in front, is up to whoever runs the container.
@@ -114,6 +116,10 @@ export interface NodeServerOptions {
   invitedOnly?: boolean;
   /** Told of a call that failed for a reason of the node's own, for its log: the caller is not told what. */
   onProblem?: (text: string) => void;
+  /** The page to run the node from, at every path but those of the machines. Without it there is nothing there. */
+  page?: FrontPage;
+  /** How curl is told the certificates of this node, for the line that has a machine get the program from its page; null: any vouched for. */
+  install?: { pins: string | null };
 }
 
 interface Session {
@@ -147,7 +153,7 @@ interface Call {
   gone: AbortSignal;
 }
 
-type Reply = { json: unknown } | { blob: Pieces } | { none: true };
+type Reply = { json: unknown } | { blob: Pieces } | { page: FrontAnswer } | { none: true };
 
 interface Route {
   method: string;
@@ -183,11 +189,13 @@ export class NodeServer {
   private readonly callers = new WeakMap<IncomingMessage, KeyId>();
   /** Whose session each request came with. */
   private readonly known = new WeakMap<IncomingMessage, KeyId>();
-  private readonly tls: { cert: string; key: string } | null;
+  private readonly tls: NodeTls | null;
   private readonly inContainer: boolean;
   private readonly invitations: Invitations | null;
   private readonly invitedOnly: boolean;
   private readonly onProblem: (text: string) => void;
+  private readonly page: FrontPage | null;
+  private readonly install: { pins: string | null } | null;
   /** When each fault was last said. */
   private readonly faults = new Map<string, number>();
   /** The origins a session signature may name. */
@@ -221,6 +229,8 @@ export class NodeServer {
     this.invitations = options.invitations ?? null;
     this.invitedOnly = options.invitedOnly ?? false;
     this.onProblem = options.onProblem ?? (() => undefined);
+    this.page = options.page ?? null;
+    this.install = options.install ?? null;
     for (const url of options.publicUrls ?? []) this.origins.add(new URL(url).origin);
     this.challengeKey = options.random.bytes(32);
     this.routes = this.table();
@@ -288,6 +298,7 @@ export class NodeServer {
       const reply = await this.dispatch(req, line.signal);
       if ('json' in reply) send(res, 200, 'application/json', utf8(JSON.stringify(reply.json ?? null)));
       else if ('blob' in reply) await sendBlob(res, reply.blob);
+      else if ('page' in reply) send(res, 200, reply.page.type, typeof reply.page.body === 'string' ? utf8(reply.page.body) : reply.page.body, reply.page.headers);
       else send(res, 204, null, null);
     } catch (thrown) {
       const error = thrown instanceof NectaryError ? thrown : this.fault(req, thrown);
@@ -352,6 +363,7 @@ export class NodeServer {
     const url = target(req.url ?? '/');
     const method = req.method ?? 'GET';
     const body = (limit = MAX_JSON_BYTES) => readBody(req, limit, this.bodyMs).then((bytes) => parseJson(bytes));
+    if (this.page !== null && !url.pathname.startsWith('/v1/')) return { page: await this.page.answer(req, url.pathname, this.origins, () => body(MAX_AUTH_BYTES)) };
     if (method === 'POST' && url.pathname === '/v1/auth/challenge') return { json: this.challenge(await body(MAX_AUTH_BYTES)) };
     if (method === 'POST' && url.pathname === '/v1/auth/session') return { json: this.session(await body(MAX_AUTH_BYTES)) };
     if (method === 'POST' && url.pathname === '/v1/auth/join') return { json: this.join(await body(MAX_AUTH_BYTES)) };
@@ -585,6 +597,16 @@ export class NodeServer {
           if (this.invitations === null) throw new NectaryError('forbidden', 'this node gives no invitations');
           this.invitations.give({ ...asked, project: session.key, ...(name === undefined ? {} : { name }) });
           return { json: { given: true } };
+        },
+      },
+      {
+        // For whoever sends work to write the line of a machine that is to lend itself.
+        method: 'GET',
+        path: /^\/v1\/install$/,
+        role: 'project',
+        handle: () => {
+          if (this.install === null) throw new NectaryError('not_found', 'this node hands out no program');
+          return { json: this.install };
         },
       },
       {
