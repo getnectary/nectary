@@ -30,7 +30,8 @@ import { systemClock, systemRandom } from '../runtime/index.ts';
 import { calledIn, FileInvitations, parseAdmitted, type AdmittedFile } from './admitted.ts';
 import { fail, flags, isMain, loadSeed, onCrash, onSignal, type Options } from './common.ts';
 import { browserOf, DOOR_FILE, DoorFile } from './door-file.ts';
-import { installFiles, installLine } from './install.ts';
+import { handedIn } from './handed.ts';
+import { installFiles, installLine, installScript, programHere } from './install.ts';
 import { frontPage, pageServer, tokenIn, writeAccess, type NodeAddress, type PageParts } from './node-page.ts';
 import { Lately, logEvents, nodeLines, nodeOverview } from './node-view.ts';
 import { placesOf } from './places.ts';
@@ -61,7 +62,7 @@ export interface NodeCommand {
   /** The page at the node's own address, if it is to have one. */
   page?: (node: Node, store: Store) => FrontPage | undefined;
   /** How its certificates are told to curl, when its page hands out the program. */
-  install?: { pins: string | null };
+  install?: { pins: string | null; keep?: (sha256: string, bytes: Uint8Array) => void };
 }
 
 const DEFAULT_ADMITTED_EVERY_MS = 5_000;
@@ -217,6 +218,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
   const invitedOnly = values['invited-only'];
   const carrying = (bare: string): string => (own === null ? bare : `${bare.replace(/\/+$/, '')}#${own.pin}`);
   const doorFile = fronted ? doorIn(join(dirname(pageFile!), DOOR_FILE)) : null;
+  const handed = handedIn(join(dirname(pageFile ?? '.'), 'handed'));
   const browser = own === null || !fronted ? null : browserOf(seed!, join(dirname(values['own-key']), 'browser.pem'));
   const pins = own === null || browser === null ? null : curlPins(browser.cert, own.cert);
   /** Where it listens, once it does. */
@@ -234,7 +236,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
       toldAddress(origin);
       return true;
     },
-    ...(fronted ? { install: () => ((at) => (at === null ? undefined : (installLine(at, pins) ?? undefined)))(address.now()) } : {}),
+    ...(fronted ? { install: () => ((at) => (at === null ? undefined : (installLine(at, pins, installScript(at, pins, programHere()).sha256) ?? undefined)))(address.now()) } : {}),
   };
   const door = doorFile === null ? null : new Door({ clock: systemClock, random: systemRandom, kept: () => doorFile.password, keep: (password) => doorFile.keep(password), say });
   let parts!: PageParts;
@@ -251,7 +253,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
     ...(invitations === null ? {} : { invitations }),
     invitedOnly,
     inContainer,
-    ...(fronted ? { install: { pins } } : {}),
+    ...(fronted ? { install: { pins, keep: handed.keep } } : {}),
     ...(maxGb === undefined ? {} : { maxNodeBytes: Math.floor(maxGb * 1024 ** 3) }),
     ...(own !== null ? { tls: browser === null ? own : bothCertificates(own, browser) } : cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
     onStore: (opened) => logEvents(opened, live.log, nameOf),
@@ -259,7 +261,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
     page: (opened, kept) => {
       parts = { node: opened, store: kept, lately: new Lately(opened, kept), clock: systemClock, address, admitted, file: path ?? null, invitations, invitedOnly, inContainer, takeUp: () => takeUpNow(), say };
       // The cookie is told from that of another node at the same host by the key, or by the folder it is kept in.
-      return door === null ? undefined : frontPage(parts, door, sha256Hex(utf8(own?.pin ?? pageFile!)).slice(0, 8), installFiles(address.now, pins));
+      return door === null ? undefined : frontPage(parts, door, sha256Hex(utf8(own?.pin ?? pageFile!)).slice(0, 8), installFiles(address.now, pins, handed.get));
     },
   });
   takeUpNow = takeUp;

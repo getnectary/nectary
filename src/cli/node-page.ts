@@ -209,7 +209,7 @@ export const pageServer = (parts: PageParts, token: string, tickets: Tickets, do
   new PageServer({ ...nodeCalls(parts), ...(places === undefined ? {} : { more: places }), html: HTML(), token, tickets, door, inContainer: parts.inContainer ?? false });
 
 /** The same page at the node's own port, behind a password. */
-export function frontPage(parts: PageParts, door: Door, name: string, files: Record<string, () => PageAnswer>): FrontPage {
+export function frontPage(parts: PageParts, door: Door, name: string, files: (path: string) => PageAnswer | undefined): FrontPage {
   const calls = nodeCalls(parts);
   return new FrontPage({
     call: (call, body) => answerNodeCall(calls, call, body),

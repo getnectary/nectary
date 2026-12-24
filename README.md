@@ -163,8 +163,10 @@ never sees. So somebody who breaks into the node can lose or delay
 jobs, but has no way to read one, to give one to your donors, or to put in a donor of their own. What to look after is the key
 of whoever sends work, in `~/.nectary/project`: with it, one can run on your donors what their policies allow.
 
-That holds for a node that turns bad after your machines are set up. The pasted line takes the program from the node itself, so
-for a node that somebody else runs, install another way and join by hand: [docs/security.md](docs/security.md#what-each-can-do-when-it-goes-bad).
+That holds while a machine is set up, too, when its line comes from your own machine: the line names the program by its sum, the
+program is the one your machine runs, and the node only carries it. The one line that is the node's own word is the one its page
+gives, for a machine that sends work. So with a node that somebody else runs, install that first machine from npm and join with the
+code alone: [docs/security.md](docs/security.md#what-each-can-do-when-it-goes-bad).
 
 **What a project risks.** The donor reads all you send it, and can answer whatever it wants. Its signature says who did
 the work, not that the work is good. Look at a result before you use it.

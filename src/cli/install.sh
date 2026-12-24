@@ -3,7 +3,8 @@
 # `nectary join` takes. All of it goes in ~/.nectary, or $NECTARY_HOME, and nothing else is changed but a link in ~/.local/bin
 # or ~/bin, when the terminal looks for commands there. To take it out: delete that folder and the link.
 #
-# The program is the one the node runs, and is checked against the sum below. The node cannot change it afterwards.
+# The line that brought this script names it by its sum, and checked it before running it; the program is checked against
+# the sum below. So both are what whoever made the line had, and the node they came through can give nothing else.
 set -eu
 
 ORIGIN='@ORIGIN@'
@@ -74,7 +75,7 @@ main() {
   if [ -z "$node" ] || ! fits "$node"; then get_node; fi
 
   if [ "$(cat "$home/app/.sum" 2> /dev/null || :)" != "$PACKAGE" ]; then
-    curl -sSf@CURL@ "$ORIGIN/install/nectary.tgz" -o "$made/nectary.tgz" || stop "the node at $ORIGIN did not give the program"
+    curl -sSf@CURL@ "$ORIGIN/install/$PACKAGE" -o "$made/nectary.tgz" || stop "the node at $ORIGIN did not give the program"
     [ "$(sum "$made/nectary.tgz")" = "$PACKAGE" ] || stop 'the program did not arrive whole: run the same line again'
     mkdir "$made/app"
     tar -xzf "$made/nectary.tgz" -C "$made/app"

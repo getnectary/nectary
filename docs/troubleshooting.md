@@ -41,7 +41,7 @@ again for another.
 | --- | --- |
 | `curl: (7)` or `(28)`: cannot connect, or times out | The machine does not reach the node at the address in the line: firewall, another network, or the node told a wrong address on its first visit. Try `curl -k https://<node>:7443/` from there. A node that got another address: [own-certificate.md](own-certificate.md#its-own). |
 | `curl: (90)`, a pinned key that does not match | What answers at that address is not the node that made the line, or the node lost its `tls.key`. Do not go on. Make a new line at the node's page. |
-| "this node has not been told its address yet" | Open the node's page: the first visit asks at which address other machines reach it. Or start it with `--public-url`. |
+| "the node did not give the script this line names: nothing was run" | What came from the node is not what the line was made for, or the node has nothing by that name any more: it lets go of the oldest when it keeps many. Nothing ran. Make a new line where you made this one; if it says the same again, do not go on, and ask whoever runs the node. |
 | "the line is not whole: copy it again" | The code at its end was cut. |
 | "the invitation is cut or changed: copy it whole" | The same, in the middle of the code. |
 | "the invitation was used by another machine", "is past its time", "is taken back" | A line is good for one machine, and for an hour unless said otherwise. Make another. If you did not use it yourself, somebody else did: `nectary node show` lists who came by it, and `nectary node block <key id>` takes it out. |

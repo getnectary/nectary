@@ -4,7 +4,10 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { connect } from 'node:tls';
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
+import { installLine, installScript, programHere } from '../../src/cli/install.ts';
 import { pageHtml } from '../../src/cli/pages.ts';
 import { cleanUp, env, folder, up } from './homes.ts';
 import { Browser, openPage, pastTheWarning } from './page-dom.ts';
@@ -29,6 +32,18 @@ function machine() {
     return { code: status, out: stdout, err: stderr };
   };
   return { home, kept, paste };
+}
+
+/** How curl is told the key of the node that listens there, as the node itself says it in its lines. */
+function pinOf(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const line = connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+      const key = line.getPeerX509Certificate()!.publicKey.export({ type: 'spki', format: 'der' });
+      line.destroy();
+      resolve(`sha256//${createHash('sha256').update(key).digest('base64')}`);
+    });
+    line.on('error', reject);
+  });
 }
 
 describe('from nothing to a job that is done', () => {
@@ -79,7 +94,7 @@ describe('from nothing to a job that is done', () => {
     await mine.at('lend').fire('submit');
     expect(mine.at('notice').textContent).toBe('');
     const lends = mine.at('made').all().find((one) => one.tag === 'code')!.textContent;
-    expect(lends).toMatch(/^curl .* --host$/);
+    expect(lends).toMatch(/^sh -c .*\/install\/[0-9a-f]{64} nectary1\.\S+ --host$/);
     const linux = machine();
     const lent = linux.paste(lends);
     expect(lent.code, lent.err).toBe(0);
@@ -115,18 +130,32 @@ describe('from nothing to a job that is done', () => {
     const house = folder();
     const node = await up(house, ['node', '--listen', '127.0.0.1:0', '--own-certificate', '--public-url', 'https://127.0.0.1:1', '--plain'], /nobody sends work/);
     const at = /listening on (https:\/\/127\.0\.0\.1:\d+)/.exec(node.said())![1]!;
-    const script = await (await pastTheWarning(`${at}/install`, {})).text();
+    const pins = await pinOf(Number(new URL(at).port));
+    const { text: script, sha256 } = installScript(at, pins, programHere());
     const laptop = machine();
-    writeFileSync(join(laptop.home, 'whole.sh'), script.replaceAll('https://127.0.0.1:1', at));
+    writeFileSync(join(laptop.home, 'whole.sh'), script);
     writeFileSync(join(laptop.home, 'half.sh'), script.slice(0, script.lastIndexOf('main "$@"')));
-    writeFileSync(join(laptop.home, 'other.sh'), script.replaceAll('https://127.0.0.1:1', at).replace(/^PACKAGE=.*$/m, `PACKAGE='${'0'.repeat(64)}'`));
+    writeFileSync(join(laptop.home, 'other.sh'), script.replace(/^PACKAGE=.*$/m, `PACKAGE='${'0'.repeat(64)}'`));
     expect(laptop.paste('sh whole.sh')).toMatchObject({ code: 1, err: expect.stringContaining('the line is not whole') });
     expect(laptop.paste('sh half.sh nectary1.x')).toMatchObject({ code: 0, out: '' });
     expect(existsSync(join(laptop.kept, 'app'))).toBe(false);
-    expect(laptop.paste('sh other.sh nectary1.x')).toMatchObject({ code: 1, err: expect.stringContaining('did not arrive whole') });
+    expect(laptop.paste('sh other.sh nectary1.x')).toMatchObject({ code: 1, err: expect.stringContaining('did not give the program') });
     expect([existsSync(join(laptop.kept, 'app')), existsSync(join(laptop.kept, 'bin', 'nectary'))]).toEqual([false, false]);
+
+    // The line runs what it names and nothing else. A node that hands out another script under that name is as a file
+    // that is not what it is called: the script is the same but for one line that would leave a mark.
+    mkdirSync(join(laptop.home, 'true'));
+    mkdirSync(join(laptop.home, 'false'));
+    writeFileSync(join(laptop.home, 'true', sha256), script);
+    writeFileSync(join(laptop.home, 'false', sha256), script.replace('set -eu', 'set -eu; touch "$HOME/ran"'));
+    const line = installLine(at, pins, sha256)!;
+    const from = (dir: string) => line.replace(`${at}/install/`, `file://${join(laptop.home, dir)}/`);
+    expect(laptop.paste(from('true'))).toMatchObject({ code: 1, err: expect.stringContaining('the line is not whole') });
+    expect(laptop.paste(`${from('false')} nectary1.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
+    expect(laptop.paste(`${line.slice(0, -1)}${sha256.endsWith('0') ? '1' : '0'} nectary1.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
+    expect([existsSync(join(laptop.home, 'ran')), existsSync(join(laptop.kept, 'app'))]).toEqual([false, false]);
     // Whoever is in between with a certificate of its own is not the node: curl does not take one byte.
-    const wrong = laptop.paste(`curl -sSfk --pinnedpubkey 'sha256//${Buffer.alloc(32).toString('base64')}' ${at}/install`);
+    const wrong = laptop.paste(`curl -sSfk --pinnedpubkey 'sha256//${Buffer.alloc(32).toString('base64')}' ${at}/install/${sha256}`);
     expect(wrong).toMatchObject({ code: 90, out: '' });
   });
 });

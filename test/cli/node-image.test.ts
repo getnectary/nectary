@@ -92,7 +92,9 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     expect(b.shown()).toMatchObject({ projects: [{ key: b.project }], donors: [{ key: b.donor }], jobs: { settled: { done: 1 } } });
     expect(b.jobs('status', ofA).code).not.toBe(0);
     // What the image hands to a machine that joins is the whole program, the recipe of a donor's image included.
-    const handed = Buffer.from(await (await pastTheWarning(`${a.url}/install/nectary.tgz`, {})).arrayBuffer());
+    // By the sums that its line and its script name them by.
+    const script = await (await pastTheWarning(`${a.url}/install/${/\/install\/([0-9a-f]{64})/.exec(String(a.shown().install))![1]!}`, {})).text();
+    const handed = Buffer.from(await (await pastTheWarning(`${a.url}/install/${/^PACKAGE='([0-9a-f]{64})'$/m.exec(script)![1]!}`, {})).arrayBuffer());
     const names = execFileSync('tar', ['-tzf', '-'], { input: handed, encoding: 'utf8' }).split('\n');
     expect(names).toEqual(expect.arrayContaining(['src/cli/nectary.ts', 'src/cli/install.sh', 'images/general/Dockerfile', 'node_modules/zod/package.json']));
 

@@ -64,12 +64,16 @@ Two things to take from it:
   a job that you did not sign; put a donor of its own among yours, since a donor proves to the queen, with a secret the node never
   saw, that it had her invitation.
 - What you lose is the service, and the metadata.
-- **But not while a machine is being set up through it.** The pasted line has the node hand out the program, and gives that
-  program the invitation with its secret. A node that is hostile at that moment can hand out another program: it then runs
-  what it likes on the machine that joins, and with the secret it can put a donor of its own among the queen's. The same
-  holds for the short form of a key (`nectary accept <key>`, `nectary connect --for`), which is looked up in what the node lists:
-  a node can make a key that starts alike. For a node you do not run yourself, install from npm or from the source
-  ([Install](install.md)), join with `nectary join <code>`, and compare the whole key with its owner.
+- **Nor hand a machine another program, when the line comes from the machine that sends work.** That line names a script by its
+  SHA-256 and runs it only if that is what came; the script names the program the same way. Both are those of the machine that
+  made the line, which gave them to the node to carry: a node that hands out anything else is found out before one byte runs,
+  and all it can do is hand out nothing.
+- **But the line of the node's own page is the node's word.** It is the line for a machine that sends work, and the node writes
+  it: a node that is hostile at that moment can name a program of its own, which then runs what it likes there and holds the
+  key of the project. So for a node you do not run yourself, do not paste that one: install from npm or from the source
+  ([Install](install.md)) and join with `nectary join <code>`. From then on, the lines that machine gives are its own.
+- The short form of a key (`nectary accept <key>`, `nectary connect --for`) is looked up in what the node lists, and a node can
+  make a key that starts alike: compare the whole key with its owner.
 
 **A donor.**
 

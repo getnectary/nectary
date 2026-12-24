@@ -4,10 +4,10 @@
 import { join } from 'node:path';
 import { HttpProjectLink } from '../bridge/index.ts';
 import { invitationId, isLoopback } from '../node/index.ts';
-import { NectaryError, type KeyPair } from '../protocol/index.ts';
+import { NectaryError, utf8, type KeyPair } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { loadKey } from './common.ts';
-import { installLine, PINS } from './install.ts';
+import { installLine, installScript, PINS, programHere } from './install.ts';
 import { DEFAULT_VALID_MS, secretFor, tokenFor, urlProblem, writeCode } from './invitation.ts';
 import { givenIn, noteGiven, takeBack, type GivenRow } from './joined.ts';
 
@@ -55,7 +55,12 @@ export async function lendLine({ dir, key, node, shown, request, forMs, name }: 
   };
 }
 
-/** What the node says of its certificates goes in a line that somebody pastes in a shell: only what can be nothing else. */
+/**
+ * The program that a machine with nothing is to get is this one, and the node only carries it: it is given the program
+ * and its script, and the line names the script by its sum. A node that would hand out another is found out by the line,
+ * before anything runs. What the node says of its certificates goes in that line, which somebody pastes in a shell: only
+ * what can be nothing else. Null: the node hands out nothing for others, or what it says cannot go in a line.
+ */
 async function installFrom(link: HttpProjectLink, shown: string): Promise<string | null> {
   let told: unknown;
   try {
@@ -64,9 +69,16 @@ async function installFrom(link: HttpProjectLink, shown: string): Promise<string
     if (thrown instanceof NectaryError && thrown.code === 'not_found') return null;
     throw thrown;
   }
-  const { pins } = (told ?? {}) as { pins?: unknown };
-  if (pins !== null && (typeof pins !== 'string' || !PINS.test(pins))) return null;
-  return installLine(shown, pins);
+  const { pins, keeps } = (told ?? {}) as { pins?: unknown; keeps?: unknown };
+  if (keeps !== true || (pins !== null && (typeof pins !== 'string' || !PINS.test(pins)))) return null;
+  const program = programHere();
+  const script = installScript(shown, pins, program);
+  const line = installLine(shown, pins, script.sha256);
+  if (line === null) return null;
+  // Each time: the node may have let go of them since, and a line that finds nothing there helps nobody.
+  await link.session.call({ method: 'PUT', path: `/v1/install/${program.sha256}`, body: program.bytes });
+  await link.session.call({ method: 'PUT', path: `/v1/install/${script.sha256}`, body: utf8(script.text) });
+  return line;
 }
 
 /** What a page does with the lines of one project. */

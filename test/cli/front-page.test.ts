@@ -129,7 +129,7 @@ describe('what is asked of the node through it', () => {
   });
 
   it('hands anybody the files it was given to hand out, and only by their name', async () => {
-    const w = await world({ told: null, files: { '/install': () => ({ type: 'text/x-shellscript', body: 'echo hello' }) } });
+    const w = await world({ told: null, files: (path) => (path === '/install' ? { type: 'text/x-shellscript', body: 'echo hello' } : undefined) });
     const got = await fetch(`${w.url}/install`);
     expect([got.status, await got.text()]).toEqual([200, 'echo hello']);
     for (const path of ['install/', 'install/../state', 'constructor', '__proto__']) expect((await fetch(`${w.url}/${path}`)).status, path).not.toBe(200);

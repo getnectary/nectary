@@ -38,7 +38,7 @@ export interface WorldOptions {
   front?: { told: string | null; files?: Parameters<typeof frontPage>[3]; install?: string; /** Why its address cannot be told from the page, as with --public-url. */ fixed?: string };
   invitedOnly?: boolean;
   /** Hands out the program, with what curl is told of its certificates. */
-  install?: { pins: string | null };
+  install?: { pins: string | null; keep?: (sha256: string, bytes: Uint8Array) => void };
   /** Started again over the files of another. */
   after?: { file: string; store: MemoryStore; clock: VirtualClock };
 }
@@ -103,7 +103,7 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
     ...(options.install === undefined ? {} : { install: options.install }),
     ...(invitations === null ? {} : { invitations }),
     ...(options.maxCallsPerMinute === undefined ? {} : { maxCallsPerMinute: options.maxCallsPerMinute }),
-    ...(door === null ? {} : { page: frontPage(parts, door, 'test', options.front?.files ?? {}) }),
+    ...(door === null ? {} : { page: frontPage(parts, door, 'test', options.front?.files ?? (() => undefined)) }),
   });
   const url = await server.listen();
   const tickets = new Tickets(clock, new SeededRandom(10));

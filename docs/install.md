@@ -19,17 +19,20 @@ This is the usual way for every machine but the node's. The page of the node giv
 page of that machine gives the line for one that lends itself ([Several machines](office.md)). It looks like this:
 
 ```sh
-curl -sSfk --pinnedpubkey '<the keys of the node>' https://<node>:7443/install | sh -s -- nectary1.<code>
+sh -c 's=$(curl -sSfk --pinnedpubkey "<the keys of the node>" "$0") && [ "$(printf "%s\n" "$s" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "${0##*/}" ] || { echo "nectary: the node did not give the script this line names: nothing was run" >&2; exit 1; }; printf "%s\n" "$s" | sh -s -- "$@"' https://<node>:7443/install/<the sum of the script> nectary1.<code>
 ```
 
-It needs `curl`, `tar` and `sh`. What it does, in order:
+It needs `curl`, `tar`, `sh` and `sha256sum` or `shasum`. What it does, in order:
 
-1. It takes a script from the node. When the node made its own certificate, `curl` checks the node's keys before it takes a byte:
-   the `-k` leaves out the authorities, not the check ([Which certificate a node uses](own-certificate.md)).
+1. It takes a script from the node, and runs it only if its SHA-256 is the one at the end of the address. When the node made its
+   own certificate, `curl` also checks the node's keys before it takes a byte: the `-k` leaves out the authorities, not the check
+   ([Which certificate a node uses](own-certificate.md)).
 2. If the machine has no Node 22.18 or newer, it gets one from `nodejs.org`, some 55 MB, checks it against a SHA-256 that the
    script carries, and keeps it for Nectary alone. On Alpine it stops and asks for `apk add nodejs`.
-3. It takes the program from the node, the very one that the node runs, and checks it against the sum in the script. So every
-   machine of a node runs the same version, and nothing has to be published anywhere.
+3. It takes the program from the node and checks it against the sum in the script. The program is the one that whoever made the
+   line runs: the node's, for the line of its page, and that of the machine that sends work, for the line it gives a machine that
+   lends itself, which the node only carries. So nothing has to be published anywhere, and whoever gives the line says what is
+   installed ([what a node can do when it goes bad](security.md#what-each-can-do-when-it-goes-bad)).
 4. It writes the command `nectary`, and links it from `~/.local/bin` or `~/bin` if your terminal already looks for commands there.
    No file of your shell is touched. If neither is in your `PATH`, the command is `~/.nectary/bin/nectary`.
 5. It runs `nectary join` with the code: the machine gets its key and is let in to the node.

@@ -22,6 +22,7 @@ import {
   isKeyId,
   NectaryError,
   open,
+  sha256Hex,
   toBase64Url,
   utf8,
   verify,
@@ -63,6 +64,8 @@ const MINUTE_MS = 60_000;
 const HEADERS_MS = 10_000;
 /** A blob goes through in pieces, so this bounds the disk one upload may take, not the memory. */
 export const DEFAULT_MAX_BLOB_BYTES = 2 * 1024 ** 3;
+/** Of a program, or its script, that a machine that sends work gives the node to hand out. */
+export const MAX_INSTALL_BYTES = 4 * 1024 ** 2;
 /** Of a body refused before it was read: what is read and dropped, so its sender gets to see why. */
 const MAX_DROPPED_BYTES = 64 * 1024 * 1024;
 /** A line that says nothing for this long, either way, is cut. */
@@ -118,8 +121,12 @@ export interface NodeServerOptions {
   onProblem?: (text: string) => void;
   /** The page to run the node from, at every path but those of the machines. Without it there is nothing there. */
   page?: FrontPage;
-  /** How curl is told the certificates of this node, for the line that has a machine get the program from its page; null: any vouched for. */
-  install?: { pins: string | null };
+  /**
+   * `pins`: how curl is told the certificates of this node, for the line that has a machine get a program from its page;
+   * null: any vouched for. `keep`: takes the program and the script of a machine that sends work, to hand them out by
+   * their sum; without it the node hands out its own alone.
+   */
+  install?: { pins: string | null; keep?: (sha256: string, bytes: Uint8Array) => void };
 }
 
 interface Session {
@@ -147,6 +154,8 @@ interface Call {
   params: string[];
   query: URLSearchParams;
   body: () => Promise<unknown>;
+  /** The body as it came, when it is small enough to hold. */
+  bytes: (limit: number) => Promise<Uint8Array>;
   /** Hands the body on as it comes; stored only when all of it came and is what it is named. */
   into: (intake: BlobIntake) => Promise<void>;
   /** Aborted once the line of the call is closed: nobody is there for an answer. */
@@ -195,7 +204,7 @@ export class NodeServer {
   private readonly invitedOnly: boolean;
   private readonly onProblem: (text: string) => void;
   private readonly page: FrontPage | null;
-  private readonly install: { pins: string | null } | null;
+  private readonly install: { pins: string | null; keep?: (sha256: string, bytes: Uint8Array) => void } | null;
   /** When each fault was last said. */
   private readonly faults = new Map<string, number>();
   /** The origins a session signature may name. */
@@ -382,6 +391,7 @@ export class NodeServer {
         params: match.slice(1).map(decoded),
         query: url.searchParams,
         body,
+        bytes: (limit) => readBody(req, limit, this.bodyMs),
         into: (intake) => readInto(req, this.maxBlobBytes, intake),
         gone,
       });
@@ -606,7 +616,22 @@ export class NodeServer {
         role: 'project',
         handle: () => {
           if (this.install === null) throw new NectaryError('not_found', 'this node hands out no program');
-          return { json: this.install };
+          return { json: { pins: this.install.pins, keeps: this.install.keep !== undefined } };
+        },
+      },
+      {
+        // Her own program and its script, for the machines that join by a line of hers: the line names them by their sum,
+        // so the node hands on what she gave or nothing.
+        method: 'PUT',
+        path: new RegExp(`^/v1/install/${id}$`),
+        role: 'project',
+        handle: async ({ params, bytes }) => {
+          const sha256 = blobHash(params[0]!);
+          if (this.install?.keep === undefined) throw new NectaryError('not_found', 'this node hands out no program but its own');
+          const given = await bytes(MAX_INSTALL_BYTES);
+          if (sha256Hex(given) !== sha256) throw new NectaryError('hash_mismatch', 'the bytes do not match their SHA-256', { details: { sha256 } });
+          this.install.keep(sha256, given);
+          return { none: true };
         },
       },
       {

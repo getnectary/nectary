@@ -29,8 +29,8 @@ export interface FrontPageOptions {
   door: Door;
   /** Tells the cookie of this page from that of another at the same host: a browser keeps them by host, whatever the port. */
   name: string;
-  /** Files anybody may have, by path. */
-  files?: Record<string, () => PageAnswer>;
+  /** Files anybody may have, by path; undefined: none there. */
+  files?: (path: string) => PageAnswer | undefined;
 }
 
 export type FrontAnswer = PageAnswer & { headers: Record<string, string> };
@@ -50,10 +50,10 @@ export class FrontPage {
   /** `origins`: those it is known to be reached by. `body`: what came with the call, as JSON. */
   async answer(req: IncomingMessage, path: string, origins: ReadonlySet<string>, body: () => Promise<unknown>): Promise<FrontAnswer> {
     const call = `${req.method ?? ''} ${path}`;
-    const { door, files = {}, html } = this.options;
+    const { door, files, html } = this.options;
     if (call === 'GET /') return this.with({ type: 'text/html; charset=utf-8', body: html });
-    const file = req.method === 'GET' && Object.hasOwn(files, path) ? files[path] : undefined;
-    if (file !== undefined) return this.with(file());
+    const file = req.method === 'GET' ? files?.(path) : undefined;
+    if (file !== undefined) return this.with(file);
 
     mustBeFromPage(req, origins);
     const session = cookieIn(req, this.cookie);
