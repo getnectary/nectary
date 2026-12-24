@@ -21,7 +21,7 @@ ENV NECTARY_HOME=/data
 USER node
 WORKDIR /data
 VOLUME /data
-# 7070: donors and projects, in plain HTTP, for something in front that speaks TLS. 7080: the page to run it from,
-# to be published on 127.0.0.1 only.
+# 7070: donors and projects, in plain HTTP for something in front that speaks TLS, or in TLS with --own-certificate.
+# 7080: the page to run it from, to be published on 127.0.0.1 only.
 EXPOSE 7070 7080
 ENTRYPOINT ["nectary", "node", "--in-container", "--listen=0.0.0.0:7070", "--page=0.0.0.0:7080"]

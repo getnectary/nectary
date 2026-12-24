@@ -19,3 +19,4 @@ export * from './page.ts';
 export * from './sqlite-store.ts';
 export * from './quota.ts';
 export * from './loopback.ts';
+export * from './own-certificate.ts';

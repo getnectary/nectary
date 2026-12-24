@@ -90,6 +90,8 @@ describe('bridge over MCP: the handshake', () => {
       serverInfo: { name: 'nectary-bridge' },
     });
     expect(String(known.result!.instructions)).toMatch(/wait/);
+    // What a donor gives is looked at first, and a limit of it is a person's to change: said, not gone round in silence.
+    expect(String(known.result!.instructions)).toMatch(/Before the first job, call workers.*keeps a script for this work, look for it first and run it as it is.*not as root.*image read-only.*not unpacked by hand.*needs\.setup.*runs the script once.*setup: ask.*say the plan to the person before preparing anything.*do not rehearse it on this machine.*named in its notes for agents.*nectary allow.*--once.*--always.*Tell the person which job waits.*Never try to change a donor yourself, and never reach its machine another way/s);
     const unknown = await c.rpc('initialize', { protocolVersion: '1999-01-01' });
     expect(unknown.result!.protocolVersion).toBe(MCP_VERSIONS[0]);
     await c.end();

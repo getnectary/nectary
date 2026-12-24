@@ -1,51 +1,50 @@
-# A node on your network, with a certificate of your own
+# Which certificate a node uses
 
-For machines on one network, with no public name and no tunnel. Off `127.0.0.1` the node speaks TLS only, so it needs a
-certificate, and an authority of your own can sign it.
+Off `127.0.0.1` a node speaks TLS only. There are three ways, and the first needs nothing from you.
 
-`<address>` below is the address of the node's machine on that network.
-
-## 1. The certificate
+## Its own
 
 ```sh
-openssl genrsa -out ca.key 4096
-openssl req -x509 -new -key ca.key -days 365 -subj "/CN=my nectary" -out ca.pem
-openssl genrsa -out node.key 2048
-openssl req -new -key node.key -subj "/CN=<address>" -out node.csr
-printf 'subjectAltName=IP:<address>\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' > ext.cnf
-openssl x509 -req -in node.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -extfile ext.cnf -out node.pem
+nectary node --listen <address>:7443
 ```
 
-`ca.pem` goes to every machine that talks to the node. `ca.key` and `node.key` stay where they were made.
+The node makes a certificate from a key of its own, kept in `~/.nectary/node/tls.key`, and its address carries that key:
 
-## 2. The node
+```
+https://192.168.1.5:7443#oTGoAVYnUwNqzp9xMgAOgkZrL9M8rnCqnHBMUaYZNyc
+```
+
+The codes of `nectary invite queen` and `nectary invite donor` have that address in them, so there is nothing to copy. Whoever
+connects checks that the other end holds that key before sending a byte, and checks nothing else: no name, no date, no
+authority. Only the connection to the node is trusted this way. The rest of what that program reaches is checked as ever.
+
+- What follows the `#` is no secret. But whoever could change it on its way to you could lead you to a node of theirs, so a
+  code goes by a channel you trust.
+- A machine that got another address: start the node with `--listen` or `--public-url` for the new one. The key stays the
+  same, and so do the keys of everyone. Each machine has to be told the new address: `connect` and `join` again with a new code.
+- Where the machine has a name on the network, such as `my-mac.local`, give that and the address may change:
+  `--listen 0.0.0.0:7443 --public-url https://my-mac.local:7443`. Every machine has to be able to find that name.
+- `tls.key` lost or replaced makes it another node to everyone: they connect again with new codes.
+- In a container the node does not do this by itself, since something in front may speak TLS: `--own-certificate`.
+
+## That of a proxy in front
+
+The node stays on `127.0.0.1`, and what brings HTTPS to it has a certificate that any client can check:
 
 ```sh
-export NODE_EXTRA_CA_CERTS=$PWD/ca.pem
-nectary node --listen <address>:7443 --public-url https://<address>:7443 --tls-cert node.pem --tls-key node.key
+nectary node --public-url https://node.example
 ```
 
-In another terminal, with the same variable, and after the node has started: that is how `init` knows the node is on
-this machine and lets the project in.
+## One you give it
 
 ```sh
-nectary init --node https://<address>:7443
-nectary invite
+nectary node --listen <address>:7443 --public-url https://node.example:7443 --tls-cert node.pem --tls-key node.key
 ```
 
-Every terminal that runs `nectary` needs that variable, and so does the agent that starts the bridge: with Claude Code,
-`-e NODE_EXTRA_CA_CERTS=<path of ca.pem>` in the `claude mcp add` line.
+Clients check it as any other. If an authority of your own signed it, each program that talks to the node needs
+`NODE_EXTRA_CA_CERTS=<ca.pem>`, the agent that starts the bridge included.
 
-## 3. Each other machine
-
-```sh
-export NODE_EXTRA_CA_CERTS=$PWD/ca.pem
-nectary join <code>
-```
-
-And `nectary accept` where `invite` was run. The rest is in `office.md`.
-
-## What to expect
+## What to expect of a node on your network
 
 - "last output … ago" in `status` is as old as the donor's last word to the node, up to twenty seconds.
 - The node stopped and started, or a donor cut off for a minute: the job goes on and ends once, with nobody stepping in.

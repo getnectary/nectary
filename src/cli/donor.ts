@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { homedir } from 'node:os';
 import {
   agentToolsFor,
+  reachFor,
   ANY_COMMAND,
   type AgentAdapter,
   ClaudeAdapter,
@@ -140,7 +141,7 @@ export function hostRunner(work: string, adapters: () => AgentAdapter[] = () => 
       random: systemRandom,
       beforeDrop: (dir) => host.forgetSessionIn(dir),
       ...(onProblem === undefined ? {} : { onProblem }),
-      ...(policy === undefined ? {} : { egress: () => policy().egress }),
+      ...(policy === undefined ? {} : { egress: (job: Job) => reachFor(job, policy()) }),
       ...(cacheBytes === undefined ? {} : { cacheBytes }),
     });
     const docker = policy === undefined ? null : new DockerRunner({ clock, random: systemRandom, root: work, policy, adapters, ...(onProblem === undefined ? {} : { onProblem }) });

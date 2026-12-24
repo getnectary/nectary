@@ -43,60 +43,73 @@ You need Node 22.18 or newer, and Docker running, on macOS or Linux.
 
 ```sh
 npm install -g @getnectary/cli
-nectary init                # makes your project's key
 nectary node                # the node. Leave it running
 ```
 
 In another terminal:
 
 ```sh
-nectary invite              # prints a line: nectary join <code>
-nectary join <code>         # this machine is now a donor. Leave it running
+nectary connect 127.0.0.1                    # you send work from here now, and Claude Code, if it is here, gets the tools
+nectary connect 127.0.0.1 --for <key>        # the key that the line above printed. This machine is now a donor. Leave it running
+nectary accept <key>                         # the key that the line above printed: your jobs go to that donor
 ```
+
+On the machine of the node nobody has to let them in: whoever runs the node is you.
 
 The first time, the donor builds the image that jobs run in: a download, some minutes, and 1.7 GB of disk. When it says
 `connected to the node`, in a third terminal:
 
 ```sh
-nectary accept              # your project uses the machines that joined with its invitations
 nectary jobs workers        # who is there and what they offer
 nectary jobs start -- sh -c 'echo hello from $(uname -sm); date > out/when.txt'
 nectary jobs wait <job>
 nectary jobs result <job>
 nectary jobs close <job>    # the node may forget it
+nectary jobs open           # every job that waits or runs, and its last line
+nectary jobs page           # the same in a browser, on this machine only: each job, its steps, output and files
 ```
 
 On Node 22 some commands also print that SQLite is experimental. It is Node's own warning and changes nothing.
 
 ## A second machine
 
-The node listens on `127.0.0.1` only. The shortest way to another machine you can reach by SSH is to take that port there:
+On one network, start the node on the address its machine has there:
 
 ```sh
-ssh -N -R 7070:127.0.0.1:7070 you@other-machine       # where the node runs. Leave it running
-nectary invite                                        # one line for each machine. It warns of the address: here it is right
+nectary node --listen 192.168.1.5:7443
 ```
 
-On the other machine, with Node and Docker:
+It makes its own certificate, and each code carries the key to know it by: there is no authority to set up and no file to
+copy. Then one line for each machine, with Node, and Docker on those that lend themselves:
 
 ```sh
-npm install -g @getnectary/cli
-nectary join <code>
+nectary connect 192.168.1.5 laptop                 # on the machine that sends work
+nectary node let-in laptop                         # where the node runs, or a click on its page: nectary node page
+nectary connect 192.168.1.5 linux --for laptop     # on the machine that is to work for it
+nectary node let-in linux                          # where the node runs
+nectary accept <key> --name linux                  # on the machine that sends work: the key the donor printed
 ```
 
-And `nectary accept` where the node runs. To send a job there and not to your own machine, ask for what only that one has:
+Each machine asks, and a person says yes: whoever runs the node, to let it in; whoever sends work, to use a donor. The first
+time, `connect` shows the key of the node, as SSH does with a machine it has not seen: compare it with what the node printed.
+
+With nobody at the node to say yes: `nectary invite queen` there, and `nectary invite donor` where work is sent from, each
+print a line, `nectary join <code>`, that does it all on the machine it is run on. Each is good once, for an hour. A machine you can reach by SSH only: `ssh -N -R 7070:127.0.0.1:7070 you@other-machine`
+where the node runs, and the codes of a node on `127.0.0.1` are good there.
+
+To send a job there and not to your own machine, ask for what only that one has:
 
 ```sh
 nectary jobs start --needs '{"resources":{"arch":"amd64"}}' -- uname -sm
 ```
 
-For something that stays: a node behind an HTTPS address ([docs/office.md](docs/office.md)), one on your network with a
-certificate of your own ([docs/own-certificate.md](docs/own-certificate.md)), or one in a container
-([docs/node-image.md](docs/node-image.md)).
+For something that stays: several machines and how to run the node ([docs/office.md](docs/office.md)), a node in a container
+([docs/node-image.md](docs/node-image.md)), and which certificate it uses ([docs/own-certificate.md](docs/own-certificate.md)).
 
 ## From Claude Code, or any agent that speaks MCP
 
-`nectary init` prints the line that adds the tools, `claude mcp add nectary …`. After that, ask for it in your own words:
+`nectary connect` adds the tools to Claude Code, and prints the line that starts them for any other agent. After that, ask for
+it in your own words:
 
 > Build this on the Linux machine with nectary, and bring me the binary.
 
@@ -128,6 +141,12 @@ What a login may be used for is between its owner and the provider.
   the job and your policy name, and limits of CPU, memory and time. Docker is not a wall against someone who sets out to break it.
 - A job on `host` can do whatever your user can. It is off unless you say `--host`.
 - An agent reads text that other people wrote, and may follow it.
+
+**What the node gives.** To be let in gives access to the node and nothing else. Who works for whom is between a donor and
+whoever sends it work, each on its own machine, `connect --for` on one and `accept` on the other:
+it says whom that machine works for, and the node has no part in it. So somebody who breaks into the node can lose or delay
+jobs, but has no way to read one, to give one to your donors, or to put in a donor of their own. What to look after is the key
+of whoever sends work, in `~/.nectary/project`: with it, one can run on your donors what their policies allow.
 
 **What a project risks.** The donor reads all you send it, and can answer whatever it wants. Its signature says who did
 the work, not that the work is good. Look at a result before you use it.

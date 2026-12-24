@@ -61,7 +61,9 @@ export async function openPage(html: string, address: string): Promise<OpenPage>
   const { origin, hash, pathname } = new URL(address);
   const fixed = [...html.matchAll(/<(\w+)[^>]*\bid="([^"]+)"/g)].map(([, tag, id]) => Object.assign(new El(tag!), { id: id! }));
   fixed.find((one) => one.id === 'notice')!.hidden = true;
-  fixed.find((one) => one.id === 'add-role')!.value = 'donor';
+  // Only the node's page has it.
+  const role = fixed.find((one) => one.id === 'add-role');
+  if (role !== undefined) role.value = 'donor';
   const at = (id: string): El => fixed.flatMap((one) => one.all()).find((one) => one.id === id)!;
   const kept = new Map<string, string>();
   let next: () => Promise<void> = async () => undefined;

@@ -59,7 +59,7 @@ describe('the npm package', () => {
     const run = (...args: string[]) => nectary(home, args, { program });
     expect(run('init').out).toContain(`node ${join(made, 'lib', 'cli', 'nectary.js')} bridge`);
     const worker = folder();
-    expect(nectary(worker, ['join', codeIn(run('invite').out), '--host', '--no-start'], { program }).code).toBe(0);
+    expect(nectary(worker, ['join', codeIn(run('invite', 'donor').out), '--host', '--no-start'], { program }).code).toBe(0);
     await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/, program);
     await expect.poll(() => run('accept').out + run('jobs', 'workers').out, { timeout: 10_000 }).toContain('is online');
     const started = run('jobs', 'start', '--', 'echo', 'hello');

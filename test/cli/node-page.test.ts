@@ -4,7 +4,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readCode } from '../../src/cli/invitation.ts';
 import { pageServer, stateLines } from '../../src/cli/node-page.ts';
 import { HttpProjectLink } from '../../src/bridge/index.ts';
 import { DEFAULT_LEASE_MS, MAX_WAITING, WAITING_MS, type Admitted, type Offer } from '../../src/node/index.ts';
@@ -112,21 +111,20 @@ describe('a donor blocked from the page', () => {
     expect(await w.change('block', 'donor', donorA.id)).toEqual({ changed: false });
     expect(await w.change('let_in', 'donor', donorA.id)).toEqual({ changed: true });
     expect(await w.change('let_in', 'donor', donorA.id)).toEqual({ changed: false });
-    expect(w.listed()).toEqual({ projects: [project.id], donors: [donorA.id], invitations: [] });
+    expect(w.listed()).toEqual({ projects: [project.id], donors: [donorA.id], invitations: [], names: {} });
     expect(w.said).toHaveLength(2);
   });
 });
 
 describe('a project let in from the page', () => {
-  it('can send work at once, and has the invitation for its donors, with the URL they reach the node at', async () => {
-    const w = await world({ projects: [], donors: [] }, { publicUrl: 'https://node.example' });
+  it('can send work at once, and what it keeps is shown', async () => {
+    const w = await world({ projects: [], donors: [] });
     const link = new HttpProjectLink({ url: w.url, key: project });
     await expect(link.workers()).rejects.toEqual(refusal('forbidden'));
     expect((await w.state()).waiting).toEqual([expect.objectContaining({ key: project.id, role: 'project' })]);
     await w.change('let_in', 'project', project.id);
     expect(await link.workers()).toEqual([]);
     const [shown] = (await w.state()).projects;
-    expect(readCode(shown!.invitation.replace('nectary join ', ''))).toEqual({ node: 'https://node.example', project: project.id });
     expect(shown!.usage).toMatchObject({ open_jobs: 0, bytes: 0 });
     w.submit(commandJob(project, keys));
     expect((await w.state()).projects[0]!.usage).toMatchObject({ open_jobs: 1, kept_jobs: 1 });

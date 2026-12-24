@@ -256,9 +256,10 @@ describe('the start commands', () => {
     const dir = workDir();
     const [project, donor] = [keyFile(dir, 'p.key', 1), keyFile(dir, 'd.key', 2)];
     const admitted = ['--project', project.id, '--donor', donor.id, '--store', join(dir, 'n.db')];
-    const plain = start('node', ['--listen', '0.0.0.0:0', ...admitted]);
+    // Off loopback it never speaks plain HTTP, and an address that says so is refused.
+    const plain = start('node', ['--listen', '0.0.0.0:0', '--public-url', 'http://node.example', '--own-key', join(dir, 'tls.key'), ...admitted]);
     expect(await plain.exit()).toBe(2);
-    expect(plain.errors.join('\n')).toMatch(/plain HTTP would show/);
+    expect(plain.errors.join('\n')).toMatch(/speaks TLS, so its address is https/);
     // In a container who reaches it is said outside; the URL it is known by has to be given all the same.
     const lost = start('node', ['--listen', '0.0.0.0:0', '--in-container', ...admitted]);
     expect(await lost.exit()).toBe(2);
@@ -275,6 +276,9 @@ describe('the start commands', () => {
       ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=nectary-test', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', certKey, '-out', cert],
       { stdio: 'ignore' },
     );
+    const both = start('node', ['--listen', '127.0.0.1:0', '--own-certificate', ...admitted, '--tls-cert', cert, '--tls-key', certKey]);
+    expect(await both.exit()).toBe(2);
+    expect(both.errors.join('\n')).toMatch(/one or the other/);
     const nameless = start('node', ['--listen', '0.0.0.0:0', ...admitted, '--tls-cert', cert, '--tls-key', certKey]);
     expect(await nameless.exit()).toBe(2);
     expect(nameless.errors.join('\n')).toMatch(/give --public-url/);

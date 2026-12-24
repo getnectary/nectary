@@ -15,7 +15,7 @@ import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type Q
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
-import { keptFor, misfit, refusedBefore, stillOut } from './matching.ts';
+import { askOf, keptFor, misfit, refusedBefore, stillOut, type Ask } from './matching.ts';
 import { readResult, type ResultView } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
@@ -364,6 +364,21 @@ export class Leases {
   /** Jobs the donor had a lease on that may still take a result: `lost` ones take a late one. */
   private unfinished(donor: KeyId, project: KeyId): JobRecord[] {
     return this.workedOn(donor, project, MAY_TAKE_RESULT);
+  }
+
+  /**
+   * What the queued jobs of the projects this donor works for ask of it and it does not give, the oldest first, by
+   * what it last offered. For its owner, who alone can let a job have it; the node says only what each job already told it.
+   */
+  asks(donor: KeyId): Ask[] {
+    const offer = this.store.getDonor(donor)?.offer;
+    if (offer === undefined) return [];
+    return this.store
+      .listProjects()
+      .filter((project) => this.admission.project(project) && offer.projects.includes(project))
+      .flatMap((project) => this.store.listJobs(project, ['queued']))
+      .sort((a, b) => a.submitted_at_ms - b.submitted_at_ms)
+      .flatMap((job) => askOf(jobPayload(job), donor, offer) ?? []);
   }
 
   /**

@@ -8,11 +8,14 @@ import { join, resolve } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { COMMANDS_HELP, runCommand } from '../bridge/index.ts';
-import { NectaryError } from '../protocol/index.ts';
-import { systemClock } from '../runtime/index.ts';
+import { NectaryError, toBase64Url } from '../protocol/index.ts';
+import { systemClock, systemRandom } from '../runtime/index.ts';
 import { fail, isMain } from './common.ts';
+import { jobsPage } from './jobs-page.ts';
 import { statusLine } from './line.ts';
-import { DEFAULT_DIR, openBridge } from './project.ts';
+import { depthOf, faceOf } from './look.ts';
+import { openBridge } from './project.ts';
+import { DEFAULT_DIR } from './project-dir.ts';
 
 function parse(args: string[]) {
   try {
@@ -42,6 +45,7 @@ function parse(args: string[]) {
         reason: { type: 'string' },
         remove: { type: 'string', multiple: true },
         all: { type: 'boolean', default: false },
+        port: { type: 'string' },
       },
     });
   } catch (error) {
@@ -68,6 +72,15 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Pro
     process.stdout.write(line, () => process.exit(0));
     return;
   }
+  if (positionals[0] === 'page') {
+    const port = values.port === undefined ? 0 : Number(values.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`--port takes a port number, not ${values.port}`);
+    // Made anew each time and kept nowhere: the page lasts as long as this command.
+    const token = toBase64Url(systemRandom.bytes(32));
+    const at = await jobsPage(openBridge(values).bridge, token).listen(port);
+    process.stdout.write(`the jobs of this project, on this machine only, until this command is stopped:\n${at}/#${token}\n`);
+    return;
+  }
   const { bridge, own } = openBridge(values);
   const code = await runCommand(bridge, positionals, values, at < 0 ? null : argv.slice(at + 1), {
     clock: systemClock,
@@ -75,6 +88,8 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts'): Pro
     own,
     out: (data) => void process.stdout.write(data),
     err: (data) => void process.stderr.write(data),
+    // A person at a terminal gets the marks and the table; a pipe, and so an agent, the plain lines it always got.
+    ...(process.stdout.isTTY === true ? { face: faceOf(depthOf(process.env), () => process.stdout.columns ?? 80) } : {}),
     read: async (path) => {
       if (path === '-') return text(process.stdin);
       try {

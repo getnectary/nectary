@@ -70,6 +70,8 @@ describe('job', () => {
     ['an input over plain http', (job) => ({ ...job, inputs: [{ kind: 'url', url: 'http://example.org/x', sha256: 'a'.repeat(64), path: 'x' }] })],
     ['an image that is not pinned by digest', (job) => ({ ...job, needs: { image: 'node:22' } })],
     ['an unknown sandbox', (job) => ({ ...job, needs: { sandbox: 'vm' } })],
+    ['an empty setup', (job) => ({ ...job, needs: { setup: '' } })],
+    ['a setup too long to be read', (job) => ({ ...job, needs: { setup: 'x'.repeat(16_385) } })],
     ['an egress entry that is not a hostname', (job) => ({ ...job, needs: { egress: ['https://example.org/path'] } })],
     ['a relative cache path', (job) => ({ ...job, needs: { caches: [{ name: 'gradle', path: 'cache' }] } })],
     ['a cache path with ..', (job) => ({ ...job, needs: { caches: [{ name: 'gradle', path: '/a/../b' }] } })],
@@ -111,6 +113,12 @@ describe('job', () => {
       }),
     );
     expect(job.needs.sandbox).toBe('host');
+  });
+
+  it('takes a setup, and keeps it in the clear part of a sealed job', () => {
+    const setup = 'apt-get update && apt-get install -y vlc';
+    expect(JobSchema.parse(commandJob(project, random, { needs: { setup } })).needs.setup).toBe(setup);
+    expect(JobSchema.parse(commandJob(project, random)).needs.setup).toBeUndefined();
   });
 });
 

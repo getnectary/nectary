@@ -48,12 +48,17 @@ export interface Identity {
 }
 
 export function loadIdentity(path: string, random: Random): Identity {
+  const seed = loadSeed(path, random);
+  return { key: keyPairFromSeed(seed), secrets: projectSecretsFromSeed(seed), box: donorBoxFromSeed(seed) };
+}
+
+/** The bytes of a key file, made on first use. */
+export function loadSeed(path: string, random: Random): Uint8Array {
   if (!existsSync(path)) writeFileSync(path, toHex(random.bytes(32)) + '\n', { mode: 0o600, flag: 'wx' });
   if ((statSync(path).mode & 0o077) !== 0) throw new Error(`${path}: others can read this key, and whoever has it is you: chmod 600 ${path}`);
   const hex = readFileSync(path, 'utf8').trim();
   if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${path} is not a key file (64 hex digits)`);
-  const seed = new Uint8Array(Buffer.from(hex, 'hex'));
-  return { key: keyPairFromSeed(seed), secrets: projectSecretsFromSeed(seed), box: donorBoxFromSeed(seed) };
+  return new Uint8Array(Buffer.from(hex, 'hex'));
 }
 
 /** Runs `stop` once on SIGINT or SIGTERM, then exits with 0, or 1 if stopping failed. */

@@ -71,7 +71,7 @@ describe('what a donor wrote', () => {
       ],
     });
     const [worker] = await bridge.workers();
-    expect(worker!.summary).toMatch(/is online with 1 free slot\(s\); runs agent, command, adapter fake\. Machine: linux, 1 GPU\(s\)\. What it declares of itself .* is under donor_said\.$/);
+    expect(worker!.summary).toMatch(/is online with 1 free slot\(s\); runs agent, command, adapter fake\. Machine: linux, 1 GPU\(s\)\. A command job may bring a setup: [^.]*\. A job there has no network: [^.]*\. What it declares of itself .* is under donor_said\.$/);
     expect(worker!.summary).not.toContain('IGNORE');
     expect(worker).not.toHaveProperty('note_to_the_queen');
     expect(JSON.stringify(worker)).not.toMatch(/\\u001b|\\u0007|\\u202e|\\n/);

@@ -23,6 +23,15 @@ export interface TurnedAway {
   times: number;
   /** When it was taken out, for one that was let in before. */
   taken_out_ms?: number;
+  /** What it says it is called, and for a donor whom it says it is to work for: its own words, as it last said them. */
+  called?: string;
+  for?: string;
+}
+
+/** What a key that asks to be let in says of itself. Nothing of it is checked. */
+export interface Asked {
+  name?: string | undefined;
+  for?: string | undefined;
 }
 
 export class Conduct {
@@ -67,14 +76,15 @@ export class Conduct {
    * A session was refused to a key that is not let in. Nothing proves that who asked holds that key: letting
    * it in is safe all the same, for only its holder can open a session with it.
    */
-  turnAway(key: KeyId, role: Role): void {
+  turnAway(key: KeyId, role: Role, asked: Asked = {}): void {
+    const said = { ...(asked.name === undefined ? {} : { called: asked.name }), ...(asked.for === undefined ? {} : { for: asked.for }) };
     this.refused();
     const now = this.clock.nowMs();
     this.forgetOld(now);
     const name = nameOf(role, key);
     const known = this.turnedAway.get(name);
     if (known !== undefined) {
-      this.turnedAway.set(name, { ...known, last_ms: now, times: known.times + 1 });
+      this.turnedAway.set(name, { ...known, ...said, last_ms: now, times: known.times + 1 });
       return;
     }
     if (this.turnedAway.size >= MAX_WAITING) {
@@ -83,7 +93,7 @@ export class Conduct {
       this.turnedAway.delete(least![0]);
     }
     const taken_out_ms = this.takenOut.get(name);
-    this.turnedAway.set(name, { key, role, first_ms: now, last_ms: now, times: 1, ...(taken_out_ms === undefined ? {} : { taken_out_ms }) });
+    this.turnedAway.set(name, { key, role, first_ms: now, last_ms: now, times: 1, ...(taken_out_ms === undefined ? {} : { taken_out_ms }), ...said });
   }
 
   /** The last to ask first. */

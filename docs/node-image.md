@@ -16,14 +16,14 @@ docker build -t nectary-node -f images/node/Dockerfile .
 ```sh
 docker run -d --name node --restart unless-stopped \
   -v nectary-node:/data \
-  -p 127.0.0.1:7070:7070 -p 127.0.0.1:7080:7080 \
-  nectary-node --public-url https://<address>
+  -p 7443:7070 -p 127.0.0.1:7080:7080 \
+  nectary-node --own-certificate --public-url https://<address of this machine>:7443
 ```
 
-- **`--public-url`** is the address donors and projects are given. Without one the node does not start. To try it on one
-  machine: `http://127.0.0.1:7070`.
-- **Port 7070** is plain HTTP. Everything that travels through it can be read on the way, so what is published to others is
-  something in front that speaks TLS, never this port.
+- **`--own-certificate`** has the node speak TLS itself, with a certificate it makes and that the codes carry the key of
+  (`own-certificate.md`). Without it port 7070 is plain HTTP, for something in front that speaks TLS: then publish it as
+  `-p 127.0.0.1:7070:7070`, never to others, since everything that travels through it can be read on the way.
+- **`--public-url`** is the address the codes give. Without one the node does not start.
 - **Port 7080** is the page to run the node from. Publish it on `127.0.0.1` only, or not at all: the commands below do the
   same.
 - **`/data`** is the node: who is let in, the jobs, their files, the flags it was given. Another container over the same
@@ -36,14 +36,11 @@ docker run -d --name node --restart unless-stopped \
 
 ## Let people in
 
-The commands of `docs/office.md`, inside the container:
-
 ```sh
-nectary init --node https://<address>                             # on the project's machine: prints its key id
-docker exec node nectary node let-in <project key id> --project
-docker exec node nectary node invite <project key id>             # the line one machine joins with: a secret, good for an hour
-nectary accept <donor key id>                                     # on the project's machine, with what join printed
+docker exec node nectary invite queen laptop      # prints the line for one machine that is to send work
 ```
+
+The rest is in `docs/office.md`, and nothing of it is done here: that machine runs the line, and invites its own donors.
 
 `docker exec node nectary node show` says who is in and what the jobs do, and `docker exec node nectary node page` prints
 the address of the page, with its token. If you publish the page under another port, put that one in the address.

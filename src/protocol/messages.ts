@@ -17,6 +17,7 @@ import {
   MAX_INPUTS,
   MAX_KEY_WRAPS,
   MAX_RESULT_FILES,
+  MAX_SETUP_CHARS,
   MAX_TEXT_CHARS,
   MAX_WALL_S,
 } from './limits.ts';
@@ -115,6 +116,14 @@ export const SYSTEMS = ['linux', 'macos', 'windows'] as const;
 
 const NeedsSchema = z.object({
   image: pinnedImage.optional(),
+  /**
+   * What the job needs put in its image before it runs: a shell script. A donor that takes it runs it once over
+   * the image, with the rights to install, and keeps what comes out for every job that asks for the same over the
+   * same image. In the clear, as the image and the hosts are: the node matches on it, and the donor's owner is
+   * shown it whole before the donor takes it. A receiver that does not know it would run the job without: a node
+   * hands such a job only to a donor that says it takes setups.
+   */
+  setup: z.string().min(1).max(MAX_SETUP_CHARS).optional(),
   sandbox: z.enum(SANDBOX_REQUESTS).default('docker'),
   resources: z
     .object({

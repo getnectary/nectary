@@ -7,27 +7,30 @@
 <style>
 :root {
   color-scheme: light dark;
-  --ground: light-dark(#f6f7f5, #14171a);
-  --panel: light-dark(#ffffff, #1c2125);
-  --line: light-dark(#dde1dc, #2e353a);
-  --ink: light-dark(#1b2125, #e6e9e6);
-  --soft: light-dark(#5d686d, #98a3a6);
-  --mark: light-dark(#8a5a00, #f0b541);
-  --mark-ground: light-dark(#fdf3dc, #33290f);
-  --good: light-dark(#1f7a4d, #5fc792);
-  --bad: light-dark(#b3372b, #f0897c);
+  --ground: light-dark(#f4f6ee, #0e100c);
+  --panel: light-dark(#ffffff, #151812);
+  --line: light-dark(#d3d8c6, #2c3225);
+  --ink: light-dark(#161a10, #e9eddf);
+  --soft: light-dark(#566049, #a3ab93);
+  --accent: light-dark(#44600a, #c8f23a);
+  --mark: light-dark(#7a5200, #f0c24a);
+  --mark-ground: light-dark(#fbf1d6, #2b2410);
+  --good: light-dark(#44600a, #c8f23a);
+  --bad: light-dark(#b0301f, #ff7a66);
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 14px/1.55 var(--mono); }
 main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; margin-bottom: 24px; }
-h1 { font-size: 22px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
-h2 { font-size: 15px; margin: 32px 0 8px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-bottom: 24px; }
+header svg { flex: none; }
+h1 { font-size: 20px; line-height: 1.25; margin: 0; overflow-wrap: anywhere; text-transform: lowercase; }
+h2 { font-size: 13px; margin: 32px 0 8px; color: var(--accent); text-transform: lowercase; }
 h2 span { color: var(--soft); font-weight: 400; margin-left: 6px; }
 p { margin: 0; }
 .soft { color: var(--soft); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.panel { background: var(--panel); border: 1px solid var(--line); }
 .row { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 14px 16px; border-top: 1px solid var(--line); align-items: flex-start; }
 .row:first-child { border-top: 0; }
 .what { flex: 1 1 420px; min-width: 0; display: grid; gap: 4px; }
@@ -36,37 +39,43 @@ p { margin: 0; }
 .name i { font-style: normal; font-weight: 400; margin-left: 10px; color: var(--soft); }
 .name .good { color: var(--good); }
 .name .bad { color: var(--bad); }
-.key, .code { font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.key, .code { font: 12.5px/1.5 var(--mono); overflow-wrap: anywhere; }
 .key { color: var(--soft); }
-.code button { font: 13px/1.4 system-ui, sans-serif; min-height: 28px; padding: 2px 10px; margin-left: 8px; }
+.code button { font: 13px/1.4 var(--mono); min-height: 28px; padding: 2px 10px; margin-left: 8px; }
 .odd { color: var(--mark); font-weight: 600; }
-.notice { background: var(--mark-ground); color: var(--mark); border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
+.notice { background: var(--mark-ground); color: var(--mark); padding: 10px 14px; margin: 0 0 16px; }
 .empty { padding: 14px 16px; color: var(--soft); }
-button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); padding: 6px 12px; min-height: 36px; }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 0; background: var(--ground); padding: 6px 12px; min-height: 36px; }
 button { cursor: pointer; white-space: nowrap; }
 button:hover { border-color: var(--soft); }
+form button { background: var(--accent); border-color: var(--accent); color: var(--ground); font-weight: 600; }
 button.sure { background: var(--bad); border-color: var(--bad); color: var(--panel); }
-:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 form input { flex: 1 1 320px; min-width: 0; background: var(--panel); }
 </style>
 </head>
 <body>
 <main>
-  <header><h1 id="title">Nectary node</h1><p class="soft" id="strangers"></p><p class="soft" id="room"></p></header>
+  <header><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1 id="title">Nectary node</h1><p class="soft" id="print"></p><p class="soft" id="strangers"></p><p class="soft" id="room"></p></header>
   <p class="notice" id="notice" role="status" hidden></p>
   <div id="content" hidden>
     <h2>Waiting to be let in<span id="waiting-count"></span></h2>
     <div class="panel" id="waiting"></div>
     <form id="add">
       <input id="add-key" aria-label="Key id" placeholder="ed25519:… the key id that nectary join printed" autocomplete="off" spellcheck="false">
-      <select id="add-role" aria-label="Kind of key"><option value="donor">donor</option><option value="project">project</option></select>
+      <select id="add-role" aria-label="Kind of key"><option value="donor">donor</option><option value="project">queen</option></select>
       <button type="submit">Let in</button>
     </form>
     <h2>Donors<span id="donors-count"></span></h2>
     <div class="panel" id="donors"></div>
-    <h2>Projects<span id="projects-count"></span></h2>
+    <h2>Queens<span id="projects-count"></span></h2>
     <div class="panel" id="projects"></div>
+    <form id="invite">
+      <input id="invite-name" aria-label="Name of the queen" placeholder="a name for who will send work, such as laptop" autocomplete="off" spellcheck="false">
+      <button type="submit">Invite a queen</button>
+    </form>
+    <div class="panel" id="made" hidden></div>
     <h2>Invitations<span id="invitations-count"></span></h2>
     <div class="panel" id="invitations"></div>
     <h2>Jobs<span id="jobs-count"></span></h2>
@@ -140,11 +149,11 @@ function bytes(count) {
 
 let sure = null;
 
-async function change(action, role, key) {
+async function change(action, role, key, name) {
   sure = null;
   let problem = '';
   try {
-    await call('POST', 'keys', { action, role, key });
+    await call('POST', 'keys', { action, role, key, ...(name === undefined ? {} : { name }) });
   } catch (error) {
     problem = error.message;
   }
@@ -152,7 +161,7 @@ async function change(action, role, key) {
   if (problem !== '') notice(problem);
 }
 
-const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'Let in', () => change('let_in', one.role, one.key));
+const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'Let in', () => change('let_in', one.role, one.key, one.called));
 
 /** Asks once more in place: a slip here stops the work of a machine. */
 function block(role, key) {
@@ -167,25 +176,26 @@ function block(role, key) {
   return element;
 }
 
-/** Those made here, by project: the node knows no token, so this is the only place that can show one, once. */
+/** Those made here, by their id: the node knows no token, so this is the only place that can show one, once. */
 const made = new Map();
 
 const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
-async function invite(project) {
+async function invite(name) {
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
   const id = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
   let problem = '';
   try {
-    await call('POST', 'invitations', { action: 'give', id, project, for_ms: INVITATION_MS });
-    const code = base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, project, token })));
-    made.set(project, { id, text: `nectary join nectary1.${code}` });
+    await call('POST', 'invitations', { action: 'give', id, for_ms: INVITATION_MS, ...(name === '' ? {} : { name }) });
+    const code = base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, token })));
+    made.set(id, { name, text: `nectary join nectary1.${code}` });
   } catch (error) {
     problem = error.message;
   }
   await refresh();
   if (problem !== '') notice(problem);
+  return problem === '';
 }
 
 async function takeBack(id) {
@@ -216,9 +226,11 @@ function copy(text) {
 let state = null;
 const drawn = new Map();
 
+const WORD = { project: 'queen', donor: 'donor' };
+
 /** Draws a part again only when what it says changed, so that a selection in the rest is kept. */
 function part(id, count, items, nothing, row) {
-  at(`${id}-count`).textContent = count;
+  if (count !== null) at(`${id}-count`).textContent = count;
   const rows = items.length === 0 ? [make('p', 'empty', nothing)] : items.map(row);
   const says = rows.map((one) => one.textContent).join('\n');
   if (drawn.get(id) === says) return;
@@ -251,15 +263,17 @@ function draw() {
   const now = state.now_ms;
   const can = state.fixed === null;
   at('title').textContent = state.url;
+  at('print').textContent = state.key_print === undefined ? '' : `Its key, for whoever connects to compare: ${state.key_print}`;
   at('strangers').textContent = `Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${ago(now - state.since_ms)}`;
   at('room').textContent = `Files kept: ${bytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${bytes(state.room.max_bytes)}`}`;
   at('add').hidden = !can;
+  at('invite').hidden = !can;
   at('content').hidden = false;
 
-  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused.' : 'Nobody. A machine that joined with no token shows here until it is let in.', (one) => row([
-    named(one.name, one.taken_out_ms === undefined ? one.role : `${one.role}, blocked ${ago(now - one.taken_out_ms)} ago`, one.taken_out_ms === undefined ? '' : 'bad'),
+  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused.' : 'Nobody. A machine that ran nectary connect shows here until it is let in.', (one) => row([
+    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, `asks to come in as a ${WORD[one.role]}${one.for === undefined ? '' : `, to work for ${one.for}`}${one.taken_out_ms === undefined ? '' : `; blocked ${ago(now - one.taken_out_ms)} ago`}`, one.taken_out_ms === undefined ? '' : 'bad'),
     line(one.key, 'key'),
-    line(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, first ${ago(now - one.first_ms)} ago, last ${ago(now - one.last_ms)} ago. Anyone can ask: compare the key id with the one that machine printed.`),
+    line(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, first ${ago(now - one.first_ms)} ago, last ${ago(now - one.last_ms)} ago. Anyone can ask, and the name is its own word: compare ${one.name} with what that machine printed.`),
   ], can ? letIn(one) : ''));
 
   part('donors', state.donors.length, state.donors, 'None let in.', (one) => row([
@@ -271,23 +285,21 @@ function draw() {
     ...deeds(one.deeds),
   ], can ? block('donor', one.key) : ''));
 
-  for (const [project, { id }] of made) if (!state.invitations.some((one) => one.id === id && one.state === 'open')) made.delete(project);
-  part('projects', state.projects.length, state.projects, 'None let in.', (one) => row([
+  part('projects', state.projects.length, state.projects, 'None yet. Whoever sends work through this node comes in by an invitation from here.', (one) => row([
     named(one.name, `${one.usage.open_jobs} of ${one.usage.max_open_jobs} open jobs, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}, ${one.usage.kept_jobs} of ${one.usage.max_kept_jobs} jobs kept`, ''),
     line(one.key, 'key'),
-    ...(made.has(one.key) ? [
-      line('For one machine, once, within the hour. It is a secret, whoever uses it first gets in, and it is shown only here and now:'),
-      make('div', 'code', made.get(one.key).text, copy(made.get(one.key).text)),
-    ] : []),
-    ...(state.invited_only ? [] : [
-      line('For any machine, each let in by hand:'),
-      make('div', 'code', one.invitation, copy(one.invitation)),
-    ]),
     ...deeds(one.deeds),
-  ], can ? button(`invite ${one.key}`, 'Invite a machine', () => invite(one.key)) : '', can ? block('project', one.key) : ''));
+  ], can ? block('project', one.key) : ''));
 
-  part('invitations', '', state.invitations, 'None given for one machine.', (one) => row([
-    named(one.id.slice(0, 8), `of ${one.of}, ${one.state}`, one.state === 'open' ? 'good' : ''),
+  for (const id of made.keys()) if (!state.invitations.some((one) => one.id === id && one.state === 'open')) made.delete(id);
+  at('made').hidden = made.size === 0;
+  part('made', null, [...made.values()], '', (one) => row([
+    line(`Run this on the machine${one.name === '' ? '' : ` of ${one.name}`} that is to send work, within the hour. It is a secret, whoever uses it first gets in, and it is shown only here and now:`),
+    make('div', 'code', one.text, copy(one.text)),
+  ]));
+
+  part('invitations', '', state.invitations, 'None given.', (one) => row([
+    named(one.name === undefined ? one.id.slice(0, 8) : one.name, `${one.of === undefined ? 'a queen' : `a donor of ${one.of}`}, ${one.state}`, one.state === 'open' ? 'good' : ''),
     line(one.used_ms !== undefined ? `Used ${ago(now - one.used_ms)} ago by ${one.used_by}` : one.state === 'open' ? `Good for ${ago(one.until_ms - now)} more` : `Given ${ago(now - one.given_ms)} ago, never used`),
   ], can && one.state === 'open' ? button(`take-back ${one.id}`, 'Take back', () => takeBack(one.id)) : ''));
 
@@ -319,6 +331,11 @@ at('add').addEventListener('submit', async (event) => {
   if (key === '') return;
   await change('let_in', at('add-role').value, key);
   if (at('notice').hidden) at('add-key').value = '';
+});
+
+at('invite').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (await invite(at('invite-name').value.trim())) at('invite-name').value = '';
 });
 
 if (token === null) notice('This page needs its token: open the address that nectary node page prints on the machine of the node.');

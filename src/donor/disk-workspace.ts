@@ -50,7 +50,7 @@ export interface DiskWorkspacesOptions {
   /** Told once of each job folder that could not be removed, for the donor's log. */
   onProblem?: (text: string) => void;
   /** Hosts the donor's policy lets a job reach, or `any`. A url or git input must be in both this and the job's egress. */
-  egress?: 'any' | string[] | (() => 'any' | string[]);
+  egress?: 'any' | string[] | ((job: Job) => 'any' | string[]);
   /** The git command. Default `git` on PATH. */
   git?: string;
   /**
@@ -102,7 +102,7 @@ export class DiskWorkspaces implements Workspaces {
   private readonly treeHashes = new Map<string, string>();
   /** Inputs being put in place, by hash, with how many jobs are at it: never evicted. */
   private readonly pinned = new Map<string, number>();
-  private readonly egress: () => 'any' | string[];
+  private readonly egress: (job: Job) => 'any' | string[];
   private readonly git: string;
   private readonly rewriteUrl: ((url: string) => string) | null;
   private readonly maxInputBytes: number;
@@ -450,7 +450,7 @@ export class DiskWorkspaces implements Workspaces {
   /** The URL to fetch, once its host is in the job's egress and the donor's. */
   private reachable(job: Job, url: string): string {
     const host = new URL(url).hostname;
-    const egress = this.egress();
+    const egress = this.egress(job);
     const donorAllows = egress === 'any' || egress.includes(host);
     if (!job.needs.egress.includes(host) || !donorAllows) {
       throw new NectaryError('forbidden', `input host ${host} is not in the job's egress and the donor's`, { details: { host } });

@@ -7,6 +7,7 @@ export * from './ledger.ts';
 export * from './donor.ts';
 export { SealedInputs, signResult, type AnyReason, type AnyResultDraft, type Sealing } from './sealed.ts';
 export * from './http-client.ts';
+export { pinnedFetch, readAddress, shownAt, type NodeAddress } from './pinned-fetch.ts';
 export * from './disk-workspace.ts';
 export * from './host-runner.ts';
 export * from './docker-runner.ts';

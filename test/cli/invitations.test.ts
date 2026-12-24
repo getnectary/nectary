@@ -1,13 +1,13 @@
-// Invitations for one machine: a token lets one key in to the node, once and for a time; the project learns
-// which key came by its own, and need not take the node's word.
+// Invitations: a token lets one key in to the node, once and for a time. A project gives those of its donors, and
+// learns which key came by its own with no need to take the node's word; the operator gives those of the projects.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MAX_OPEN_INVITATIONS, stateOf } from '../../src/cli/admitted.ts';
+import { MAX_OPEN_INVITATIONS, parseAdmitted, stateOf } from '../../src/cli/admitted.ts';
 import { proofOf, readCode, secretFor } from '../../src/cli/invitation.ts';
-import { askInvitation } from '../../src/cli/node-page.ts';
+import { askInvitation, stateLines } from '../../src/cli/node-page.ts';
 import { invitationId, joinInput, type Offer } from '../../src/node/index.ts';
-import { toBase64Url, type KeyId } from '../../src/protocol/index.ts';
+import { toBase64Url } from '../../src/protocol/index.ts';
 import { newKeyPair, SeededRandom, T0, type TestKey } from '../../src/testkit/index.ts';
 import { closeAll, refusal, world, type WorldOptions } from './page-world.ts';
 
@@ -26,7 +26,16 @@ async function office(options: WorldOptions = {}) {
   const random = new SeededRandom(87);
   return {
     ...w,
-    ask: (of: KeyId = project.id, forMs = HOUR) => askInvitation(w.access, random, of, forMs),
+    /** As a project asks for one of its donors. */
+    ask: async (of: TestKey = project, forMs = HOUR, name?: string) => {
+      const token = toBase64Url(random.bytes(32));
+      const id = invitationId(token);
+      await w.project(of).invite(id, forMs, name);
+      return { id, token };
+    },
+    /** As the operator asks for one that lets a project in. */
+    askQueen: (name?: string) => askInvitation(w.access, random, HOUR, name),
+    connect: (key: TestKey, token: string) => w.project(key).session.join(token),
     join: (key: TestKey, token: string, proof?: string) => w.donor(key).session.join(token, proof),
     post: (body: unknown) => fetch(`${w.url}/v1/auth/join`, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }),
   };
@@ -61,7 +70,7 @@ describe('a token', () => {
 
   it('is refused past its time, once taken back, and once its project is out of the node', async () => {
     const w = await office();
-    const [late, back, out] = [await w.ask(), await w.ask(project.id, 24 * HOUR), await w.ask(otherProject.id, 24 * HOUR)];
+    const [late, back, out] = [await w.ask(), await w.ask(project, 24 * HOUR), await w.ask(otherProject, 24 * HOUR)];
     await w.clock.advanceAsync(HOUR);
     await expect(w.join(donorA, late.token)).rejects.toThrow('past its time');
     expect(await w.invite({ action: 'take_back', id: back.id })).toEqual({ changed: true });
@@ -123,25 +132,40 @@ describe('a token', () => {
 });
 
 describe('giving them', () => {
-  it('the same one sent twice is one, for the project it was first given for, and only for one the node lets in', async () => {
+  it('the same one sent twice is one, for the project it was first given for, and only a project let in gives any', async () => {
     const w = await office();
-    const give = { action: 'give' as const, id: invitationId('t'), project: project.id, for_ms: HOUR };
-    expect(await w.invite(give)).toEqual({ changed: true });
-    expect(await w.invite({ ...give, for_ms: 5 * HOUR })).toEqual({ changed: false });
-    expect(w.listed().invitations).toEqual([{ id: give.id, project: project.id, given_ms: T0, until_ms: T0 + HOUR }]);
-    await expect(w.invite({ ...give, project: otherProject.id })).rejects.toThrow('another project');
-    await expect(w.ask(donorA.id)).rejects.toThrow('not let in to this node');
-    await expect(w.invite({ ...give, id: invitationId('u'), for_ms: 31 * 24 * HOUR })).rejects.toThrow('for_ms');
+    const id = invitationId('t');
+    await w.project(project).invite(id, HOUR, 'linux');
+    await w.project(project).invite(id, 5 * HOUR);
+    expect(w.listed().invitations).toEqual([{ id, project: project.id, name: 'linux', given_ms: T0, until_ms: T0 + HOUR }]);
+    expect(w.said).toHaveLength(1);
+    await expect(w.project(otherProject).invite(id, HOUR)).rejects.toThrow('somebody else');
+    await expect(w.invite({ action: 'give', id, for_ms: HOUR })).rejects.toThrow('somebody else');
+    await expect(w.ask(donorA)).rejects.toEqual(refusal('forbidden'));
+    for (const [forMs, name] of [[31 * 24 * HOUR, undefined], [HOUR, 'a\u001b[2J'], [HOUR, 'x'.repeat(41)], [HOUR, '']] as const) {
+      await expect(w.project(project).invite(invitationId('u'), forMs, name)).rejects.toEqual(refusal('bad_request'));
+    }
     await expect(w.invite({ action: 'take_back', id: invitationId('u') })).rejects.toThrow('no such invitation');
+    expect(w.listed().invitations).toHaveLength(1);
+  });
+
+  it('a donor gives none, in its own name or with the key of a project it does not have', async () => {
+    const w = await office();
+    await w.join(donorA, (await w.ask()).token);
+    await expect(w.donor(donorA).session.call({ method: 'POST', path: '/v1/invitations', json: { id: invitationId('t'), for_ms: HOUR } })).rejects.toEqual(refusal('forbidden'));
+    expect(w.listed().invitations).toHaveLength(1);
   });
 
   it('there is an end to those not used, and those long over go', async () => {
     const w = await office();
     for (let given = 0; given < MAX_OPEN_INVITATIONS; given += 1) await w.ask();
     await expect(w.ask()).rejects.toThrow('take some back');
+    // One project that gives too many is in nobody else's way.
+    await w.ask(otherProject);
+    await w.askQueen();
     await w.clock.advanceAsync(HOUR);
     await w.ask();
-    expect(w.listed().invitations).toHaveLength(MAX_OPEN_INVITATIONS + 1);
+    expect(w.listed().invitations).toHaveLength(MAX_OPEN_INVITATIONS + 3);
     await w.clock.advanceAsync(31 * 24 * HOUR);
     await w.ask();
     expect(w.listed().invitations.map((one) => stateOf(one, w.clock.nowMs()))).toEqual(['open']);
@@ -156,7 +180,8 @@ describe('giving them', () => {
 
   it('with the keys given as flags there are none, and a token is refused', async () => {
     const w = await office({ flags: true });
-    await expect(w.ask()).rejects.toThrow('--admitted');
+    await expect(w.askQueen()).rejects.toThrow('--admitted');
+    await expect(w.ask()).rejects.toThrow('gives no invitations');
     await expect(w.join(donorA, 'a'.repeat(43))).rejects.toThrow('gives no invitations');
   });
 
@@ -210,32 +235,109 @@ describe('who came by a project’s invitations', () => {
   });
 });
 
+describe('one that lets a project in', () => {
+  const stranger = newKeyPair(keys);
+
+  it('lets one key in as a project and as nothing else, once, by the name it was given for', async () => {
+    const w = await office();
+    const { token } = await w.askQueen('laptop');
+    await w.connect(stranger, token);
+    await w.connect(stranger, token);
+    expect(await w.project(stranger).workers()).toEqual([]);
+    await expect(w.donor(stranger).claim('c1', OFFER)).rejects.toEqual(refusal('forbidden'));
+    await expect(w.connect(donorA, token)).rejects.toThrow('used by another machine');
+    expect(w.listed()).toMatchObject({ projects: [project.id, otherProject.id, stranger.id], donors: [], names: { [stranger.id]: 'laptop' } });
+    expect((await w.state()).projects.at(-1)).toMatchObject({ key: stranger.id, name: 'laptop' });
+    expect(w.said.at(-1)).toContain('queen laptop');
+  });
+
+  it('is called as whoever runs the node said: a name from a project takes the place of none, and is that of one key', async () => {
+    const w = await office();
+    await w.connect(stranger, (await w.askQueen('laptop')).token);
+    // A project invites itself as a donor, by the name of another, and a donor by a name that is taken.
+    await w.join(project, (await w.ask(project, HOUR, 'laptop')).token);
+    await w.join(stranger, (await w.ask(stranger, HOUR, 'boss')).token);
+    await w.join(donorA, (await w.ask(project, HOUR, 'laptop')).token);
+    expect(w.listed().names).toEqual({ [stranger.id]: 'laptop' });
+    // Free again once the key that had it is out.
+    await w.change('block', 'project', stranger.id);
+    await w.change('block', 'donor', stranger.id);
+    await w.join(donorB, (await w.ask(project, HOUR, 'laptop')).token);
+    expect(w.listed().names).toMatchObject({ [donorB.id]: 'laptop' });
+  });
+
+  it('gives access and no more: it has none of the donors of others, and brings its own by itself', async () => {
+    const w = await office();
+    await w.join(donorA, (await w.ask()).token);
+    await w.donor(donorA).claim('a1', OFFER);
+    await w.connect(stranger, (await w.askQueen()).token);
+    expect(await w.project(stranger).workers()).toEqual([]);
+    expect(await w.project(stranger).joined()).toEqual([]);
+    const { id, token } = await w.ask(stranger, HOUR, 'linux');
+    await w.join(donorB, token, proofOf(secretFor(stranger, id), donorB.id));
+    expect(await w.project(stranger).joined()).toEqual([expect.objectContaining({ id, donor: donorB.id })]);
+    expect(await w.project(project).joined()).toEqual([expect.objectContaining({ donor: donorA.id })]);
+    const shown = stateLines(await w.state()).join('\n');
+    expect(shown).toContain(`linux  ${donorB.id}`);
+    expect(shown).toContain('a donor of');
+  });
+
+  it('blocked, it does not come back by the same one', async () => {
+    const w = await office();
+    const { token } = await w.askQueen();
+    await w.connect(stranger, token);
+    await w.change('block', 'project', stranger.id);
+    await expect(w.connect(stranger, token)).rejects.toThrow('taken out since');
+    await expect(w.ask(stranger)).rejects.toEqual(refusal('forbidden'));
+  });
+});
+
 describe('from the page', () => {
-  it('a click makes one, shown once and good for the machine that uses it; another takes it back', async () => {
+  it('a click makes one for a queen, shown once and good for the machine that uses it; another takes it back', async () => {
     const w = await office({ publicUrl: 'https://node.example' });
     const page = await w.browser();
-    /** The code shown with a token, if one is. */
-    const shown = () =>
-      page
-        .at('projects')
-        .all()
-        .filter((one) => one.className === 'code')
-        .map((one) => readCode(String(one.children[0]).replace('nectary join ', '')))
-        .find((code) => code.token !== undefined);
+    /** The code shown, if one is. */
+    const shown = () => {
+      const code = page.at('made').all().find((one) => one.className === 'code');
+      return code === undefined || page.at('made').hidden ? undefined : readCode(String(code.children[0]).replace('nectary join ', ''));
+    };
     expect(shown()).toBeUndefined();
-    await page.at(`invite ${project.id}`).fire('click');
-    const { node, project: of, token } = shown()!;
-    expect({ node, of }).toEqual({ node: 'https://node.example', of: project.id });
-    expect((await w.state()).invitations).toEqual([expect.objectContaining({ id: invitationId(token!), state: 'open', until_ms: T0 + HOUR })]);
-    await w.join(donorA, token!);
+    page.at('invite-name').value = ' laptop ';
+    await page.at('invite').fire('submit');
+    const code = shown()!;
+    expect(code).toEqual({ node: 'https://node.example', token: expect.any(String) });
+    expect((await w.state()).invitations).toEqual([{ id: invitationId(code.token!), name: 'laptop', state: 'open', given_ms: T0, until_ms: T0 + HOUR }]);
+    await w.connect(donorB, code.token!);
     await page.refresh();
     expect(shown()).toBeUndefined();
-    expect(page.at('invitations').textContent).toContain(`by ${donorA.id}`);
+    expect(page.at('invitations').textContent).toContain(`by ${donorB.id}`);
+    expect(page.at('projects').textContent).toContain('laptop');
 
-    await page.at(`invite ${otherProject.id}`).fire('click');
+    page.at('invite-name').value = 'no spaces here';
+    await page.at('invite').fire('submit');
+    expect(shown()).toBeUndefined();
+    expect(page.at('notice').hidden).toBe(false);
+    page.at('invite-name').value = '';
+    await page.at('invite').fire('submit');
     const second = (await w.state()).invitations[0]!;
     await page.at(`take-back ${second.id}`).fire('click');
     expect((await w.state()).invitations[0]).toMatchObject({ id: second.id, state: 'taken back' });
     expect(shown()).toBeUndefined();
+  });
+
+  it('gives none for a donor: only the project it is to work for does', async () => {
+    const w = await office();
+    await expect(w.invite({ action: 'give', id: invitationId('t'), for_ms: HOUR, project: project.id } as never)).rejects.toEqual(expect.objectContaining({ message: expect.stringContaining('project') }));
+    expect(w.listed().invitations).toEqual([]);
+  });
+});
+
+describe('the file of the keys', () => {
+  it('of before, with who came written as a donor, is read as it is; a name that could disturb a screen is refused', () => {
+    const one = { id: invitationId('t'), project: project.id, given_ms: 1, until_ms: 2 };
+    const file = (more: object) => JSON.stringify({ projects: [project.id], donors: [donorA.id], ...more });
+    expect(parseAdmitted(file({ invitations: [{ ...one, used: { donor: donorA.id, at_ms: 1 } }] })).invitations[0]!.used).toEqual({ key: donorA.id, at_ms: 1 });
+    expect(parseAdmitted(file({})).names).toEqual({});
+    expect(() => parseAdmitted(file({ names: { [donorA.id]: 'a\u001b[2J' } }))).toThrow('"names"');
   });
 });

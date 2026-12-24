@@ -35,19 +35,21 @@ function run(name: string, port: number, ...flags: string[]): void {
 async function group(letter: string) {
   const name = `${NAME}-${letter}`;
   const port = await freePort();
-  const url = `http://127.0.0.1:${port}`;
-  run(name, port, '--public-url', url, '--max-gb', '5');
+  const url = `https://127.0.0.1:${port}`;
+  run(name, port, '--own-certificate', '--public-url', url, '--max-gb', '5');
   await expect.poll(() => docker('logs', name), { timeout: 20_000 }).toContain('its page is on');
   const node = (...args: string[]) => docker('exec', name, 'nectary', 'node', ...args);
   const [queen, worker] = [folder(), folder()];
-  const project = keyIn(nectary(queen, ['init', '--node', url]).out);
-  node('let-in', project, '--project');
-  const joined = nectary(worker, ['join', codeIn(node('invite', project)), '--host', '--no-start']);
+  const connected = nectary(queen, ['join', codeIn(docker('exec', name, 'nectary', 'invite', 'queen', `queen-${letter}`))]);
+  expect(connected.code, connected.err).toBe(0);
+  const project = keyIn(connected.out);
+  const joined = nectary(worker, ['join', codeIn(nectary(queen, ['invite', 'donor']).out), '--host', '--no-start']);
   expect(joined.out, joined.err).toContain('the node lets it in');
   const donor = keyIn(joined.out);
-  expect(nectary(queen, ['accept', donor]).code).toBe(0);
   await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/);
   const jobs = (...args: string[]) => nectary(queen, ['jobs', ...args]);
+  // Told of the donor before a job goes to it.
+  expect(jobs('workers').err).toContain('new: donor');
   const job = (...words: string[]): string => {
     const started = jobs('start', '--', ...words);
     expect(started.code, started.err).toBe(0);
@@ -93,7 +95,7 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     docker('rm', a.name);
     run(a.name, a.port);
     await expect.poll(() => docker('logs', a.name), { timeout: 20_000 }).toContain('its page is on');
-    expect(a.shown()).toMatchObject({ url: a.url, projects: [{ key: a.project }], donors: [{ key: a.donor }] });
+    expect(a.shown()).toMatchObject({ url: expect.stringMatching(new RegExp(`^${a.url}#`)), projects: [{ key: a.project }], donors: [{ key: a.donor }] });
     expect(a.jobs('result', ofA).out).toContain('from a');
     const after = a.job('echo', 'again');
     expect(a.jobs('wait', after, '--max-s', '40').code).toBe(0);

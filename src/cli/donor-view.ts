@@ -85,14 +85,15 @@ export interface DonorScreen {
   now_ms: number;
 }
 
+const MARK = { waiting: 'wait', running: 'run', sending: 'run', idle: 'good' } as const;
 const PHASES = { waiting: 'waiting to start', running: 'running', sending: 'sending its result', idle: 'done, kept for a follow-up' } as const;
 
 export function donorLines(view: DonorScreen, size: Size): Line[] {
   const { snapshot, contact, now_ms: now } = view;
   const { policy } = snapshot;
-  const lines: Line[] = [{ text: `nectary donor ${fingerprint(view.id)}`, style: 'title' }];
+  const lines: Line[] = [{ text: `nectary donor ${fingerprint(view.id)}`, style: 'brand' }];
   const since = ago(now - contact.since_ms);
-  if (contact.answers === null) lines.push({ text: `node ${view.node}: connecting for ${since}` });
+  if (contact.answers === null) lines.push({ text: `node ${view.node}: connecting for ${since}`, style: 'wait' });
   else if (contact.answers) lines.push({ text: `node ${view.node}: connected for ${since}`, style: 'good' });
   else lines.push({ text: `node ${view.node}: no answer for ${since}, trying again`, style: 'bad' });
   lines.push({ text: `slots: ${snapshot.free_slots} free of ${policy.slots}   agents: ${policy.adapters.join(', ') || 'none'}` });
@@ -101,7 +102,7 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
     lines.push({ text: `${pausedName(pause)} paused: ${until}`, style: 'bad' });
   }
 
-  lines.push({ text: '' }, { text: 'Projects', style: 'title' });
+  lines.push({ text: '' }, { text: 'Projects', style: 'section' });
   const projects = Object.entries(policy.projects);
   if (projects.length === 0) lines.push({ text: '  none: this donor takes no work', style: 'dim' });
   for (const [project, allowed] of projects) {
@@ -110,7 +111,7 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
     lines.push({ text: `  ${fingerprint(project)}  ${allowed.kinds.join(', ')} on ${allowed.sandboxes.join(', ')}${agent}` });
   }
 
-  lines.push({ text: '' }, { text: 'Jobs', style: 'title' });
+  lines.push({ text: '' }, { text: 'Jobs', style: 'section' });
   if (snapshot.jobs.length === 0) lines.push({ text: '  none now', style: 'dim' });
   const order = ['running', 'waiting', 'sending', 'idle'];
   const jobs = [...snapshot.jobs].sort((a, b) => order.indexOf(a.phase) - order.indexOf(b.phase));
@@ -120,12 +121,12 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
   for (const job of jobs) {
     const quiet = job.phase === 'running' && job.output_at_ms !== null ? `, last output ${ago(now - job.output_at_ms)} ago` : '';
     const turn = job.seq === 0 ? '' : `, follow-up ${job.seq}`;
-    lines.push({ text: `  ${short(job.job_id)}  ${job.kind} for ${fingerprint(job.project)}${turn}: ${PHASES[job.phase]} for ${ago(now - job.since_ms)}${quiet}` });
+    lines.push({ text: `  ${short(job.job_id)}  ${job.kind} for ${fingerprint(job.project)}${turn}: ${PHASES[job.phase]} for ${ago(now - job.since_ms)}${quiet}`, mark: MARK[job.phase] });
     if (job.phase === 'idle') continue;
     const tail = job.tail.split('\n').filter((line) => line.trim() !== '').slice(-Math.min(room, 10));
     for (const line of tail) lines.push({ text: `    | ${line}`, style: 'dim' });
   }
 
-  lines.push({ text: '' }, { text: 'Lately', style: 'title' }, ...view.log.recent(now, Math.max(3, size.height - lines.length - 2)));
+  lines.push({ text: '' }, { text: 'Lately', style: 'section' }, ...view.log.recent(now, Math.max(3, size.height - lines.length - 2)));
   return lines;
 }

@@ -8,6 +8,8 @@ export type Role = 'project' | 'donor';
 export interface Admitted {
   projects: KeyId[];
   donors: KeyId[];
+  /** What whoever runs the node calls some of them. */
+  names?: Record<KeyId, string>;
 }
 
 export class Admission {

@@ -79,6 +79,23 @@ export const OfferSchema = z.object({
   image_notes: z.string().min(1).max(MAX_IMAGE_NOTES).optional(),
   /** Hosts the donor lets a job reach, or `any`. A job needing a host outside it does not fit. */
   egress: z.union([z.literal('any'), z.array(hostname).max(MAX_LIST)]).default([]),
+  /** More hosts for the jobs of one project, besides `egress`: each project is told of its own only. */
+  egress_for: z.record(z.string().refine(isKeyId, 'not a key id'), z.union([z.literal('any'), z.array(hostname).max(MAX_LIST)])).optional(),
+  /** The names of the variables its owner lends to the `command` jobs of one project: each project is told of its own only. */
+  env_for: z.record(z.string().refine(isKeyId, 'not a key id'), z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/)).max(64)).optional(),
+  /**
+   * Per project whose `command` jobs may bring a setup, which ones the donor runs: `any`, or those its owner said
+   * yes to, each by the hash of its text (`setupId`). A project that is not here gets none run: so does a donor of before.
+   */
+  setups_for: z.record(z.string().refine(isKeyId, 'not a key id'), z.union([z.literal('any'), z.array(sha256).max(MAX_LIST)])).optional(),
+  /**
+   * By job id: what the donor's owner let that job alone have, beyond all the rest, after it waited for it.
+   * Hosts, an image and a setup the job itself names, so the node learns nothing from it.
+   */
+  grants: z
+    .record(z.string().regex(/^[0-9a-f]{32}$/), z.object({ egress: z.array(hostname).max(64).optional(), image: z.string().max(512).optional(), setup: sha256.optional() }))
+    .refine((grants) => Object.keys(grants).length <= MAX_LIST, 'too many')
+    .optional(),
 });
 /** What a donor sends: fields with defaults may be left out. */
 export type Offer = z.input<typeof OfferSchema>;

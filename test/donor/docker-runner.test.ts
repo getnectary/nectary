@@ -358,6 +358,28 @@ describe.skipIf(BUSYBOX === null)('docker runner: with the real docker', { timeo
     expect(containersOf(s.dir)).toEqual([]);
   });
 
+  it('runs a setup once, as root over the image, and the job in what it made: not root, and the image closed to it', async () => {
+    const made = () => spawnSync('docker', ['images', '--filter', 'reference=nectary-setup', '--format', '{{.Repository}}:{{.Tag}}'], { encoding: 'utf8' }).stdout.split('\n').filter((tag) => tag !== '');
+    const before = made();
+    const s = setup(policy({ images: [BUSYBOX], projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker'], setups: 'any' } } }), undefined);
+    // Unlike any other, so that an image left by a run before this one is not taken for it.
+    const script = `id -u > /made-by; ls /job 2>/dev/null | wc -l >> /made-by; echo ${sha256Hex(systemRandom.bytes(8))} > /mark`;
+    const look = 'cat /made-by; id -u; touch /made-here 2>/dev/null || echo closed';
+    try {
+      const first = s.run(sh(look, { needs: { setup: script } }));
+      expect(await first.outcome).toMatchObject({ kind: 'exited', code: 0, message: `0\n0\n${process.getuid!()}\nclosed\n` });
+      expect(first.output.join('')).toContain('nectary: running the setup, once');
+      const second = s.run(sh(look, { needs: { setup: script } }));
+      expect(await second.outcome).toMatchObject({ kind: 'exited', code: 0 });
+      expect(second.output.join('')).not.toContain('running the setup');
+      expect(await s.run(sh('true', { needs: { setup: 'echo no such luck; exit 7' } })).outcome).toMatchObject({ kind: 'crashed', reason: 'command_exit_nonzero', error: expect.stringContaining('code 7') });
+      expect(made().filter((tag) => !before.includes(tag))).toHaveLength(1);
+      expect(containersOf(s.dir)).toEqual([]);
+    } finally {
+      for (const tag of made().filter((each) => !before.includes(each))) spawnSync('docker', ['image', 'rm', tag], { stdio: 'ignore' });
+    }
+  });
+
   it('sees neither the donor\'s files, nor its environment, nor a network, and is not root', async () => {
     const s = setup(rules(), undefined);
     const r = s.run(sh(`ls ${process.cwd()} 2>&1; ls /sys/class/net; id -u; env | cut -d= -f1 | sort | tr '\\n' ' '; grep CapEff /proc/self/status`));

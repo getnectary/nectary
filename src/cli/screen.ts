@@ -6,10 +6,13 @@
 
 import { duration, printable } from '../bridge/index.ts';
 import type { Clock } from '../ports.ts';
+import { depthOf, paintLine, type Depth, type Mark, type Style } from './look.ts';
 
 export interface Line {
   text: string;
-  style?: 'title' | 'dim' | 'good' | 'bad';
+  style?: Style;
+  /** Drawn in the margin of a row that starts with two spaces: how the thing on it is. */
+  mark?: Mark;
 }
 
 export interface Size {
@@ -23,7 +26,6 @@ export interface Terminal {
 }
 
 export const REDRAW_EVERY_MS = 1_000;
-const STYLES = { title: '1', dim: '2', good: '32', bad: '31' } as const;
 
 /** Cut to the width, with an ellipsis; nothing in it can move the cursor. */
 export function fit(text: string, width: number): string {
@@ -43,9 +45,11 @@ export class Screen {
   private readonly terminal: Terminal;
   private readonly clock: Clock;
   private readonly render: (size: Size) => Line[];
+  private readonly depth: Depth;
   private cancel: (() => void) | null = null;
 
-  constructor(terminal: Terminal, clock: Clock, render: (size: Size) => Line[]) {
+  constructor(terminal: Terminal, clock: Clock, render: (size: Size) => Line[], depth: Depth = 'basic') {
+    this.depth = depth;
     this.terminal = terminal;
     this.clock = clock;
     this.render = render;
@@ -72,7 +76,7 @@ export class Screen {
   private draw(): void {
     const size = this.terminal.size();
     const body = layout(this.render(size), size)
-      .map(({ text, style }) => (style === undefined ? text : `\x1b[${STYLES[style]}m${text}\x1b[0m`))
+      .map((line) => paintLine(line, this.depth))
       .join('\x1b[K\r\n');
     this.terminal.write(`\x1b[H${body}\x1b[K\x1b[J`);
   }
@@ -145,7 +149,7 @@ export function openLive(clock: Clock, plain: boolean): Live {
         write: (text) => void process.stdout.write(text),
         size: () => ({ width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 }),
       };
-      screen = new Screen(terminal, clock, render);
+      screen = new Screen(terminal, clock, render, depthOf(process.env));
       // However the process ends, the terminal is given back.
       process.on('exit', stop);
       screen.start();

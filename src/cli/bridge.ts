@@ -11,7 +11,8 @@
 import { resolve } from 'node:path';
 import { serveMcp } from '../bridge/index.ts';
 import { flags, isMain, onSignal, type Options } from './common.ts';
-import { DEFAULT_DIR, openBridge } from './project.ts';
+import { openBridge } from './project.ts';
+import { DEFAULT_DIR } from './project-dir.ts';
 
 export const OPTIONS = {
   node: { type: 'string', value: '<url>', help: 'the node to work through; if not given, the one saved in --dir' },

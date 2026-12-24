@@ -67,7 +67,7 @@ describe('Jobs: what the project reads back', () => {
     node.leases.claim(donor.id, 'c1', offer([projectA.id], { free_slots: 2 })).lease;
     node.leases.claim(otherDonor.id, 'c2', offer([projectB.id])).lease;
     expect(node.jobs.workers(projectA.id)).toEqual([
-      { donor: donor.id, online: true, last_seen_ms: T0, free_slots: 2, kinds: ['agent'], adapters: ['fake'], paused: [], resources: {} },
+      { donor: donor.id, online: true, last_seen_ms: T0, free_slots: 2, kinds: ['agent'], adapters: ['fake'], paused: [], resources: {}, egress: [] },
     ]);
     clock.advance(60_001);
     expect(node.jobs.workers(projectA.id)[0]?.online).toBe(false);

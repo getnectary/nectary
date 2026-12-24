@@ -3,6 +3,8 @@
 //
 // Only what was pulled here for such a job is ever removed: the file beside the cache says which those are.
 // An image the owner had already, or lists in the policy, is the owner's.
+//
+// The images made here from a job's setup are kept the same way: counted with those pulled, and removed with them.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -87,11 +89,53 @@ export class GuestImages {
   }
 
   /** Puts the image on this machine and holds it until `release`, which must follow whatever the answer. */
-  async take(image: string, call: DockerCall, say: (line: string) => void): Promise<Taken> {
+  take(image: string, call: DockerCall, say: (line: string) => void): Promise<Taken> {
     const key = fullImageName(image);
+    return this.held(key, () => this.get(image, key, call, say));
+  }
+
+  /**
+   * An image made on this machine from a job's setup, under `tag`: held until `release`, which must follow whatever
+   * the answer. `make` is called when it is not here, and says why when it could not make it.
+   */
+  made(tag: string, make: () => Promise<Taken | null>, call: DockerCall): Promise<Taken> {
+    const key = fullImageName(tag);
+    return this.held(key, () => this.build(tag, key, make, call));
+  }
+
+  private async build(tag: string, key: string, make: () => Promise<Taken | null>, call: DockerCall): Promise<Taken> {
+    await this.removing.get(key);
+    const known = this.refused.get(key);
+    if (known !== undefined) return { kind: 'refused', why: known };
+    const here = (await call(['image', 'inspect', '--format', '{{.Id}}', tag])).code === 0;
+    if (here && this.pulled.get(key)?.measured === true) return { kind: 'ready', volumes: [] };
+    if (!here) {
+      // Before it is made: a donor that dies in the middle still knows the image is of its making.
+      this.note(key, 0, false);
+      const failed = await make();
+      if (failed !== null) {
+        this.forget(key);
+        return failed;
+      }
+    }
+    const max = this.policy().max_image_bytes ?? DEFAULT_MAX_IMAGE_BYTES;
+    const said = (await this.docker(['image', 'inspect', '--format', '{{.Size}}', tag])).stdout.trim();
+    const bytes = /^[1-9]\d*$/.test(said) ? Number(said) : null;
+    const why = bytes === null ? 'this donor could not measure what the setup made on its disk, so it does not run in it' : bytes > max ? `what the setup makes takes ${bytes} bytes and this donor takes images of at most ${max}` : null;
+    if (why !== null) {
+      this.refused.set(key, why);
+      return { kind: 'refused', why };
+    }
+    this.note(key, bytes!, true);
+    await this.trim();
+    return { kind: 'ready', volumes: [] };
+  }
+
+  /** One job at a time gets each image, and each that asks holds it. */
+  private async held(key: string, get: () => Promise<Taken>): Promise<Taken> {
     this.uses.set(key, (this.uses.get(key) ?? 0) + 1);
     const before = this.getting.get(key) ?? Promise.resolve();
-    const mine = before.then(() => this.get(image, key, call, say));
+    const mine = before.then(get);
     const settled = mine.catch(() => undefined);
     this.getting.set(key, settled);
     try {

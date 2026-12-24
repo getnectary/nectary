@@ -13,7 +13,7 @@ import type { Clock } from '../ports.ts';
 import { Admission } from './admission.ts';
 import { DEFAULT_LEASE_MS, type LeaseOptions } from './leases.ts';
 import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecycle.ts';
-import { waiting, type Waiting } from './matching.ts';
+import { reachOf, setupsOf, waiting, type Waiting } from './matching.ts';
 import { DEFAULT_MAX_KEPT_JOBS, DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectBytes, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
@@ -83,8 +83,14 @@ export interface WorkerInfo {
   models?: Record<string, string | string[]>;
   /** This project's `command` jobs may name any public image there. */
   any_image?: true;
+  /** It runs the setup a `command` job of this project brings: `any` of them, or `ask`, once its owner has read it and said yes. */
+  setup?: 'any' | 'ask';
   /** What its default image carries, as it declares it. */
   image_notes?: string;
+  /** The hosts a job may reach from there; a job that needs another does not go to it. */
+  egress: 'any' | string[];
+  /** The names of the variables this project's `command` jobs find there: lent by its owner, their values never leave it. */
+  env?: string[];
 }
 
 /** What a project takes of the node, each with the most it may. */
@@ -384,7 +390,10 @@ export class Jobs {
         ...(known.offer.agent_tools?.[project] === undefined ? {} : { agent_tools: [...known.offer.agent_tools[project]] }),
         ...(known.offer.models === undefined ? {} : { models: { ...known.offer.models } }),
         ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
+        ...(setupsOf(known.offer, project) === null ? {} : { setup: setupsOf(known.offer, project)! }),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
+        egress: reachOf(known.offer, project),
+        ...(known.offer.env_for?.[project] === undefined ? {} : { env: [...known.offer.env_for[project]] }),
       }));
   }
 

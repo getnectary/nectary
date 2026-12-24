@@ -13,6 +13,7 @@ import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import { asNectaryError, ERROR_CODES, errorToWire, isKeyId, NectaryError, utf8, type KeyId } from '../protocol/index.ts';
 import { parseJson, readBody, send, target } from './http-common.ts';
+import { MAX_INVITATION_MS, NAME } from './invitations.ts';
 import { isLoopback } from './loopback.ts';
 import { parseWire } from './wire.ts';
 
@@ -20,23 +21,25 @@ const MAX_BODY_BYTES = 4 * 1024;
 const BODY_MS = 10_000;
 const MAX_CONNECTIONS = 50;
 
-const ChangeSchema = z.object({ action: z.enum(['let_in', 'block']), role: z.enum(['project', 'donor']), key: z.custom<KeyId>(isKeyId, 'not a key id') });
+/** `name`: what a key that is let in is called from now on, if it has no name and no other key has that one. */
+const ChangeSchema = z.object({ action: z.enum(['let_in', 'block']), role: z.enum(['project', 'donor']), key: z.custom<KeyId>(isKeyId, 'not a key id'), name: z.string().regex(NAME).optional() });
 /** Lets a key in, or takes it out. */
 export type KeyChange = z.infer<typeof ChangeSchema>;
 
-/** The longest an invitation may be good for. */
-export const MAX_INVITATION_MS = 30 * 24 * 3_600_000;
 const InviteSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('give'),
-    /** `invitationId` of the token, which stays with who gives it. Sent twice, it is one invitation. */
-    id: z.string().regex(/^[0-9a-f]{64}$/),
-    project: z.custom<KeyId>(isKeyId, 'not a key id'),
-    for_ms: z.number().int().min(1).max(MAX_INVITATION_MS),
-  }),
+  z
+    .object({
+      action: z.literal('give'),
+      /** `invitationId` of the token, which stays with who gives it. Sent twice, it is one invitation. */
+      id: z.string().regex(/^[0-9a-f]{64}$/),
+      for_ms: z.number().int().min(1).max(MAX_INVITATION_MS),
+      name: z.string().regex(NAME).optional(),
+    })
+    // One asked for a donor must not come out as one that lets a project in.
+    .strict(),
   z.object({ action: z.literal('take_back'), id: z.string().regex(/^[0-9a-f]{64}$/) }),
 ]);
-/** Gives an invitation for one machine, or takes back one not used yet. */
+/** Gives an invitation that lets a project in, or takes back any that is not used yet. */
 export type InvitationChange = z.infer<typeof InviteSchema>;
 
 export interface PageOptions {
@@ -52,12 +55,32 @@ export interface PageOptions {
   inContainer?: boolean;
 }
 
-export class PageServer {
-  private readonly options: PageOptions;
+/** What a call to a page is answered with: JSON, or the bytes of a file. */
+export type PageAnswer = { type: string; body: string | Uint8Array };
+
+/** A call that came with the token: what its address asks beyond the path, and its body as JSON. */
+export interface PageAsk {
+  query: URLSearchParams;
+  body(): Promise<unknown>;
+}
+
+export interface LocalPageOptions {
+  /** One file of HTML, its style and its script inside: nothing else is loaded. */
+  html: string;
+  token: string;
+  /** Answers `call` ("GET /state"), which had the token; undefined: the page has no such call. */
+  call: (call: string, ask: PageAsk) => Promise<PageAnswer | undefined>;
+  /** What it listens on is a container's own network, and may be any address of it. */
+  inContainer?: boolean;
+}
+
+/** A page for whoever sits at this machine, and the calls behind it: loopback, a token, one file. */
+export class LocalPage {
+  private readonly options: LocalPageOptions;
   private readonly headers: Record<string, string>;
   private server: Server | null = null;
 
-  constructor(options: PageOptions) {
+  constructor(options: LocalPageOptions) {
     this.options = options;
     this.headers = {
       'cache-control': 'no-store',
@@ -97,7 +120,7 @@ export class PageServer {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const { type, body } = await this.answer(req);
-      send(res, 200, type, utf8(body), this.headers);
+      send(res, 200, type, typeof body === 'string' ? utf8(body) : body, this.headers);
     } catch (thrown) {
       // Told in full, unlike on the other listener: who has the token runs the node.
       const error = asNectaryError(thrown);
@@ -106,21 +129,15 @@ export class PageServer {
     if (!req.complete) req.destroy();
   }
 
-  private async answer(req: IncomingMessage): Promise<{ type: string; body: string }> {
+  private async answer(req: IncomingMessage): Promise<PageAnswer> {
     mustBeFromHere(req);
-    const call = `${req.method ?? ''} ${target(req.url ?? '/').pathname}`;
+    const { pathname, searchParams } = target(req.url ?? '/');
+    const call = `${req.method ?? ''} ${pathname}`;
     if (call === 'GET /') return { type: 'text/html; charset=utf-8', body: this.options.html };
     this.mustHaveToken(req);
-    if (call === 'GET /state') return json(this.options.state());
-    if (call === 'POST /keys') {
-      const change = parseWire(ChangeSchema, 'change', parseJson(await readBody(req, MAX_BODY_BYTES, BODY_MS)));
-      return json({ changed: this.options.change(change) });
-    }
-    if (call === 'POST /invitations') {
-      const change = parseWire(InviteSchema, 'invitation', parseJson(await readBody(req, MAX_BODY_BYTES, BODY_MS)));
-      return json({ changed: this.options.invite(change) });
-    }
-    throw new NectaryError('not_found', `nothing at ${call}`);
+    const answer = await this.options.call(call, { query: searchParams, body: async () => parseJson(await readBody(req, MAX_BODY_BYTES, BODY_MS)) });
+    if (answer === undefined) throw new NectaryError('not_found', `nothing at ${call}`);
+    return answer;
   }
 
   private mustHaveToken(req: IncomingMessage): void {
@@ -132,7 +149,24 @@ export class PageServer {
   }
 }
 
-const json = (value: unknown): { type: string; body: string } => ({ type: 'application/json', body: JSON.stringify(value) });
+/** The page of a node: who is let in, and the calls that change it. */
+export class PageServer extends LocalPage {
+  constructor(options: PageOptions) {
+    super({
+      html: options.html,
+      token: options.token,
+      ...(options.inContainer === undefined ? {} : { inContainer: options.inContainer }),
+      call: async (call, ask) => {
+        if (call === 'GET /state') return pageJson(options.state());
+        if (call === 'POST /keys') return pageJson({ changed: options.change(parseWire(ChangeSchema, 'change', await ask.body())) });
+        if (call === 'POST /invitations') return pageJson({ changed: options.invite(parseWire(InviteSchema, 'invitation', await ask.body())) });
+        return undefined;
+      },
+    });
+  }
+}
+
+export const pageJson = (value: unknown): PageAnswer => ({ type: 'application/json', body: JSON.stringify(value) });
 
 const digest = (text: string): Buffer => createHash('sha256').update(text).digest();
 

@@ -22,12 +22,17 @@ export function folder(): string {
   return dir;
 }
 
-/** A docker that answers, or one that does not: the outcome must not depend on this machine's. */
+/**
+ * A docker that answers, or one that does not: the outcome must not depend on this machine's. And a Claude Code
+ * that only writes down what it is told, in `claude.txt`: that of whoever runs the tests is not to be changed.
+ */
 function env(home: string, docker = false) {
   const bin = join(home, 'bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'docker'), docker ? '#!/bin/sh\necho 29.0.0 linux\n' : '#!/bin/sh\necho no daemon >&2\nexit 1\n');
   chmodSync(join(bin, 'docker'), 0o755);
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\n[ -e '${home}/claude.txt' ] && { echo "MCP server $3 already exists in user config" >&2; exit 1; }\necho "$@" > '${home}/claude.txt'\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
   return { ...process.env, NECTARY_HOME: home, PATH: `${bin}:${process.env.PATH}` };
 }
 

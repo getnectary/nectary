@@ -30,9 +30,10 @@ import {
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { Admitted, Role } from './admission.ts';
+import type { Asked } from './conduct.ts';
 import { PIECE_BYTES, type Pieces } from './blob.ts';
 import { parseJson, readBody, send, target } from './http-common.ts';
-import { invitationId, joinInput, type Invitations } from './invitations.ts';
+import { invitationId, joinInput, MAX_INVITATION_MS, NAME, type Invitations } from './invitations.ts';
 import { isLoopback } from './loopback.ts';
 import type { Node } from './node.ts';
 import type { BlobIntake } from './quota.ts';
@@ -123,11 +124,13 @@ interface Session {
 
 
 const RoleSchema = z.enum(['project', 'donor']);
-const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema });
+/** `name`, `for`: what one that is not let in yet tells whoever runs the node, to be known by. */
+const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema, name: z.string().regex(NAME).optional(), for: z.string().regex(NAME).optional() });
 const SessionBody = ChallengeBody.extend({ nonce: z.string().min(1).max(128), sig: z.string().min(1).max(256) });
 /** 32 random bytes, or a SHA-256, as base64url. */
 const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const JoinBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), token: secret, sig: z.string().min(1).max(256), proof: secret.optional() });
+const InvitationBody = z.object({ id: z.string().regex(/^[0-9a-f]{64}$/), for_ms: z.number().int().min(1).max(MAX_INVITATION_MS), name: z.string().regex(NAME).optional() });
 /** `wait_s`: how long the claim may be held when there is nothing for it. A donor of before sends none, and is answered at once. */
 const ClaimBody = z.object({ claim_id: z.unknown(), offer: z.unknown(), wait_s: z.number().min(0).max(86_400).default(0) });
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -159,6 +162,7 @@ export class NodeServer {
   private readonly random: Random;
   private projects: Set<KeyId>;
   private donors: Set<KeyId>;
+  private names: Record<KeyId, string>;
   private readonly sessionMs: number;
   private readonly maxBlobBytes: number;
   /**
@@ -205,6 +209,7 @@ export class NodeServer {
     this.random = options.random;
     this.projects = new Set(options.admitted.projects);
     this.donors = new Set(options.admitted.donors);
+    this.names = { ...options.admitted.names };
     this.sessionMs = options.sessionMs ?? DEFAULT_SESSION_MS;
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
     this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
@@ -225,6 +230,7 @@ export class NodeServer {
   admit(admitted: Admitted): void {
     this.projects = new Set(admitted.projects);
     this.donors = new Set(admitted.donors);
+    this.names = { ...admitted.names };
     for (const [token, { key, role }] of this.sessions) if (!this.isAdmitted(key, role)) this.sessions.delete(token);
   }
 
@@ -374,8 +380,8 @@ export class NodeServer {
   // ---- sessions ----------------------------------------------------------------------------------
 
   private challenge(raw: unknown): { nonce: string; expires_at_ms: number } {
-    const { key, role } = parseWire(ChallengeBody, 'challenge', raw);
-    this.mustBeLetIn(key, role);
+    const { key, role, name, for: whom } = parseWire(ChallengeBody, 'challenge', raw);
+    this.mustBeLetIn(key, role, { name, for: whom });
     const until_ms = this.clock.nowMs() + CHALLENGE_MS;
     const id = toBase64Url(this.random.bytes(16));
     return { nonce: `${id}.${until_ms}.${toBase64Url(this.mark(key, role, id, until_ms))}`, expires_at_ms: until_ms };
@@ -408,7 +414,7 @@ export class NodeServer {
   }
 
   /**
-   * Lets a donor's key in by an invitation. The token comes first: one that is not good costs a hash and a
+   * Lets a key in by an invitation, as what the invitation is for. The token comes first: one that is not good costs a hash and a
    * look at a list, and only its holder is told more of it than that.
    */
   private join(raw: unknown): { let_in: true } {
@@ -465,11 +471,13 @@ export class NodeServer {
   }
 
   /** As `mustBeAdmitted`, for one that asks for a session: whoever runs the node is shown the key. */
-  private mustBeLetIn(key: KeyId, role: Role): void {
-    if (!this.isAdmitted(key, role)) {
-      if (this.invitedOnly) this.node.conduct.refused();
-      else this.node.conduct.turnAway(key, role);
+  private mustBeLetIn(key: KeyId, role: Role, asked: Asked = {}): void {
+    if (this.isAdmitted(key, role)) return;
+    if (this.invitedOnly) {
+      this.node.conduct.refused();
+      throw new NectaryError('forbidden', `this key is not admitted as a ${role}, and this node lets in by invitation only`, { details: { invited_only: true } });
     }
+    this.node.conduct.turnAway(key, role, asked);
     this.mustBeAdmitted(key, role);
   }
 
@@ -567,6 +575,31 @@ export class NodeServer {
         path: /^\/v1\/joined$/,
         role: 'project',
         handle: ({ session }) => ({ json: this.invitations?.joined(session.key) ?? [] }),
+      },
+      {
+        method: 'POST',
+        path: /^\/v1\/invitations$/,
+        role: 'project',
+        handle: async ({ session, body }) => {
+          const { name, ...asked } = parseWire(InvitationBody, 'invitation', await body());
+          if (this.invitations === null) throw new NectaryError('forbidden', 'this node gives no invitations');
+          this.invitations.give({ ...asked, project: session.key, ...(name === undefined ? {} : { name }) });
+          return { json: { given: true } };
+        },
+      },
+      {
+        // For a donor to find whom its owner said it is to work for. The names are the node's word: the donor's owner checks the key.
+        method: 'GET',
+        path: /^\/v1\/queens$/,
+        role: 'donor',
+        handle: () => ({ json: [...this.projects].map((key) => ({ key, ...(this.names[key] === undefined ? {} : { name: this.names[key] }) })) }),
+      },
+      {
+        // For the owner of a donor: the jobs that wait for hosts or an image it does not give, and whose they are.
+        method: 'GET',
+        path: /^\/v1\/asks$/,
+        role: 'donor',
+        handle: ({ session }) => ({ json: leases().asks(session.key).map((ask) => ({ ...ask, ...(this.names[ask.project] === undefined ? {} : { queen: this.names[ask.project] }) })) }),
       },
       {
         method: 'PUT',

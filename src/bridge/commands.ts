@@ -48,6 +48,7 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   aside                               entries of the journal the bridge could not check, and why
   aside --remove <id>|--all           take them out of the journal for good
   line                                the same for a status line: nothing when none is open
+  page [--port <n>]                   a page on this machine with every job, its timeline, output and files
 
 Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --donor <id>, --key <file>
 wait exits 0 done, 1 failed, 3 lost, 4 expired, 5 cancelled, 6 closed, 7 still going after --max-s; 2 is an error
@@ -82,6 +83,24 @@ export interface CommandIo {
   err(text: string): void;
   /** The text of a file, or of stdin for `-`. */
   read(path: string): Promise<string>;
+  /** For a person at a terminal. Without it, the plain lines a program reads: an agent, a pipe, a log. */
+  face?: Face;
+}
+
+/**
+ * How the words of the commands are shown to a person: the same words, with a mark for each state and
+ * what matters less set back. Never used with `--json`.
+ */
+export interface Face {
+  open(jobs: OpenJob[]): string;
+  /** A job's state and what the bridge says of it, on one line. */
+  state(state: JobState, words: string): string;
+  /** How a result ended, and its summary. */
+  ended(done: boolean, words: string): string;
+  /** A time mark, a size, what another wrote: beside the point of the line. */
+  dim(text: string): string;
+  /** What names the lines under it. */
+  head(text: string): string;
 }
 
 /** Runs one command and returns its exit code. `argv`: the words after `--`, for `start`. */
@@ -102,6 +121,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         expect(args, []);
         const started = await call<Started>('start', await startArgs(flags, argv, io));
         // To stderr: stdout is the job id and nothing else, for a script to take.
+        if (!json) io.err(joinedWords(started.joined));
         if (!json && started.skipped !== undefined) io.err(skippedWords(started.skipped));
         if (!json && started.withheld !== undefined) io.err(`never sent, the bridge's own:\n${started.withheld.map((path) => `  ${printable(path)}\n`).join('')}`);
         if (!json && started.unmatched_exclude !== undefined) {
@@ -115,7 +135,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
       }
       case 'status': {
         expect(args, ['job']);
-        return show(await call<JobView>('status', { job_id: args[0] }), viewWords);
+        return show(await call<JobView>('status', { job_id: args[0] }), (view) => viewWords(view, io.face));
       }
       case 'logs': {
         expect(args, ['job']);
@@ -125,7 +145,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
       }
       case 'result': {
         expect(args, ['job']);
-        return show(await call<ResultView>('result', { job_id: args[0] }), resultWords);
+        return show(await call<ResultView>('result', { job_id: args[0] }), (result) => resultWords(result, io.face));
       }
       case 'get': {
         expect(args, ['job', 'file']);
@@ -144,15 +164,18 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
       }
       case 'stop': {
         expect(args, ['job']);
-        return show(await call<JobView>('stop', { job_id: args[0], ...(flags.reason === undefined ? {} : { reason: flags.reason }) }), viewWords);
+        return show(await call<JobView>('stop', { job_id: args[0], ...(flags.reason === undefined ? {} : { reason: flags.reason }) }), (view) => viewWords(view, io.face));
       }
       case 'close': {
         expect(args, ['job']);
-        return show(await call<JobView>('close', { job_id: args[0] }), viewWords);
+        return show(await call<JobView>('close', { job_id: args[0] }), (view) => viewWords(view, io.face));
       }
       case 'workers': {
         expect(args, []);
-        return show(await call<{ workers: WorkerView[] }>('workers', {}), (value) =>
+        const listed = await call<{ joined?: string[]; asking?: Array<{ key: string; online: boolean; accept: string }>; workers: WorkerView[] }>('workers', {});
+        if (!json) io.err(joinedWords(listed.joined));
+        if (!json) io.err((listed.asking ?? []).map((one) => `asks to work for you: donor ${oneLine(one.key)}${one.online ? '' : ', offline now'}. If it is the key that machine printed: ${oneLine(one.accept)}\n`).join(''));
+        return show(listed, (value) =>
           value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the donor says: ${oneLine(worker.donor_said)}\n`}`).join(''),
         );
       }
@@ -161,7 +184,7 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
         const { jobs, cut } = await bridge.open();
         // Never a short list taken for the whole one.
         if (!json && cut !== undefined) io.err(`not all of it: ${cut}\n`);
-        return show({ jobs, ...(cut === undefined ? {} : { cut }) }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : openWords(value.jobs)));
+        return show({ jobs, ...(cut === undefined ? {} : { cut }) }, (value) => (value.jobs.length === 0 ? 'no job waits or runs\n' : io.face === undefined ? openWords(value.jobs) : io.face.open(value.jobs)));
       }
       case 'aside': {
         expect(args, []);
@@ -195,11 +218,14 @@ export async function runCommand(bridge: Bridge, words: string[], flags: Command
 async function follow(bridge: Bridge, first: string, maxMs: number | null, json: boolean, io: CommandIo): Promise<number> {
   const from = io.clock.nowMs();
   const say = (text: string): void => (json ? io.err(text) : io.out(text));
+  // With --json the lines go to stderr, for whoever reads the answer: plain.
+  const face = json ? undefined : io.face;
   const left = (): number => (maxMs === null ? Infinity : maxMs - (io.clock.nowMs() - from));
   let saidAt = from;
   const note = (text: string): void => {
     saidAt = io.clock.nowMs();
-    say(`[+${duration(roundSecond(saidAt - from))}] ${text}\n`);
+    const mark = `[+${duration(roundSecond(saidAt - from))}]`;
+    say(`${face?.dim(mark) ?? mark} ${text}\n`);
   };
 
   let jobId = first;
@@ -233,11 +259,14 @@ async function follow(bridge: Bridge, first: string, maxMs: number | null, json:
     const lines = logs === null ? output.rest() : output.next(logs.tail);
     if (lines.length > 0) {
       saidAt = io.clock.nowMs();
-      say(lines.map((line) => `  | ${line}\n`).join(''));
+      say(lines.map((line) => `  ${face?.dim('|') ?? '|'} ${line}\n`).join(''));
     }
 
     const state = `${run} ${view.state} ${view.reason ?? ''}`;
-    if (state !== shown || io.clock.nowMs() - saidAt >= STILL_EVERY_MS) note(`${view.state}: ${oneLine(view.summary)}${saidWords(view, ' ')}`.trimEnd());
+    if (state !== shown || io.clock.nowMs() - saidAt >= STILL_EVERY_MS) {
+      const words = `${oneLine(view.summary)}${saidWords(view, ' ', face)}`.trimEnd();
+      note(face === undefined ? `${view.state}: ${words}` : face.state(view.state, words));
+    }
     shown = state;
 
     if (view.settled && view.restarted_as !== undefined) {
@@ -310,11 +339,14 @@ function roundSecond(ms: number): number {
 
 interface Started {
   job_id: string;
+  joined?: string[];
   sent?: Array<{ to: string; files: number; bytes: number }>;
   skipped?: { count: number; first: string[] };
   withheld?: string[];
   unmatched_exclude?: string[];
 }
+
+const joinedWords = (joined: string[] = []): string => joined.map((one) => `new: ${one}\n`).join('');
 
 function skippedWords({ count, first }: NonNullable<Started['skipped']>): string {
   const more = count > first.length ? `and ${count - first.length} more: ${count} in all\n` : '';
@@ -386,15 +418,17 @@ function usage(message: string): NectaryError {
 
 // ---- words ---------------------------------------------------------------------------------------
 
-function viewWords(view: JobView): string {
+function viewWords(view: JobView, face?: Face): string {
   const next = view.restarted_as === undefined ? '' : `carried on as job ${view.restarted_as}\n`;
-  return `${view.state}: ${oneLine(view.summary)}\n${saidWords(view, '\n')}${next}`;
+  const first = face === undefined ? `${view.state}: ${oneLine(view.summary)}` : face.state(view.state, oneLine(view.summary));
+  return `${first}\n${saidWords(view, '\n', face)}${next}`;
 }
 
 /** What others wrote about the job, each named for who wrote it. */
-function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string): string {
-  const donor = view.donor_said === undefined ? '' : `  the donor says: ${oneLine(view.donor_said)}${end}`;
-  const node = view.node_said === undefined ? '' : `  the node says: ${oneLine(view.node_said)}${end}`;
+function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string, face?: Face): string {
+  const dim = (text: string): string => face?.dim(text) ?? text;
+  const donor = view.donor_said === undefined ? '' : `  ${dim(`the donor says: ${oneLine(view.donor_said)}`)}${end}`;
+  const node = view.node_said === undefined ? '' : `  ${dim(`the node says: ${oneLine(view.node_said)}`)}${end}`;
   return `${donor}${node}`;
 }
 
@@ -408,14 +442,16 @@ function asideWords(entry: AsideEntry, nowMs: number): string {
   return `${entry.id} job ${entry.job_id ?? '(unknown)'}, left aside ${since} ago: ${oneLine(entry.why)}`;
 }
 
-function resultWords(result: ResultView): string {
-  const files = result.files.map((file) => `  ${oneLine(file.name)}  ${file.size} bytes  ${oneLine(file.sha256).slice(0, 12)}\n`).join('');
+function resultWords(result: ResultView, face?: Face): string {
+  const dim = (text: string): string => face?.dim(text) ?? text;
+  const head = (text: string): string => face?.head(text) ?? text;
+  const files = result.files.map((file) => `  ${oneLine(file.name)}  ${dim(`${file.size} bytes  ${oneLine(file.sha256).slice(0, 12)}`)}\n`).join('');
   const refs = result.refs.map((ref) => `  ${oneLine(JSON.stringify(ref))}\n`).join('');
   return [
-    `${oneLine(result.summary)}\n`,
+    `${face === undefined ? oneLine(result.summary) : face.ended(result.status === 'done', oneLine(result.summary))}\n`,
     result.message.trim() === '' ? '' : `\n${endLine(result.message)}`,
-    files === '' ? '' : `\nFiles:\n${files}`,
-    refs === '' ? '' : `\nRefs:\n${refs}`,
+    files === '' ? '' : `\n${head('Files:')}\n${files}`,
+    refs === '' ? '' : `\n${head('Refs:')}\n${refs}`,
   ].join('');
 }
 

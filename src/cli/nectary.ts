@@ -10,52 +10,126 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFil
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { isKeyId, type KeyId } from '../protocol/index.ts';
+import { fingerprint, isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
 import { fail, loadKey } from './common.ts';
 import { writeCode } from './invitation.ts';
 import type { NodeState } from './node-page.ts';
-import { DEFAULT_DIR } from './project.ts';
-import { accept, firstPolicy, init, invite, joinProject, projectDirFor, secretNote, validity } from './setup.ts';
+import { DEFAULT_DIR } from './project-dir.ts';
+import { accept, allow, connect, firstPolicy, init, invite, isForQueen, joinNode, joinProject, nameIn, projectDirFor, secretNote, validity } from './setup.ts';
 
 const HELP = `Usage: nectary <command> [flags]
 
-  node      the switchboard: jobs come in from projects and go out to donors
-  donor     lends this machine, and the agent CLIs on it, to the projects its policy names
-  bridge    a project's MCP server, for its queen
-  jobs      start, follow and collect a project's jobs; nectary jobs --help
+RUN
+  node      the switchboard: jobs come in from who sends work, the queens,
+            and go out to donors
+  donor     lends this machine, and the agent CLIs on it, to the queens its
+            policy names
+  bridge    the MCP server a queen works through
+  jobs      start, follow and collect jobs; nectary jobs --help
   image     build, save or load the general image of a donor
 
-  init      makes the project of this machine; --here: one for this folder only; --node <url>: a node elsewhere
-  invite    prints the line that one machine joins with: a secret, good once and for an hour;  --valid 30m|8h|3d
-  join      <code>  lends this machine to the project of that code, and starts the donor the first time
-              --host  jobs may run directly on this machine; needed without Docker
-              --agent claude|kimi|codex  lends that agent CLI, with your login; repeatable
-              --any-command  the agent may run any command;  --egress <host>  jobs may reach it; repeatable
-              --no-start  only writes the files
-  accept    lets this project use the machines that joined with its invitations;  <key id>: that one, whatever it joined with
+CONNECT A MACHINE
+  connect <node> [name]
+            this machine sends work through that node, a queen: it asks, and
+            a person at the node lets it in, on its page or with nectary node
+            let-in. <node>: its address, such as 192.168.1.5
+              --here         for this folder only
+              --no-claude    leaves Claude Code alone
+  connect <node> [name] --for <queen>
+            this machine works for that queen, and starts the donor the first
+            time. <queen>: the key that connect printed on her machine, or
+            her name. She takes it with nectary accept
+              --host, --agent, --any-command, --egress, --no-start
+                             as for join, below
+            both:
+              --yes          the key the node shows was compared with what
+                             the node printed
+              --wait 30m|2h  how long it goes on asking, 15m if not given
+  accept <key> [--name <name>]
+            on a queen's machine: sends work to the donor that asked with
+            that key
+  allow [<job> --once|--always [--any-setup]]
+            on a donor's machine: the jobs that wait for hosts, an image or a
+            setup it does not give, and its owner's leave for one
+              --once         that job alone
+              --always       every job of that queen from now on, and with a
+                             setup that one alone
+              --any-setup    with --always, any setup she brings
 
-  node page              prints the address of the page to run the node of this machine from: who is let in, who asks
-                         to be, how each behaves, the invitations, the jobs
-  node show              the same in the terminal;  --json: as the page gets it
-  node let-in <key id>   lets a donor in to the node, or a project with --project
-  node block <key id>    takes it out at once: its sessions end and its jobs go to another
-  node invite <key id>   prints the line that one machine joins the node with, for that project;  --valid as above
-  node take-back <id>    that invitation, not used yet, lets nobody in
+INVITE
+With nobody at the node to let a machine in, a line that does it by itself,
+good once.
+  invite queen [name]
+            where the node runs: prints the line for one machine that is to
+            send work
+  invite donor [name]
+            where a queen is: prints the line for one machine that is to work
+            for it
+              --valid 30m|8h|3d  how long the line is good, an hour if not
+                                 given
+              --take-back <id>   with donor: that invitation brings this
+                                 queen no donor
+  join <code>
+            runs either line, on the machine that was invited: the code says
+            which it is
+            of a queen: this machine sends work through that node, and Claude
+            Code here gets the tools
+              --here         for this folder only
+              --no-claude    leaves Claude Code alone
+            of a donor: lends this machine to the queen that invited it, and
+            starts the donor the first time
+              --host         jobs may run directly on this machine; needed
+                             without Docker
+              --agent claude|kimi|codex
+                             lends that agent CLI, with your login;
+                             repeatable
+              --any-command  the agent may run any command
+              --egress <host>  jobs may reach it; repeatable
+              --no-start     only writes the files
+  init      a queen with no code, on the machine of the node
+              --here         for this folder only
+              --node <url>   a node elsewhere
 
-node, donor and image keep their files in ~/.nectary/node and ~/.nectary/donor (--home <dir> for another place
-than ~/.nectary) and take the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are remembered, in
-node.json and donor.json there: edit the file to take one out. bridge and jobs use .nectary in this folder if it is
-a project, else the one of nectary init, in ~/.nectary/project.
+THE NODE
+  node page
+            prints the address of the page to run the node of this machine
+            from: who is let in, who asks to be, how each behaves, the
+            invitations, the jobs
+  node show
+            the same in the terminal;  --json: as the page gets it
+  node let-in <key>
+            lets in one that asked with nectary connect, by its key in short
+            or its name; with a whole key id, a donor that never asked, or a
+            queen with --project
+  node block <key id>
+            takes it out at once: its sessions end and its jobs go to another
+  node take-back <id>
+            that invitation, not used yet, lets nobody in
 
-Two nodes on one machine, or a donor for two: NECTARY_HOME=<dir>, one for each; it is --home for every command, bridge
-and jobs too. Each node needs a --listen port of its own.
+FILES
+node, donor and image keep their files in ~/.nectary/node and
+~/.nectary/donor (--home <dir> for another place than ~/.nectary) and take
+the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are
+remembered, in node.json and donor.json there: edit the file to take one out.
+bridge and jobs use .nectary in this folder if it is a project, else the one
+of join or init, in ~/.nectary/project.
 
-From nothing: init and node on one machine; for each other one, invite there, join on it, and accept back there.
-A donor, from then on:     nectary donor
-A node:                    nectary node                   lets in the keys that ~/.nectary/node/admitted.json lists
-Its page is on this machine only, ten ports over the node's (--page <host:port> for another, --page off for none).
-From another machine: ssh -L 7080:127.0.0.1:7080 <the node's machine>, and there open what nectary node page prints.
+Two nodes on one machine, or a donor for two: NECTARY_HOME=<dir>, one for
+each; it is --home for every command, bridge and jobs too. Each node needs a
+--listen port of its own.
+
+OTHER MACHINES ON YOUR NETWORK
+  nectary node --listen <address of this machine>:7443
+It makes its own certificate, and the codes carry what is needed to know it:
+there is no file to copy.
+  nectary donor   a donor, from then on
+  nectary node    a node: lets in the keys that ~/.nectary/node/admitted.json
+                  lists
+Its page is on this machine only, ten ports over the node's (--page
+<host:port> for another, --page off for none). From another machine:
+  ssh -L 7080:127.0.0.1:7080 <the node's machine>
+and there open what nectary node page prints.
 `;
 
 type Options = NonNullable<ParseArgsConfig['options']>;
@@ -183,10 +257,11 @@ async function node(argv: string[], home: string): Promise<void> {
   const { values } = settle(argv, join(dir, 'node.json'), {
     options: OPTIONS,
     once: ['plain', 'admitted-every-ms', 'project', 'donor'],
-    paths: ['store', 'admitted', 'tls-cert', 'tls-key', 'page-file'],
+    paths: ['store', 'admitted', 'own-key', 'tls-cert', 'tls-key', 'page-file'],
   });
   values.store ??= join(dir, 'node.db');
   values['page-file'] ??= join(dir, 'page.json');
+  values['own-key'] ??= join(dir, 'tls.key');
   values.page ??= pageBeside(String(values.listen ?? OPTIONS.listen.default));
   const admitted = String((values.admitted ??= join(dir, 'admitted.json')));
   const { project: projects = [], donor: donors = [], ...rest } = values;
@@ -206,36 +281,37 @@ function pageBeside(listen: string): string {
   return `127.0.0.1:${port === 0 || port + 10 > 65_535 ? 0 : port + 10}`;
 }
 
-const TO_RUNNING = ['page', 'show', 'let-in', 'block', 'invite', 'take-back'];
+const TO_RUNNING = ['page', 'show', 'let-in', 'block', 'take-back'];
 
 /** The words after `nectary node` that speak to the node that runs, through its page. */
 async function runningNode([word, ...words]: string[], home: string): Promise<void> {
   const { values, positionals } = (() => {
     try {
-      const options = { project: { type: 'boolean' }, json: { type: 'boolean' }, valid: { type: 'string' } } as const;
+      const options = { project: { type: 'boolean' }, json: { type: 'boolean' } } as const;
       return parseArgs({ args: words, options, strict: true, allowPositionals: true });
     } catch (error) {
       return fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
     }
   })();
-  const { accessOf, askInvitation, callPage, stateLines } = await import('./node-page.ts');
+  const { accessOf, callPage, stateLines, WORD } = await import('./node-page.ts');
   const [given] = positionals;
   const say = (line: string): void => void process.stdout.write(`${line}\n`);
   const key = (): KeyId => (positionals.length === 1 && isKeyId(given) ? given : fail(`nectary node ${word} takes one key id`));
   try {
     const access = accessOf(home) ?? fail(`no node of ${home} has run here with a page: nectary node`);
+    if (word === 'let-in' && positionals.length === 1 && !isKeyId(given)) {
+      // One that asked with nectary connect: by its key in short, or by the name it gave, as what it asked to be.
+      const { waiting } = (await callPage(access)) as NodeState;
+      const found = waiting.filter((one) => one.called === given || (/^[0-9a-f]{6,12}$/.test(given!) && fingerprint(one.key).startsWith(given!)));
+      if (found.length !== 1) fail(found.length === 0 ? `nobody that asks to be let in has the key or the name ${given}: nectary node show lists who asks` : `${given} is more than one of those that ask: give the key, as nectary node show lists it`);
+      const { key: asked, role, called } = found[0]!;
+      await callPage(access, '/keys', { action: 'let_in', role, key: asked, ...(called === undefined ? {} : { name: called }) });
+      return say(`${WORD[role]} ${called === undefined ? '' : `${called}, `}${fingerprint(asked)} is let in`);
+    }
     if (word === 'let-in' || word === 'block') {
       const role = values.project === true ? 'project' : 'donor';
       const { changed } = (await callPage(access, '/keys', { action: word === 'let-in' ? 'let_in' : 'block', role, key: key() })) as { changed: boolean };
-      return say(`${role} ${given} ${changed ? 'is' : 'was already'} ${word === 'let-in' ? 'let in' : 'out'}`);
-    }
-    if (word === 'invite') {
-      const project = key();
-      const forMs = validity(values.valid);
-      const { url } = (await callPage(access)) as NodeState;
-      const { id, token } = await askInvitation(access, systemRandom, project, forMs);
-      process.stderr.write(`${secretNote(forMs)}; to take it back: nectary node take-back ${id.slice(0, 8)}\n`);
-      return say(`nectary join ${writeCode({ node: url, project, token })}`);
+      return say(`${WORD[role]} ${given} ${changed ? 'is' : 'was already'} ${word === 'let-in' ? 'let in' : 'out'}`);
     }
     if (word === 'take-back') {
       const { invitations } = (await callPage(access)) as NodeState;
@@ -254,6 +330,28 @@ async function runningNode([word, ...words]: string[], home: string): Promise<vo
   }
 }
 
+/** The line for one machine that is to send work, from the node that runs here: only its page lets a queen in. */
+async function inviteQueen(words: string[], home: string): Promise<void> {
+  let parsed;
+  try {
+    parsed = parseArgs({ args: words, options: { valid: { type: 'string' } }, strict: true, allowPositionals: true });
+  } catch (error) {
+    fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
+  }
+  const name = nameIn(parsed.positionals, 'nectary invite queen');
+  const forMs = validity(parsed.values.valid);
+  const { accessOf, askInvitation, callPage } = await import('./node-page.ts');
+  try {
+    const access = accessOf(home) ?? fail(`no node of ${home} has run here: nectary invite queen goes on the machine of the node. For a machine that is to work for this one: nectary invite donor`);
+    const { url } = (await callPage(access)) as NodeState;
+    const { id, token } = await askInvitation(access, systemRandom, forMs, name);
+    process.stderr.write(`${secretNote(forMs)}; to take it back: nectary node take-back ${id.slice(0, 8)}\n`);
+    process.stdout.write(`nectary join ${writeCode({ node: url, token })}\n`);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function run(argv: string[]): Promise<void> {
   const [command, ...words] = argv;
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') {
@@ -263,17 +361,27 @@ async function run(argv: string[]): Promise<void> {
   }
   if (command === 'bridge') return (await import('./bridge.ts')).main(inProject(words));
   if (command === 'jobs') return (await import('./jobs.ts')).main(words.length === 0 ? words : inProject(words), 'nectary jobs');
-  if (!['node', 'donor', 'image', 'init', 'invite', 'join', 'accept'].includes(command)) fail(`no command ${command}; nectary --help lists them`);
+  if (!['node', 'donor', 'image', 'init', 'connect', 'invite', 'join', 'accept', 'allow'].includes(command)) fail(`no command ${command}; nectary --help lists them`);
   if (words.includes('--help')) {
     process.stdout.write(HELP);
     return;
   }
   const { home, rest } = takeHome(words);
-  if (command === 'init') return init(rest, home, { program: realpathSync(process.argv[1]!), usual: home === join(homedir(), '.nectary') });
-  if (command === 'invite') return invite(rest, home);
+  const by = { program: realpathSync(process.argv[1]!), usual: home === join(homedir(), '.nectary') };
+  if (command === 'init') return init(rest, home, by);
+  if (command === 'invite') {
+    const [whom, ...more] = rest;
+    if (whom === 'queen') return inviteQueen(more, home);
+    if (whom === 'donor') return invite(more, home);
+    fail('nectary invite queen [name], where the node runs, for a machine that is to send work; nectary invite donor [name], where a queen is, for a machine that is to work for it');
+  }
   if (command === 'accept') return accept(rest, home);
-  if (command === 'join') {
-    const { fresh, start } = await joinProject(rest, home);
+  if (command === 'allow') return allow(rest, home);
+  if (command === 'join' || command === 'connect') {
+    if (command === 'join' && isForQueen(rest)) return joinNode(rest, home, by);
+    const lent = command === 'join' ? await joinProject(rest, home) : await connect(rest, home, by);
+    if (lent === null) return;
+    const { fresh, start } = lent;
     if (!start) return;
     if (fresh) return donor([], home);
     process.stdout.write('A donor that runs here takes it up by itself; if none does: nectary donor\n');

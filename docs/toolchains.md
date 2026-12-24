@@ -6,7 +6,7 @@ keeps the archive in its cache, so it is downloaded once; the job unpacks it in 
 its PATH. Nothing changes on the donor.
 
 It works for what runs from the folder it is unpacked in: Go, a JDK, Node, Rust, a compiler. It does not for what
-`apt install` puts in the system.
+`apt install` puts in the system: that is a setup (`docs/general-image.md`, "What a job installs by itself").
 
 Three things to know first:
 

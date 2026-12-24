@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
-import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, type Offer } from '../node/index.ts';
+import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, setupId, type Offer } from '../node/index.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -27,6 +27,32 @@ export interface ProjectPolicy {
    * asks for a GPU gets the cards whole, and an agent needs its CLI inside: those keep to the owner's lists.
    */
   images?: 'any';
+  /**
+   * The setups its `command` jobs may bring, each by the hash of its text: those the owner read and said yes to
+   * (`nectary allow`), or `any`. A setup runs once over the job's image with the rights to install, and what comes
+   * out is kept as an image for the jobs that ask for the same; the job itself runs in it as any other, with none
+   * of those rights. A job with a setup nobody said yes to waits, and is shown to the owner.
+   */
+  setups?: 'any' | string[];
+  /** Hosts the jobs of this project may reach, besides those every project may: `egress` of the policy. */
+  egress?: 'any' | string[];
+  /**
+   * Variables its `command` jobs find in their environment: the credentials of a private repository, say. They
+   * stay on this machine, in an owner-only file of NAME=value lines, and no job carries them. The project is told
+   * their names, and a run whose output holds a value of them is not sent.
+   */
+  env?: { file: string; names: string[] };
+}
+
+/**
+ * What the owner let one job have beyond the policy, when it waited for it: the hosts, the image and the setup (by
+ * the hash of its text) it was shown to ask for, and no other. It is of that job of that project alone, so it widens nothing for the next one.
+ */
+export interface Grant {
+  project: KeyId;
+  egress?: string[];
+  image?: string;
+  setup?: string;
 }
 
 /** One provider behind an agent CLI. */
@@ -89,6 +115,8 @@ export interface Policy {
   providers?: Record<string, Provider[]>;
   /** Hosts a job may reach besides the provider, or `any`. */
   egress: 'any' | string[];
+  /** By job id: what its owner let that job alone have. */
+  grants?: Record<string, Grant>;
   /**
    * Per agent CLI, the images pinned by digest that carry it. An agent job runs in Docker only in one of
    * these: the one it names, or else the first.
@@ -114,6 +142,9 @@ export const DEFAULT_IMAGE_CACHE_BYTES = 30_000_000_000;
 export const DEFAULT_MIN_FREE_BYTES = 5_000_000_000;
 export const DEFAULT_MAX_PULL_S = 3600;
 
+/** The name of a variable a job finds in its environment. */
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
 /** It becomes an argument of an agent CLI: a name, never something that reads as an option or a path out. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
@@ -128,6 +159,11 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
   if (sandbox === 'any' ? project.sandboxes.length === 0 : !project.sandboxes.includes(sandbox)) return 'policy_sandbox';
   // An image runs in Docker and nowhere else.
   if (job.needs.image !== undefined && (sandbox === 'host' || !project.sandboxes.includes('docker'))) return 'policy_sandbox';
+  if (job.needs.setup !== undefined) {
+    // What a setup makes is an image.
+    if (sandbox === 'host' || !project.sandboxes.includes('docker')) return 'policy_sandbox';
+    if (!runsSetup(job, policy)) return 'policy_image';
+  }
   if (placesFor(job, policy).length === 0) {
     // The image of a job with a GPU is the owner's to choose, whatever else the project may name.
     if (wantsGpu(job) && isGuestImage({ ...job, needs: { ...job.needs, resources: {} } }, policy)) return 'policy_image';
@@ -137,7 +173,7 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
     const { image, ...needs } = job.needs;
     return image !== undefined && placesFor({ ...job, needs }, policy).includes('docker') ? 'policy_image' : 'policy_sandbox';
   }
-  const egress = policy.egress;
+  const egress = reachFor(job, policy);
   if (egress !== 'any' && !job.needs.egress.every((host) => egress.includes(host))) return 'policy_egress';
   if (missingHardware(job.needs.resources, policy.resources).length > 0) return 'policy_resources';
   if (job.needs.max_wall_s > policy.max_wall_s || job.needs.max_out_bytes > policy.max_out_bytes) return 'policy_limits';
@@ -147,7 +183,7 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
 /** Where the job may run here, first the place to prefer: Docker. For an agent job, through any CLI it accepts, or `adapter`. */
 function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism[] {
   const allowed = policy.projects[job.project]?.sandboxes ?? [];
-  const { sandbox, image, resources } = job.needs;
+  const { sandbox, image, setup, resources } = job.needs;
   const runs = (system: string | undefined): boolean => resources.os === undefined || resources.os === system;
   const images =
     job.run.kind === 'command' ? policy.images : (adapter === undefined ? listedAdapters(job, policy) : [adapter]).flatMap((name) => policy.agent_images?.[name] ?? []);
@@ -156,9 +192,9 @@ function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism
   // Docker hands over the cards of a Linux machine only: elsewhere it refuses to start the container.
   const cards = !wantsGpu(job) || policy.resources.os === undefined || policy.resources.os === 'linux';
   const places: SandboxMechanism[] = [];
-  if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && cards && runs('linux')) places.push('docker');
-  // An image runs in Docker and nowhere else.
-  if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && runs(policy.resources.os)) places.push('host');
+  if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && cards && runs('linux') && runsSetup(job, policy)) places.push('docker');
+  // An image runs in Docker and nowhere else, and so does what a setup makes.
+  if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && setup === undefined && runs(policy.resources.os)) places.push('host');
   return places;
 }
 
@@ -166,7 +202,38 @@ function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism
 export function isGuestImage(job: Job, policy: Policy): boolean {
   const { image } = job.needs;
   if (image === undefined || job.run.kind !== 'command' || policy.images.includes(image)) return false;
-  return policy.projects[job.project]?.images === 'any' && !wantsGpu(job) && (policy.image_registries ?? DEFAULT_IMAGE_REGISTRIES).includes(registryOf(image));
+  const named = policy.projects[job.project]?.images === 'any' || grantFor(job, policy)?.image === image;
+  return named && !wantsGpu(job) && mayComeFrom(image, policy);
+}
+
+/**
+ * Whether the donor runs the setup the job brings: its owner said yes to it, for the project or for this job. Never
+ * for an agent, which runs in the owner's images, nor with a GPU, whose image is the owner's to choose.
+ */
+export function runsSetup(job: Job, policy: Policy): boolean {
+  const { setup } = job.needs;
+  if (setup === undefined) return true;
+  if (job.run.kind !== 'command' || wantsGpu(job)) return false;
+  const taken = policy.projects[job.project]?.setups;
+  const id = setupId(setup);
+  return taken === 'any' || taken?.includes(id) === true || grantFor(job, policy)?.setup === id;
+}
+
+/** Whether this donor pulls an image of that name: only from the registries its owner lists. */
+export function mayComeFrom(image: string, policy: Pick<Policy, 'image_registries'>): boolean {
+  return (policy.image_registries ?? DEFAULT_IMAGE_REGISTRIES).includes(registryOf(image));
+}
+
+/** What the owner let this very job have, if anything: one written for another project's job is not it. */
+function grantFor(job: Pick<Job, 'job_id' | 'project'>, policy: Policy): Grant | undefined {
+  const grant = policy.grants?.[job.job_id];
+  return grant?.project === job.project ? grant : undefined;
+}
+
+/** The hosts this job may reach here: those of every job, those of its project, and those its owner let it alone. */
+export function reachFor(job: Pick<Job, 'job_id' | 'project'>, policy: Policy): 'any' | string[] {
+  const lists = [policy.egress, policy.projects[job.project]?.egress ?? [], grantFor(job, policy)?.egress ?? []];
+  return lists.includes('any') ? 'any' : unique(lists.flat());
 }
 
 /** As docker reads a name: its first part is a registry only if it looks like a host. */
@@ -240,7 +307,7 @@ export function sandboxFor(job: Job, policy: Policy): SandboxMechanism {
 
 /** The hosts the job may reach from a container: those it names and the policy lets it. */
 export function hostsFor(job: Job, policy: Policy): string[] {
-  const { egress } = policy;
+  const egress = reachFor(job, policy);
   return job.needs.egress.filter((host) => egress === 'any' || egress.includes(host));
 }
 
@@ -259,6 +326,12 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
   });
   const any = Object.entries(policy.projects).flatMap(([id, project]) => (project.images === 'any' && project.kinds.includes('command') && project.sandboxes.includes('docker') ? [id] : []));
   const { share_gpus: _own, ...resources } = policy.resources;
+  const more = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, 'any' | string[]]> => (project.egress === undefined ? [] : [[id, project.egress === 'any' ? 'any' : [...project.egress]]]));
+  const lent = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, string[]]> => (project.env === undefined || project.env.names.length === 0 || !project.kinds.includes('command') ? [] : [[id, [...project.env.names]]]));
+  // The node matches on it, so it has to know of them; it learns what the job itself already told it.
+  const grants = Object.entries(policy.grants ?? {}).map(([id, { egress, image, setup }]): [string, Omit<Grant, 'project'>] => [id, { ...(egress === undefined ? {} : { egress: [...egress] }), ...(image === undefined ? {} : { image }), ...(setup === undefined ? {} : { setup }) }]);
+  // Every project that could have one run, with none said yes to yet: its jobs wait, and the owner is shown them.
+  const setups = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, 'any' | string[]]> => (project.kinds.includes('command') && project.sandboxes.includes('docker') ? [[id, project.setups === 'any' ? 'any' : [...(project.setups ?? [])]]] : []));
   return {
     kinds: unique(projects.flatMap((project) => project.kinds)),
     adapters: up,
@@ -276,6 +349,10 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     free_slots: Math.max(0, freeSlots),
     holding,
     egress: policy.egress === 'any' ? 'any' : [...policy.egress],
+    ...(more.length === 0 ? {} : { egress_for: Object.fromEntries(more) }),
+    ...(lent.length === 0 ? {} : { env_for: Object.fromEntries(lent) }),
+    ...(setups.length === 0 ? {} : { setups_for: Object.fromEntries(setups) }),
+    ...(grants.length === 0 ? {} : { grants: Object.fromEntries(grants) }),
   };
 }
 
@@ -308,6 +385,9 @@ const PolicySchema = z.object({
       sandboxes: z.array(z.enum(['docker', 'host'])),
       agent_tools: z.array(agentTool).max(64).optional(),
       images: z.literal('any').optional(),
+      setups: z.union([z.literal('any'), z.array(z.string().regex(/^[0-9a-f]{64}$/, 'a setup, by the hash of its text, as nectary allow writes it')).max(1024)]).optional(),
+      egress: z.union([z.literal('any'), z.array(z.string())]).optional(),
+      env: z.object({ file: z.string().min(1), names: z.array(z.string().regex(ENV_NAME, 'a variable, by its name: USER_API_KEY')).max(64) }).optional(),
     }),
   ),
   adapters: z.array(z.string()).default([]),
@@ -331,6 +411,7 @@ const PolicySchema = z.object({
   models: z.record(z.string(), z.union([modelName, modelNames])).optional(),
   providers: z.record(z.string(), z.array(z.object({ env: z.string().min(1).optional(), models: modelNames })).min(1)).optional(),
   egress: z.union([z.literal('any'), z.array(z.string())]).default([]),
+  grants: z.record(z.string().regex(/^[0-9a-f]{32}$/, 'not a job id'), z.object({ project: z.string().refine(isKeyId, 'not a key id'), egress: z.array(z.string()).max(64).optional(), image: z.string().max(512).optional(), setup: z.string().regex(/^[0-9a-f]{64}$/).optional() })).optional(),
   agent_images: z.record(z.string(), z.array(z.string()).min(1)).optional(),
   relay_image: z.string().optional(),
   max_wall_s: z.number().int().positive(),

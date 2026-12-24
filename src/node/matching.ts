@@ -1,7 +1,7 @@
 // Whether a donor can run a job, and if not, why. The same answer serves claim (which job to hand
 // out) and status (why a queued job still waits), so the two can never disagree.
 
-import type { KeyId } from '../protocol/index.ts';
+import { sha256Hex, utf8, type KeyId } from '../protocol/index.ts';
 import type { Admission } from './admission.ts';
 import { jobPayload } from './lifecycle.ts';
 import type { DonorRecord, JobRecord, Store } from './store.ts';
@@ -16,6 +16,7 @@ export type MisfitReason =
   | 'no_such_adapter'
   | 'sandbox_not_offered'
   | 'no_such_image'
+  | 'setup_not_allowed'
   | 'not_enough_resources'
   | 'host_not_allowed';
 
@@ -87,18 +88,80 @@ export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitR
   if (job.run.kind === 'agent' && !job.run.adapters.some((adapter) => offer.adapters.includes(adapter))) {
     return 'no_such_adapter';
   }
-  const { sandbox, image, resources, egress } = job.needs;
+  const { sandbox, image, setup, resources, egress } = job.needs;
   if (sandbox === 'any' ? offer.sandboxes.length === 0 : !offer.sandboxes.includes(sandbox)) return 'sandbox_not_offered';
+  // A setup makes an image, and an image runs in Docker and nowhere else.
+  if (setup !== undefined && (sandbox === 'host' || !offer.sandboxes.includes('docker'))) return 'sandbox_not_offered';
   if (image !== undefined && !offer.images.includes(image) && !mayNameAny(job, offer)) return 'no_such_image';
+  if (setup !== undefined && !runsSetup(job, offer)) return 'setup_not_allowed';
   if (missingFor(job, offer).length > 0) return 'not_enough_resources';
-  if (offer.egress !== 'any' && !egress.every((host) => offer.egress.includes(host))) return 'host_not_allowed';
+  const reach = reachOf(offer, job.project, job.job_id);
+  if (reach !== 'any' && !egress.every((host) => reach.includes(host))) return 'host_not_allowed';
   return null;
 }
 
-/** The donor takes any public image for this project's commands, but not for a job with a GPU. */
+/** The donor takes any public image for this project's commands, or the one it let this job name; never for a job with a GPU. */
 function mayNameAny(job: JobView, offer: CheckedOffer): boolean {
   const { gpu, gpus } = job.needs.resources;
-  return job.run.kind === 'command' && gpu !== true && (gpus ?? []).length === 0 && offer.any_image?.includes(job.project) === true;
+  if (job.run.kind !== 'command' || gpu === true || (gpus ?? []).length > 0) return false;
+  return offer.any_image?.includes(job.project) === true || offer.grants?.[job.job_id]?.image === job.needs.image;
+}
+
+/** What a setup is known by, to a donor's policy and to the node that matches on it: the hash of its text. */
+export function setupId(setup: string): string {
+  return sha256Hex(utf8(setup));
+}
+
+/** The donor runs the setups of this project, all of them or this one, or let this job have its own; never for a job with a GPU. */
+function runsSetup(job: JobView, offer: CheckedOffer): boolean {
+  const { setup, resources } = job.needs;
+  if (setup === undefined) return true;
+  if (job.run.kind !== 'command' || resources.gpu === true || (resources.gpus ?? []).length > 0) return false;
+  const taken = offer.setups_for?.[job.project];
+  const id = setupId(setup);
+  return taken === 'any' || taken?.includes(id) === true || offer.grants?.[job.job_id]?.setup === id;
+}
+
+/** Whether the donor runs setups for that project, and which: `ask` when its owner is shown each new one first. */
+export function setupsOf(offer: CheckedOffer, project: KeyId): 'any' | 'ask' | null {
+  const taken = offer.setups_for?.[project];
+  return taken === undefined ? null : taken === 'any' ? 'any' : 'ask';
+}
+
+/** The hosts a job of that project may reach from the donor; with `job`, those its owner let that job alone too. */
+export function reachOf(offer: CheckedOffer, project: KeyId, job?: string): 'any' | string[] {
+  const lists = [offer.egress, offer.egress_for?.[project] ?? [], (job === undefined ? undefined : offer.grants?.[job]?.egress) ?? []];
+  return lists.includes('any') ? 'any' : [...new Set(lists.flat())];
+}
+
+/** What a queued job asks of a donor that works for its project, and the donor does not give: hosts, an image, a setup. */
+export interface Ask {
+  job_id: string;
+  project: KeyId;
+  /** Hosts the job needs and may not reach from there. */
+  hosts: string[];
+  /** The image it names, when the donor has it not and does not let the project name its own. */
+  image?: string;
+  /** Its setup, whole, when the donor's owner has not said yes to it: the owner reads it before. */
+  setup?: string;
+}
+
+/**
+ * Whether its hosts, its image and its setup are all that keep the job from that donor, and which: what its owner could
+ * let it have. A job the donor could not run even so is not asked of it: it would wait all the same.
+ */
+export function askOf(job: JobView, donor: KeyId, offer: CheckedOffer): Ask | null {
+  const reason = misfit(job, donor, offer);
+  if (reason !== 'no_such_image' && reason !== 'host_not_allowed' && reason !== 'setup_not_allowed') return null;
+  const { image, setup, egress } = job.needs;
+  // A donor that says nothing of setups for the project is one of before, or lends it no Docker: nothing its owner could say yes to.
+  if (setup !== undefined && offer.setups_for?.[job.project] === undefined) return null;
+  const given = { ...offer, grants: { ...offer.grants, [job.job_id]: { egress, ...(image === undefined ? {} : { image }), ...(setup === undefined ? {} : { setup: setupId(setup) }) } } };
+  if (misfit(job, donor, given) !== null) return null;
+  const reach = reachOf(offer, job.project, job.job_id);
+  const hosts = reach === 'any' ? [] : egress.filter((host) => !reach.includes(host));
+  const named = image !== undefined && !offer.images.includes(image) && !mayNameAny(job, offer);
+  return { job_id: job.job_id, project: job.project, hosts, ...(named ? { image } : {}), ...(setup !== undefined && !runsSetup(job, offer) ? { setup } : {}) };
 }
 
 type Needed = JobView['needs']['resources'];

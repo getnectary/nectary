@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, type Offer, type WaitReason } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, MemoryStore, Node, setupId, type Offer, type WaitReason } from '../../src/node/index.ts';
 import { DEFAULT_WALL_S, type JobDraft } from '../../src/protocol/index.ts';
 import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
@@ -163,6 +163,53 @@ describe('why a queued job waits, per known donor', () => {
   });
 });
 
+describe('a job that brings a setup', () => {
+  const setup_ = 'apt-get install -y vlc';
+  const run = { kind: 'command' as const, argv: ['true'] };
+  const stranger = newKeyPair(keys);
+  /** As `introduce`, for an offer too long to be part of a claim's name. */
+  const meet = (node: Node, donor: TestKey, overrides: Partial<Offer>): void => expect(node.leases.claim(donor.id, `meet-${donor.id.slice(-8)}`, offer(overrides)).lease).toBeNull();
+
+  it('goes only to a donor that runs it: any of the project, that one by its hash, or the one its owner let that job have', () => {
+    const { node } = setup();
+    introduce(node, donorA);
+    meet(node, donorB, { setups_for: { [project.id]: [setupId('another')], [stranger.id]: 'any' } });
+    const { job_id } = submit(node, { run, needs: { setup: setup_ } });
+    expect(reasonsOf(node, job_id)).toEqual({ [donorA.id]: 'setup_not_allowed', [donorB.id]: 'setup_not_allowed' });
+    expect(node.jobs.workers(project.id).map((worker) => worker.setup)).toEqual([undefined, 'ask']);
+    // The donor of before says nothing of setups: nothing its owner could say yes to, so nothing is asked of it.
+    expect(node.leases.asks(donorA.id)).toEqual([]);
+    expect(node.leases.asks(donorB.id)).toEqual([{ job_id, project: project.id, hosts: [], setup: setup_ }]);
+    expect(node.leases.claim(donorB.id, 'other job', offer({ setups_for: { [project.id]: [] }, grants: { ['f'.repeat(32)]: { setup: setupId(setup_) } } })).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'this job', offer({ setups_for: { [project.id]: [] }, grants: { [job_id]: { setup: setupId(setup_) } } })).lease!.job).toBeDefined();
+    const second = submit(node, { run, needs: { setup: setup_ } });
+    expect(node.leases.claim(donorA.id, 'by hash', offer({ setups_for: { [project.id]: [setupId(setup_)] } })).lease!.job).toBeDefined();
+    const third = submit(node, { run, needs: { setup: 'a new one' } });
+    expect(node.leases.claim(donorA.id, 'by hash again', offer({ setups_for: { [project.id]: [setupId(setup_)] } })).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'any', offer({ setups_for: { [project.id]: 'any' } })).lease!.job).toBeDefined();
+    expect(node.jobs.workers(project.id).find((worker) => worker.donor === donorB.id)!.setup).toBe('any');
+    expect([second.job_id, third.job_id]).toHaveLength(2);
+  });
+
+  it('never outside Docker, nor to an agent, nor with a GPU; and what it asks is shown with the hosts and the image it lacks', () => {
+    const { node } = setup();
+    const any = { setups_for: { [project.id]: 'any' as const } };
+    meet(node, donorA, { ...any, sandboxes: ['docker', 'host'], resources: { gpu: true } });
+    expect(reasonsOf(node, submit(node, { run, needs: { setup: setup_, sandbox: 'host' } }).job_id)).toEqual({ [donorA.id]: 'sandbox_not_offered' });
+    expect(reasonsOf(node, submit(node, { needs: { setup: setup_ } }).job_id)).toEqual({ [donorA.id]: 'setup_not_allowed' });
+    expect(reasonsOf(node, submit(node, { run, needs: { setup: setup_, resources: { gpu: true } } }).job_id)).toEqual({ [donorA.id]: 'setup_not_allowed' });
+    expect(node.leases.asks(donorA.id)).toEqual([]);
+
+    const image = `rust@sha256:${'a'.repeat(64)}`;
+    meet(node, donorB, { setups_for: { [project.id]: [] } });
+    const { job_id } = submit(node, { run, needs: { setup: setup_, image, egress: ['deb.example'] } });
+    expect(node.leases.asks(donorB.id)).toEqual([{ job_id, project: project.id, hosts: ['deb.example'], image, setup: setup_ }]);
+    const let_ = (grant: { egress?: string[]; image?: string; setup?: string }) => offer({ setups_for: { [project.id]: [] }, grants: { [job_id]: grant } });
+    expect(node.leases.claim(donorB.id, 'not the setup', let_({ egress: ['deb.example'], image })).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'all of it', let_({ egress: ['deb.example'], image, setup: setupId(setup_) })).lease!.job).toBeDefined();
+  });
+});
+
 describe('a donor that takes any public image for a project', () => {
   const image = `rust@sha256:${'a'.repeat(64)}`;
   const stranger = newKeyPair(keys);
@@ -175,6 +222,29 @@ describe('a donor that takes any public image for a project', () => {
     const { job_id } = submit(node, { run, needs: { image } });
     expect(reasonsOf(node, job_id)).toEqual({ [donorA.id]: 'no_such_image', [donorB.id]: 'no_such_image' });
     expect(node.leases.claim(donorB.id, 'take', offer({ any_image: [project.id] })).lease!.job).toBeDefined();
+  });
+
+  it('tells a donor what the waiting jobs of its projects ask of it, and hands one over once its owner lets that job have it', () => {
+    const { node } = setup();
+    introduce(node, donorA, { egress: ['a.example'] });
+    const { job_id } = submit(node, { run, needs: { image, egress: ['a.example', 'b.example'] } });
+    const other = submit(node, { run, needs: { egress: ['b.example'] } });
+    // One it could not run even so is not asked of it.
+    submit(node, { run, needs: { egress: ['b.example'], resources: { cpu: 64 } } });
+    expect(node.leases.asks(donorA.id)).toEqual([
+      { job_id, project: project.id, hosts: ['b.example'], image },
+      { job_id: other.job_id, project: project.id, hosts: ['b.example'] },
+    ]);
+    expect(node.leases.asks(donorA.id)).toEqual(node.leases.asks(donorA.id));
+    expect(node.leases.asks(donorB.id)).toEqual([]);
+
+    // Half of what it asks is not enough, and what one job was let leaves the other waiting.
+    const let_ = (grant: { egress?: string[]; image?: string }) => offer({ egress: ['a.example'], grants: { [job_id]: grant } });
+    expect(node.leases.claim(donorA.id, 'half', let_({ egress: ['b.example'] })).lease).toBeNull();
+    expect(node.leases.claim(donorA.id, 'whole', let_({ egress: ['b.example'], image })).lease!.job).toBeDefined();
+    expect(node.leases.asks(donorA.id).map((ask) => ask.job_id)).toEqual([other.job_id]);
+    expect(node.leases.claim(donorB.id, 'lent', offer({ egress_for: { [stranger.id]: ['b.example'] } })).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'lent to it', offer({ egress_for: { [project.id]: ['b.example'] } })).lease!.job).toBeDefined();
   });
 
   it('is not handed one with a GPU, nor an agent job', () => {

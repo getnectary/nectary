@@ -53,6 +53,11 @@ export class HttpProjectLink implements ProjectLink {
     return (await this.http.call({ method: 'GET', path: `/v1/events?cursor=${cursor}&wait_s=${waitS}`, holdMs: waitMs })) as NodeEvent[];
   }
 
+  /** Has the node let in one donor, by the token whose `invitationId` this is. The same again changes nothing. */
+  async invite(id: string, forMs: number, name?: string): Promise<void> {
+    await this.http.call({ method: 'POST', path: '/v1/invitations', json: { id, for_ms: forMs, ...(name === undefined ? {} : { name }) } });
+  }
+
   /** The donors that came to the node by this project's invitations, as the node says. */
   async joined(): Promise<Joined[]> {
     return (await this.http.call({ method: 'GET', path: '/v1/joined' })) as Joined[];

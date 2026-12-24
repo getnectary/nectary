@@ -1,47 +1,86 @@
 # Several machines
 
-One machine runs the node and the project; the others lend themselves. No file is edited by hand. Everyone involved is
-trusted. Each one has Node 22.18 or newer and `npm install -g @getnectary/cli`.
+One machine runs the node, one or more send work, and the others lend themselves. No file is edited or copied by hand:
+each machine runs one line, and a person says yes to it. Everyone involved is trusted. Each one has Node 22.18 or newer and
+`npm install -g @getnectary/cli`.
 
 ## The machine of the node
 
 ```sh
-nectary init                                  # the project's key; prints the line that installs the tools in Claude Code
-nectary node --public-url https://<address>   # listens on 127.0.0.1:7070; the flag is remembered
-nectary invite                                # prints the line for one other machine
+nectary node --listen <address>:7443          # the address of this machine on your network; flags are remembered
+nectary node page                             # the address of its page: who asks to be let in, and a button for each
+nectary node let-in <name>                    # the same from the terminal, by the name or the key of who asked
 ```
 
-`<address>` is whatever brings HTTPS from outside to `127.0.0.1:7070`, such as a proxy; on one network, `own-certificate.md`. If it changes, start the node
-with the new one, `invite` again, and on each machine `join` again and restart the donor; keys and policies stay.
+It makes its own certificate, and says its key in short when it starts and on its page: a machine that connects shows the
+key it sees, for its owner to compare, once. Behind a proxy that has one:
+`nectary node --public-url https://<name>`. Both, and what to do when the address changes, are in `own-certificate.md`.
 The node must stay awake: on a Mac, `caffeinate -s nectary node`, with the power plugged in.
+
+## Each machine that sends work
+
+```sh
+nectary connect <address> <name>      # asks to be let in, and waits for whoever runs the node to say yes
+nectary accept <key> --name <name>    # later: sends work to a donor that asked for it, by the key that donor printed
+```
+
+`connect` makes a key for the machine, has the node let it in, and adds the tools to Claude Code (`--no-claude`: it does not).
+One key serves every folder. With `--here` a folder has one of its own: for work that other donors are to do, or with other
+permissions. On the machine of the node nobody is asked: whoever runs the node is the one who connects.
 
 ## Each machine that lends itself
 
 ```sh
-nectary join <code>                             # commands, in Docker
-nectary join <code> --host                      # also directly on the machine: a Mac that builds for Apple, or no Docker
-nectary join <code> --host --agent claude --any-command     # also Claude, with the login of that machine
+nectary connect <address> <name> --for <queen>                    # commands, in Docker
+nectary connect <address> <name> --for <queen> --host             # also directly on the machine: a Mac that builds for Apple, or no Docker
+nectary connect <address> <name> --for <queen> --host --agent claude --any-command     # also Claude, with the login of that machine
 ```
+
+`<queen>` is the key that `connect` printed on the machine that sends work, or its name. The donor asks to be let in to the
+node, and then says there whom it works for. It gets no job until that queen runs `nectary accept` with the key the donor
+printed: the node carries the word of each, and decides for neither. A donor works for the queens its owner named and no
+other, and a queen sends work to the donors she accepted and no other.
 
 A machine that reaches no registry: from a clone of the repository, `sh scripts/pack.sh` writes `dist/nectary.tgz`. Take it
 there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command.
 
 `--egress github.com` lets jobs in Docker reach a host. Later starts: `nectary donor`.
 
-The code lets that machine in to the node, and it is a secret until it is used: whoever uses it first gets in. It is good
-for one machine and for an hour (`nectary invite --valid 8h`; minutes, hours or days, 30 days at most). One more machine
-is one more `nectary invite`. Then, back where `invite` was run:
+A job that needs a host the donor does not open, or an image it does not have, waits, and its status says so. On the donor's
+machine its owner sees what it asks and says for how long:
 
 ```sh
-nectary accept              # the project uses the machines that joined with its invitations
+nectary allow                    # the jobs that wait for more than this machine gives, whose they are, and what they ask
+nectary allow <job> --once       # that job alone: nothing is wider after it
+nectary allow <job> --always     # every job of that queen from now on; with an image, any public image she names
+nectary allow <job>              # with a setup (a script that installs what the image lacks): shows it whole; docs/general-image.md
 ```
 
-`accept` is what makes the project send them work, and the project's alone to say. It takes only machines that prove to
-have held a code of this project, so a node that lies cannot slip one in. A code that `nectary node invite` or the page
-made has no such proof: accept that machine by its key id, `nectary accept <key id>`, which `join` prints.
+Neither is the default: a piece of research that goes out once is not a build that comes back every day. The donor takes
+the change up by itself.
 
-If the node does not run where `invite` is, the code has no token: whoever runs the node lets in the key that `join`
-prints (`nectary node let-in <key id>`, or its page). Until then the donor says it is refused, and goes on asking.
+## With nobody at the node: codes
+
+`nectary invite queen <name>`, where the node runs, and `nectary invite donor <name>`, on a machine that sends work, each print
+a line, `nectary join <code>`. Run on the machine it is for, it does by itself what a person says yes to above.
+
+A code is a secret until it is used: whoever uses it first gets in. It is good for one machine and for an hour (`--valid 8h`; minutes,
+hours or days, 30 days at most). One more machine is one more code.
+
+- **Of `nectary invite queen`**: access to the node, and no more. Whoever has it sees no donor and no job of others.
+- **Of `nectary invite donor`**: access to the node for one donor, and what makes that donor and whoever invited it known to each
+  other: the donor learns whose jobs to take, and shows in return a proof that it had the code. The node cannot make that
+  proof, so it cannot slip in a donor of its own. That is why the machine that sends work gives this code, not the node.
+  A machine that came by it is told of before its first job: the job that finds it goes to the donors known before, or
+  fails and is started again. `nectary invite donor --take-back <id>`, for a code that went astray: whoever uses it gets no job.
+
+A donor that joined is used from then on, and the next `workers` or `start` says who is new. If a code was taken by somebody
+else, the machine it was for is told that it was used: `nectary node block <key id>` takes that donor out.
+
+Two machines that send work and three that lend themselves are six lines of `join`: nobody gets a donor from another.
+
+If the node could not be asked, the code has no token: whoever runs the node lets in the key that `join` prints
+(`nectary node let-in <key id>`, or its page), and whoever sends work takes it with `nectary accept <key id>`.
 
 Which models a machine has, and several providers behind one agent CLI: `docs/models.md`.
 
@@ -52,16 +91,16 @@ A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the 
 ```sh
 nectary node page               # the address of its page, to open in a browser on that machine
 nectary node show               # the same in the terminal
-nectary node let-in <key id>    # a donor; --project for a project
+nectary invite queen <name>     # the line for one machine that sends work
+nectary node let-in <key id>    # a donor; --project for one that sends work
 nectary node block <key id>     # out at once: its sessions end and its jobs go to another
-nectary node invite <key id>    # the line one machine joins with, for that project
 nectary node take-back <id>     # that invitation, not used yet, lets nobody in
 ```
 
-The page shows which keys ask to come in, donors and projects with how each has behaved, the invitations and who used
-each, and the open jobs. Started with `--invited-only`, the node refuses a key that brings no invitation and does not
-list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which donors a
-project uses is still `nectary accept`, on the project's machine, and a donor's projects are in its own policy.
+The page shows which keys ask to come in, donors and queens (who sends work) with how each has behaved, the invitations
+and who used each, and the open jobs. Started with `--invited-only`, the node refuses a key that brings no invitation
+and does not list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which
+donors a queen uses is said on the queen's machine, and whom a donor works for is in its own policy.
 
 `--max-gb <n>` bounds the inputs and results of all projects together. The last quarter is for results. Past it a new
 upload is refused until jobs are closed, and the node goes on with those it has.

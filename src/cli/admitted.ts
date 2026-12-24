@@ -1,16 +1,16 @@
-// The file of the keys a node lets in, and of the invitations it gave: read by the node that runs, changed
-// by its page and by the setup commands, and by hand. Both in one file, so that an invitation is used up and
-// its key let in by the same write.
+// The file of the keys a node lets in, what they are called, and the invitations given: read by the node that
+// runs, changed by its page and by the setup commands, and by hand. All in one file, so that an invitation is
+// used up and its key let in by the same write.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { Clock } from '../ports.ts';
-import type { Admitted, InvitationChange, Invitations, Joined, Role } from '../node/index.ts';
+import { NAME, type Admitted, type InvitationChange, type Invitations, type Joined, type NewInvitation, type Role } from '../node/index.ts';
 import { fingerprint, isKeyId, NectaryError, type KeyId } from '../protocol/index.ts';
 import { writeJson } from './common.ts';
 
 const LISTS = { project: 'projects', donor: 'donors' } as const;
-/** Invitations not used yet, at most: more than that were given by mistake. */
+/** Invitations not used yet, at most, of one project, and of the operator: more than that were given by mistake. */
 export const MAX_OPEN_INVITATIONS = 100;
 /** How long one that is over stays: for its project to learn who came by it, and for the operator to look back. */
 const KEEP_MS = 30 * 24 * 3_600_000;
@@ -19,21 +19,31 @@ const keyId = z.custom<KeyId>(isKeyId, 'not a key id');
 const GivenSchema = z.object({
   /** The hash of its token: the token itself is kept nowhere. */
   id: z.string().regex(/^[0-9a-f]{64}$/),
-  project: keyId,
+  /** Whose donor it lets in. Missing: it lets in a project. */
+  project: keyId.optional(),
+  name: z.string().regex(NAME).optional(),
   given_ms: z.number(),
   until_ms: z.number(),
   taken_back_ms: z.number().optional(),
-  used: z.object({ donor: keyId, at_ms: z.number(), proof: z.string().optional() }).optional(),
+  /** By which key. A file may still have it as `donor`, from when only donors came by invitation. */
+  used: z.preprocess((raw) => (typeof raw === 'object' && raw !== null && 'donor' in raw ? { ...raw, key: raw.donor } : raw), z.object({ key: keyId, at_ms: z.number(), proof: z.string().optional() })).optional(),
 });
 export type Given = z.infer<typeof GivenSchema>;
 
+const NamesSchema = z.record(keyId, z.string().regex(NAME));
+
 export interface AdmittedFile extends Admitted {
   invitations: Given[];
+  /** What some of the keys are called, let in or not. */
+  names: Record<KeyId, string>;
 }
+
+/** What a key is called at this node: its name, or its fingerprint. */
+export const calledIn = ({ names }: AdmittedFile, key: KeyId): string => names[key] ?? fingerprint(key);
 
 /** The admitted keys as their file holds them. Throws, naming the first thing wrong. */
 export function parseAdmitted(text: string): AdmittedFile {
-  const raw = JSON.parse(text) as { projects?: unknown; donors?: unknown; invitations?: unknown } | null;
+  const raw = JSON.parse(text) as { projects?: unknown; donors?: unknown; invitations?: unknown; names?: unknown } | null;
   const list = (name: 'projects' | 'donors'): KeyId[] => {
     const keys = raw?.[name];
     if (!Array.isArray(keys)) throw new Error(`"${name}" must be a list of key ids`);
@@ -43,7 +53,9 @@ export function parseAdmitted(text: string): AdmittedFile {
   };
   const given = z.array(GivenSchema).safeParse(raw?.invitations ?? []);
   if (!given.success) throw new Error(`"invitations" is not as nectary wrote it, at ${given.error.issues[0]?.path.join('.') ?? ''}`);
-  return { projects: list('projects'), donors: list('donors'), invitations: given.data };
+  const names = NamesSchema.safeParse(raw?.names ?? {});
+  if (!names.success) throw new Error(`"names" is by key id, each of letters, digits, ".", "_" and "-", 40 at most: ${names.error.issues[0]?.path.join('.') ?? ''}`);
+  return { projects: list('projects'), donors: list('donors'), invitations: given.data, names: names.data };
 }
 
 /**
@@ -65,14 +77,29 @@ function edit(file: string, next: (now: AdmittedFile) => Partial<AdmittedFile> |
   return true;
 }
 
-/** Puts a key in the file or takes it out. True when that changed it. */
-export function changeAdmitted(file: string, role: Role, key: KeyId, letIn: boolean): boolean {
+/**
+ * Puts a key in the file or takes it out. True when that changed it. `name`: what one that is let in is called,
+ * when the name is free.
+ */
+export function changeAdmitted(file: string, role: Role, key: KeyId, letIn: boolean, name?: string): boolean {
   const list = LISTS[role];
   return edit(file, (now) => {
     if (now[list].includes(key) === letIn) return null;
-    return { [list]: letIn ? [...now[list], key] : now[list].filter((other) => other !== key) };
+    return { [list]: letIn ? [...now[list], key] : now[list].filter((other) => other !== key), ...(letIn && isFree(now, key, name) ? { names: { ...now.names, [key]: name } } : {}) };
   });
 }
+
+/**
+ * Whether a key may take a name it brings: the name is told by whoever asks, and is shown to whoever runs the node. So
+ * it never takes the place of the one a key has, and is not given while another key that is let in is called so.
+ */
+function isFree(file: AdmittedFile, key: KeyId, name: string | undefined): name is string {
+  if (name === undefined || file.names[key] !== undefined) return false;
+  return !(Object.entries(file.names) as Array<[KeyId, string]>).some(([other, called]) => other !== key && called === name && (file.projects.includes(other) || file.donors.includes(other)));
+}
+
+/** As what it lets a key in. */
+export const roleOf = (one: Given): Role => (one.project === undefined ? 'project' : 'donor');
 
 export type GivenState = 'open' | 'used' | 'taken back' | 'past its time';
 
@@ -113,58 +140,71 @@ export class FileInvitations implements Invitations {
       if (refusal !== null) throw new NectaryError('forbidden', refusal);
       const one = file.invitations.find((given) => given.id === id)!;
       if (one.used !== undefined) return null;
-      const used = { donor: key, at_ms: now, ...(proof === null ? {} : { proof }) };
+      const used = { key, at_ms: now, ...(proof === null ? {} : { proof }) };
+      const list = LISTS[roleOf(one)];
+      const named = isFree(file, key, one.name);
       return {
-        donors: file.donors.includes(key) ? file.donors : [...file.donors, key],
+        [list]: file[list].includes(key) ? file[list] : [...file[list], key],
         invitations: file.invitations.map((given) => (given === one ? { ...one, used } : given)),
+        ...(named ? { names: { ...file.names, [key]: one.name! } } : {}),
       };
     });
-    if (changed) this.options.say(`let in by invitation ${id.slice(0, 8)}: donor ${fingerprint(key)} ${key}`);
+    if (!changed) return;
+    const file = this.options.now();
+    this.options.say(`let in by invitation ${id.slice(0, 8)}: ${roleOf(file.invitations.find((given) => given.id === id)!) === 'project' ? 'queen' : 'donor'} ${calledIn(file, key)} ${key}`);
   }
 
   joined(project: KeyId): Joined[] {
     const { donors, invitations } = this.options.now();
     return invitations.flatMap(({ id, project: of, used }) =>
-      of !== project || used === undefined || !donors.includes(used.donor) ? [] : [{ id, donor: used.donor, at_ms: used.at_ms, ...(used.proof === undefined ? {} : { proof: used.proof }) }],
+      of !== project || used === undefined || !donors.includes(used.key) ? [] : [{ id, donor: used.key, at_ms: used.at_ms, ...(used.proof === undefined ? {} : { proof: used.proof }) }],
     );
   }
 
-  /** True when it changed something. */
-  change(change: InvitationChange): boolean {
+  give({ id, project, for_ms, name }: NewInvitation): boolean {
     const now = this.options.clock.nowMs();
-    const short = change.id.slice(0, 8);
     const changed = this.edit((file) => {
-      const one = file.invitations.find((given) => given.id === change.id);
-      if (change.action === 'take_back') {
-        if (one === undefined) throw new NectaryError('not_found', 'no such invitation');
-        if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.donor}: block that donor instead`);
-        return one.taken_back_ms !== undefined ? null : { invitations: file.invitations.map((given) => (given === one ? { ...one, taken_back_ms: now } : given)) };
-      }
-      const { id, project, for_ms } = change;
+      const one = file.invitations.find((given) => given.id === id);
       if (one !== undefined) {
-        if (one.project === project) return null;
-        throw new NectaryError('state_conflict', 'an invitation of another project has that id');
+        if ((one.project ?? null) === project) return null;
+        throw new NectaryError('state_conflict', 'an invitation of somebody else has that id');
       }
-      if (!file.projects.includes(project)) throw new NectaryError('bad_request', 'that project is not let in to this node: let it in first');
+      if (project !== null && !file.projects.includes(project)) throw new NectaryError('forbidden', 'this key is not let in to this node');
       const kept = file.invitations.filter((given) => stateOf(given, now) === 'open' || now - (given.used?.at_ms ?? given.taken_back_ms ?? given.until_ms) < KEEP_MS);
-      if (kept.filter((given) => stateOf(given, now) === 'open').length >= MAX_OPEN_INVITATIONS) {
-        throw new NectaryError('quota_exceeded', `${MAX_OPEN_INVITATIONS} invitations are not used yet, the most there may be: take some back`);
+      if (kept.filter((given) => (given.project ?? null) === project && stateOf(given, now) === 'open').length >= MAX_OPEN_INVITATIONS) {
+        throw new NectaryError('quota_exceeded', `${MAX_OPEN_INVITATIONS} invitations are not used yet, the most there may be: whoever runs the node can take some back`);
       }
-      return { invitations: [...kept, { id, project, given_ms: now, until_ms: now + for_ms }] };
+      const given: Given = { id, ...(project === null ? {} : { project }), ...(name === undefined ? {} : { name }), given_ms: now, until_ms: now + for_ms };
+      return { invitations: [...kept, given] };
     });
-    if (changed) this.options.say(change.action === 'give' ? `invitation ${short} given, for ${fingerprint(change.project)}` : `invitation ${short} taken back`);
+    const whom = name === undefined ? '' : ` ${name}`;
+    if (changed) this.options.say(`invitation ${id.slice(0, 8)} given, for ${project === null ? `a queen${whom}` : `a donor${whom} of ${calledIn(this.options.now(), project)}`}`);
     return changed;
   }
 
-  private refusalIn({ projects, donors, invitations }: AdmittedFile, id: string, key: KeyId): string | null {
-    const one = invitations.find((given) => given.id === id);
+  /** What the operator changes. True when it changed something. */
+  change(change: InvitationChange): boolean {
+    if (change.action === 'give') return this.give({ id: change.id, project: null, for_ms: change.for_ms, ...(change.name === undefined ? {} : { name: change.name }) });
+    const now = this.options.clock.nowMs();
+    const changed = this.edit((file) => {
+      const one = file.invitations.find((given) => given.id === change.id);
+      if (one === undefined) throw new NectaryError('not_found', 'no such invitation');
+      if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.key}: block that ${roleOf(one) === 'project' ? 'queen' : 'donor'} instead`);
+      return one.taken_back_ms !== undefined ? null : { invitations: file.invitations.map((given) => (given === one ? { ...one, taken_back_ms: now } : given)) };
+    });
+    if (changed) this.options.say(`invitation ${change.id.slice(0, 8)} taken back`);
+    return changed;
+  }
+
+  private refusalIn(file: AdmittedFile, id: string, key: KeyId): string | null {
+    const one = file.invitations.find((given) => given.id === id);
     if (one === undefined) return 'the node knows no such invitation: ask for another';
     // Whoever is told the rest has shown its token.
-    if (one.used?.donor === key) return donors.includes(key) ? null : 'this key came in by this invitation and was taken out since: ask whoever runs the node';
+    if (one.used?.key === key) return file[LISTS[roleOf(one)]].includes(key) ? null : 'this key came in by this invitation and was taken out since: ask whoever runs the node';
     const state = stateOf(one, this.options.clock.nowMs());
     if (state === 'used') return 'the invitation was used by another machine, and lets in one: ask for another';
     if (state !== 'open') return `the invitation is ${state}: ask for another`;
-    return projects.includes(one.project) ? null : 'the project of the invitation is no longer let in to the node';
+    return one.project === undefined || file.projects.includes(one.project) ? null : 'the project of the invitation is no longer let in to the node';
   }
 
   private edit(next: (now: AdmittedFile) => Partial<AdmittedFile> | null): boolean {

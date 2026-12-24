@@ -1,18 +1,21 @@
 // The page to run a node from, and the same for a terminal: who is let in, who asks to be, how each has
 // behaved, and what the jobs do. What it can change is who may connect to the node, and nothing else:
-// which donors a project uses and which projects a donor works for are said on their machines.
+// which donors a project uses and which projects a donor works for are said on their machines. So it invites
+// projects only: a donor is invited by the project it is to work for, or a node that was broken into could
+// give a project donors of its own.
+//
+// To a person, a project is a queen: whoever sends work.
 //
 // Metadata only, as the node's own screen. What donors say of themselves is text from others.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { printable } from '../bridge/index.ts';
-import { DEFAULT_LEASE_MS, invitationId, isLoopback, PageServer, type DonorRecord, type InvitationChange, type KeyChange, type Node, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
+import { DEFAULT_LEASE_MS, invitationId, PageServer, type DonorRecord, type InvitationChange, type KeyChange, type Node, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { fingerprint, NectaryError, toBase64Url, type JobState, type KeyId } from '../protocol/index.ts';
-import { changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
+import { calledIn, changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
 import { writeJson } from './common.ts';
-import { writeCode } from './invitation.ts';
 import { nodeOverview, type NodeOverview } from './node-view.ts';
 import { ago, short } from './screen.ts';
 
@@ -27,9 +30,12 @@ export interface Deed {
   odd: boolean;
 }
 
+/** `name` and `of` are what a key is called at this node: the name it was invited by, or its fingerprint. */
 export interface NodeState {
-  /** Where donors and bridges reach the node. */
+  /** Where donors and bridges reach the node, with its key when it made its own certificate. */
   url: string;
+  /** That key in short, as whoever connects with no code is shown it, to compare. */
+  key_print?: string;
   now_ms: number;
   /** Since when deeds and refused sessions are counted. */
   since_ms: number;
@@ -40,12 +46,11 @@ export interface NodeState {
   room: { bytes: number; max_bytes: number | null };
   waiting: Array<TurnedAway & { name: string }>;
   donors: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
-  projects: Array<{ key: KeyId; name: string; usage: ProjectUsage; invitation: string; deeds: Deed[] }>;
-  /** Those given for one machine, the latest first. `of`: the project's name. */
-  invitations: Array<{ id: string; of: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
+  projects: Array<{ key: KeyId; name: string; usage: ProjectUsage; deeds: Deed[] }>;
+  /** The latest first. `of`: the project whose donor it lets in; missing for one that lets a project in. `name`: whom it is for. */
+  invitations: Array<{ id: string; of?: string; name?: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
   /** Keys that come with no invitation are refused, and not shown as waiting. */
   invited_only: boolean;
-  /** `of`: the project's name. */
   jobs: { open: number; shown: Array<NodeOverview['open'][number] & { of: string }>; settled: Partial<Record<JobState, number>> };
 }
 
@@ -74,9 +79,9 @@ function deedsOf(node: Node, key: KeyId): Deed[] {
   });
 }
 
-function offered(offer: DonorRecord['offer']): Offered {
+function offered(offer: DonorRecord['offer'], nameOf: (key: KeyId) => string): Offered {
   const { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects } = offer;
-  return { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects: projects.map((key) => fingerprint(key)) };
+  return { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects: projects.map(nameOf) };
 }
 
 export interface PageParts {
@@ -99,59 +104,62 @@ export interface PageParts {
 }
 
 export function nodeState({ node, store, clock, url, admitted, file, invitedOnly }: PageParts): NodeState {
-  const { projects, donors, invitations } = admitted();
+  const keys = admitted();
+  const { projects, donors, invitations } = keys;
+  const nameOf = (key: KeyId): string => calledIn(keys, key);
   const now = clock.nowMs();
   const overview = nodeOverview(node, store, donors);
   return {
     url,
+    ...(url.includes('#') ? { key_print: fingerprint(`ed25519:${url.slice(url.indexOf('#') + 1)}` as KeyId) } : {}),
     now_ms: now,
     since_ms: node.conduct.since_ms,
     fixed: file === null ? FIXED : null,
     strangers: node.conduct.strangers(),
     room: node.jobs.room(),
-    waiting: node.conduct.waiting().map((one) => ({ ...one, name: fingerprint(one.key) })),
+    waiting: node.conduct.waiting().map((one) => ({ ...one, name: nameOf(one.key) })),
     donors: overview.donors.map(({ donor, seen_ms, offer, jobs }) => ({
       key: donor,
-      name: fingerprint(donor),
+      name: nameOf(donor),
       seen_ms,
       online: seen_ms !== null && now - seen_ms <= DEFAULT_LEASE_MS,
-      offer: offer === null ? null : offered(offer),
+      offer: offer === null ? null : offered(offer, nameOf),
       jobs,
       deeds: deedsOf(node, donor),
     })),
     projects: projects.map((key) => ({
       key,
-      name: fingerprint(key),
+      name: nameOf(key),
       usage: node.jobs.usage(key),
-      invitation: `nectary join ${writeCode({ node: url, project: key })}`,
       deeds: deedsOf(node, key),
     })),
     invitations: invitations
       .map((one) => ({
         id: one.id,
-        of: fingerprint(one.project),
+        ...(one.project === undefined ? {} : { of: nameOf(one.project) }),
+        ...(one.name === undefined ? {} : { name: one.name }),
         state: stateOf(one, now),
         given_ms: one.given_ms,
         until_ms: one.until_ms,
-        ...(one.used === undefined ? {} : { used_by: one.used.donor, used_ms: one.used.at_ms }),
+        ...(one.used === undefined ? {} : { used_by: one.used.key, used_ms: one.used.at_ms }),
       }))
       .reverse(),
     invited_only: invitedOnly,
-    jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map((job) => ({ ...job, of: fingerprint(job.project) })), settled: overview.settled },
+    jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map((job) => ({ ...job, of: nameOf(job.project) })), settled: overview.settled },
   };
 }
 
-function changeKey({ file, takeUp, say }: PageParts, { action, role, key }: KeyChange): boolean {
+function changeKey({ file, admitted, takeUp, say }: PageParts, { action, role, key, name }: KeyChange): boolean {
   if (file === null) throw new NectaryError('forbidden', FIXED);
   let changed: boolean;
   try {
-    changed = changeAdmitted(file, role, key, action === 'let_in');
+    changed = changeAdmitted(file, role, key, action === 'let_in', name);
   } catch (error) {
     throw new NectaryError('unavailable', error instanceof Error ? error.message : String(error));
   }
   // Even when the file said so already: the node may not have looked at it since.
   takeUp();
-  if (changed) say(`${action === 'let_in' ? 'let in' : 'blocked'} from the page: ${role} ${fingerprint(key)} ${key}`);
+  if (changed) say(`${action === 'let_in' ? 'let in' : 'blocked'} from the page: ${WORD[role]} ${calledIn(admitted(), key)} ${key}`);
   return changed;
 }
 
@@ -176,14 +184,16 @@ export const PAGE_FILE = 'page.json';
 export interface PageAccess {
   url: string;
   token: string;
+  /** Where the node said it is reached, with its key if it made its own certificate. */
+  node?: string;
 }
 
 export function readAccess(file: string): PageAccess | null {
   if (!existsSync(file)) return null;
   if ((statSync(file).mode & 0o077) !== 0) throw new Error(`${file}: others can read this token, and whoever has it runs the node: chmod 600 ${file}`);
-  const { url, token } = JSON.parse(readFileSync(file, 'utf8')) as Partial<PageAccess>;
+  const { url, token, node } = JSON.parse(readFileSync(file, 'utf8')) as Partial<PageAccess>;
   if (typeof url !== 'string' || typeof token !== 'string' || token.length < 32) throw new Error(`${file}: not what a node writes there: delete it and start the node again`);
-  return { url, token };
+  return { url, token, ...(typeof node === 'string' ? { node } : {}) };
 }
 
 /** The token of before, or a new one: an address kept by its owner stays good when the node starts again. */
@@ -222,19 +232,24 @@ export async function callPage({ url, token }: PageAccess, path = '/state', chan
   return body;
 }
 
-/** Asks a node that runs for an invitation, and gives its token: made here, so that the node knows its hash only. */
-export async function askInvitation(access: PageAccess, random: Random, project: KeyId, forMs: number): Promise<{ id: string; token: string }> {
+/** Has a node that runs let a project in, and gives the token for it: made here, so that the node knows its hash only. */
+export async function askInvitation(access: PageAccess, random: Random, forMs: number, name?: string): Promise<{ id: string; token: string }> {
   const token = toBase64Url(random.bytes(32));
   const id = invitationId(token);
-  await callPage(access, '/invitations', { action: 'give', id, project, for_ms: forMs });
+  await callPage(access, '/invitations', { action: 'give', id, for_ms: forMs, ...(name === undefined ? {} : { name }) });
   return { id, token };
 }
+
+/** What a role is called to a person. */
+export const WORD = { project: 'queen', donor: 'donor' } as const;
 
 export function stateLines(state: NodeState): string[] {
   const since = (ms: number): string => `${ago(state.now_ms - ms)} ago`;
   const deeds = (list: Deed[]): string[] => list.map(({ text, count, odd }) => `    ${odd ? '! ' : ''}${text}: ${count}`);
+  const named = (key: KeyId, name: string): string => (name === fingerprint(key) ? key : `${name}  ${key}`);
   const lines = [
     `nectary node ${state.url}`,
+    ...(state.key_print === undefined ? [] : [`its key, for whoever connects to compare: ${state.key_print}`]),
     `sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} since ${since(state.since_ms)}`,
     `files kept: ${megabytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${megabytes(state.room.max_bytes)}`}`,
     ...(state.fixed === null ? [] : [state.fixed]),
@@ -242,31 +257,29 @@ export function stateLines(state: NodeState): string[] {
     'Waiting to be let in',
     ...(state.waiting.length > 0 ? [] : [state.invited_only ? '  nobody: a key that comes with no invitation is refused' : '  nobody']),
     ...state.waiting.map(
-      (one) => `  ${one.role} ${one.key}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
+      (one) => `  ${WORD[one.role]} ${one.called === undefined ? '' : `${one.called}, `}${fingerprint(one.key)}${one.for === undefined ? '' : `, to work for ${one.for}`}  ${named(one.key, one.name)}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
     ),
     '',
     'Donors',
     ...(state.donors.length === 0 ? ['  none let in'] : []),
-    ...state.donors.flatMap(({ key, seen_ms, online, offer, jobs, deeds: did }) => [
-      `  ${key}  ${seen_ms === null ? 'never seen' : online ? 'online' : `offline, last seen ${since(seen_ms)}`}`,
+    ...state.donors.flatMap(({ key, name, seen_ms, online, offer, jobs, deeds: did }) => [
+      `  ${named(key, name)}  ${seen_ms === null ? 'never seen' : online ? 'online' : `offline, last seen ${since(seen_ms)}`}`,
       ...(offer === null ? [] : [`    ${offer.free_slots} free slot(s); runs ${[...offer.kinds, ...offer.adapters].join(', ') || 'nothing'}; ${jobs.length === 0 ? 'no job' : `on ${jobs.map(short).join(', ')}`}`]),
       ...deeds(did),
     ]),
     '',
-    'Projects',
-    ...(state.projects.length === 0 ? ['  none let in'] : []),
-    ...state.projects.flatMap(({ key, usage, invitation, deeds: did }) => [
-      `  ${key}  ${usage.open_jobs} of ${usage.max_open_jobs} open jobs, ${megabytes(usage.bytes)} of ${megabytes(usage.max_bytes)}`,
-      `    ${invitation}`,
+    'Queens',
+    ...(state.projects.length === 0 ? ['  none yet: nectary invite queen'] : []),
+    ...state.projects.flatMap(({ key, name, usage, deeds: did }) => [
+      `  ${named(key, name)}  ${usage.open_jobs} of ${usage.max_open_jobs} open jobs, ${megabytes(usage.bytes)} of ${megabytes(usage.max_bytes)}`,
       ...deeds(did),
     ]),
-    ...(state.projects.length > 0 && isLoopback(new URL(state.url).hostname) ? ['  these invitations are good on this machine only: start the node with --public-url <https URL>'] : []),
     '',
-    'Invitations for one machine',
+    'Invitations',
     ...(state.invitations.length === 0 ? ['  none given'] : []),
     ...state.invitations.map(
       (one) =>
-        `  ${one.id.slice(0, 8)}  ${one.of}  ${one.state === 'open' ? `open for ${ago(one.until_ms - state.now_ms)} more` : one.used_ms === undefined ? one.state : `used ${since(one.used_ms)} by ${one.used_by}`}`,
+        `  ${one.id.slice(0, 8)}  ${one.of === undefined ? 'a queen' : `a donor of ${one.of}`}${one.name === undefined ? '' : `, ${one.name}`}  ${one.state === 'open' ? `open for ${ago(one.until_ms - state.now_ms)} more` : one.used_ms === undefined ? one.state : `used ${since(one.used_ms)} by ${one.used_by}`}`,
     ),
     '',
     'Jobs',

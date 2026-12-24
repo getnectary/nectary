@@ -89,6 +89,8 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
     listed,
     state: async () => (await callPage(access)) as NodeState,
     change: (action: KeyChange['action'], role: KeyChange['role'], key: KeyId) => callPage(access, '/keys', { action, role, key }),
+    /** As the page lets in one that asked, under the name it gave. */
+    letIn: (role: KeyChange['role'], key: KeyId, name: string) => callPage(access, '/keys', { action: 'let_in', role, key, name }),
     invite: (change: InvitationChange) => callPage(access, '/invitations', change),
     browser: () => openPage(HTML, `${at}/#${TOKEN}`),
     donor: (key: TestKey) => new HttpNodeLink({ url, key }),

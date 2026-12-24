@@ -5,9 +5,11 @@
 // end, a project's queued jobs wait, a donor's jobs go to another.
 // `--public-url`: how donors and bridges reach it, when that is not the address it listens on (a name, a
 // proxy in front). Repeat it for more than one. A client signs in to the URL it was given and no other.
-// Off loopback it needs a certificate: plain HTTP is for this machine only, or for a proxy on it that
-// speaks TLS to the rest. Clients check it as any https client does; for a certificate authority of
-// your own, start them with NODE_EXTRA_CA_CERTS=<ca.pem>.
+// Plain HTTP is for this machine only, or for a proxy on it that speaks TLS to the rest. Off loopback the node
+// speaks TLS itself, with a certificate it makes from a key of its own (--own-key), and its address carries that
+// key, `https://192.168.1.5:7443#<key>`: whoever has the address checks the key, and needs no file.
+// `--own-certificate` has it do so where it would not by itself, as in a container. `--tls-cert` and `--tls-key`
+// give it one that others vouch for: clients check that as any https client does.
 // `--in-container`: the network it listens on is a container's, so plain HTTP on 0.0.0.0 is no fault: which port is
 // published, and what speaks TLS in front, is said outside. docs/node-image.md
 // `--page 127.0.0.1:7080 --page-file page.json`: a page to run the node from, for this machine only. The file
@@ -17,12 +19,12 @@
 // then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { readFileSync } from 'node:fs';
-import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, SqliteStore, type Invitations, type Store } from '../node/index.ts';
+import { type Admitted, DEFAULT_LEASE_MS, isLoopback, Node, NodeServer, ownCertificate, SqliteStore, type Invitations, type Store } from '../node/index.ts';
 import { WatchedFile } from '../donor/index.ts';
-import { isKeyId, type KeyId } from '../protocol/index.ts';
+import { fingerprint, isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { FileInvitations, parseAdmitted, type AdmittedFile } from './admitted.ts';
-import { fail, flags, isMain, onCrash, onSignal, type Options } from './common.ts';
+import { calledIn, FileInvitations, parseAdmitted, type AdmittedFile } from './admitted.ts';
+import { fail, flags, isMain, loadSeed, onCrash, onSignal, type Options } from './common.ts';
 import { pageServer, tokenIn, writeAccess } from './node-page.ts';
 import { logEvents, nodeLines, nodeOverview } from './node-view.ts';
 import { openLive } from './screen.ts';
@@ -32,6 +34,7 @@ export interface NodeCommand {
   port: number;
   projects: KeyId[];
   donors: KeyId[];
+  names?: Record<KeyId, string>;
   /** Asked on a period for the keys the operator changed it to, or null. */
   newAdmitted?: () => Admitted | null;
   admittedEveryMs?: number;
@@ -75,7 +78,7 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
     node,
     clock: systemClock,
     random: systemRandom,
-    admitted: { projects: options.projects, donors: options.donors },
+    admitted: { projects: options.projects, donors: options.donors, ...(options.names === undefined ? {} : { names: options.names }) },
     ...(options.tls === undefined ? {} : { tls: options.tls }),
     ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
     ...(options.invitations === undefined ? {} : { invitations: options.invitations }),
@@ -125,7 +128,9 @@ export const OPTIONS = {
   'page-file': { type: 'string', value: '<file>', help: "where the page's address and token are kept, made if missing" },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
   'public-url': { type: 'string', multiple: true, default: [], value: '<url>', help: 'URL donors and bridges reach the node at, if not the listen address, repeatable' },
-  'tls-cert': { type: 'string', value: '<file>', help: 'TLS certificate, with --tls-key; required to listen off loopback' },
+  'own-certificate': { type: 'boolean', default: false, help: 'speak TLS with a certificate the node makes, known by the key in its address; so it does off loopback with no --tls-cert, but in a container' },
+  'own-key': { type: 'string', default: 'nectary-node-tls.key', value: '<file>', help: "the key of the node's own certificate, made if missing (default nectary-node-tls.key)" },
+  'tls-cert': { type: 'string', value: '<file>', help: 'TLS certificate that clients check as any other, with --tls-key' },
   'tls-key': { type: 'string', value: '<file>', help: 'private key of --tls-cert' },
 } as const satisfies Options;
 
@@ -141,9 +146,8 @@ export async function main(argv: string[]): Promise<void> {
   const { 'tls-cert': cert, 'tls-key': certKey } = values;
   if ((cert === undefined) !== (certKey === undefined)) fail('--tls-cert and --tls-key go together');
   const inContainer = values['in-container'];
-  if (cert === undefined && !isLoopback(match[1]!) && !inContainer) {
-    fail(`--listen ${values.listen}: plain HTTP would show every token and file to the network: give --tls-cert and --tls-key, or listen on 127.0.0.1 behind a proxy that speaks TLS`);
-  }
+  if (cert !== undefined && values['own-certificate']) fail('--own-certificate and --tls-cert: one or the other (one given before is in the node.json of its folder)');
+  const own = cert === undefined && (values['own-certificate'] || (!isLoopback(match[1]!) && !inContainer)) ? ownCertificate(loadSeed(values['own-key'], systemRandom)) : null;
   const page = values.page === undefined || values.page === 'off' ? null : /^(.+):(\d+)$/.exec(values.page);
   if (page === null && values.page !== undefined && values.page !== 'off') fail('--page takes host:port, or off');
   if (page !== null && !isLoopback(page[1]!) && !inContainer) fail(`--page ${values.page}: it is for this machine only; from another one, reach it through SSH`);
@@ -152,6 +156,8 @@ export async function main(argv: string[]): Promise<void> {
   const publicUrls = values['public-url'];
   const notUrl = publicUrls.find((url) => !/^https?:\/\/[^/]/.test(url) || !URL.canParse(url));
   if (notUrl !== undefined) fail(`--public-url: not an http(s) URL: ${notUrl}`);
+  const inClear = own === null ? undefined : publicUrls.find((url) => !url.startsWith('https:'));
+  if (inClear !== undefined) fail(`--public-url ${inClear}: this node speaks TLS, so its address is https`);
   if (/^(0\.0\.0\.0|\[?::\]?)$/.test(match[1]!) && publicUrls.length === 0) {
     fail(`--listen ${values.listen} is every address of this machine and the name of none: give --public-url, the URL donors and bridges are given`);
   }
@@ -174,7 +180,8 @@ export async function main(argv: string[]): Promise<void> {
       fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const admitted = (): AdmittedFile => file?.current ?? { projects: values.project, donors: values.donor, invitations: [] };
+  const admitted = (): AdmittedFile => file?.current ?? { projects: values.project, donors: values.donor, invitations: [], names: {} };
+  const nameOf = (key: KeyId): string => calledIn(admitted(), key);
   const say = (line: string): void => live.log.add(systemClock.nowMs(), line);
   // The node is started with them, and they have it take up what they change.
   let takeUpNow = (): void => undefined;
@@ -185,6 +192,7 @@ export async function main(argv: string[]): Promise<void> {
     port: Number(match[2]),
     projects: admitted().projects,
     donors: admitted().donors,
+    names: admitted().names,
     ...(file === null ? {} : { newAdmitted: () => file.poll() }),
     ...(values['admitted-every-ms'] === undefined ? {} : { admittedEveryMs: Number(values['admitted-every-ms']) }),
     store: values.store,
@@ -193,8 +201,8 @@ export async function main(argv: string[]): Promise<void> {
     invitedOnly,
     inContainer,
     ...(maxGb === undefined ? {} : { maxNodeBytes: Math.floor(maxGb * 1024 ** 3) }),
-    ...(cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
-    onStore: (opened) => logEvents(opened, live.log),
+    ...(own !== null ? { tls: own } : cert === undefined || certKey === undefined ? {} : { tls: { cert: readFileSync(cert, 'utf8'), key: readFileSync(certKey, 'utf8') } }),
+    onStore: (opened) => logEvents(opened, live.log, nameOf),
     onProblem: (text) => live.log.add(systemClock.nowMs(), text),
   });
   takeUpNow = takeUp;
@@ -204,22 +212,26 @@ export async function main(argv: string[]): Promise<void> {
     await closePage();
     await stop();
   });
-  process.stdout.write(`nectary node listening on ${url}\n`);
+  const carrying = (bare: string): string => (own === null ? bare : `${bare.replace(/\/+$/, '')}#${own.pin}`);
+  const address = carrying(publicUrls.at(-1) ?? url);
+  process.stdout.write(`nectary node listening on ${carrying(url)}\n`);
+  if (own !== null) process.stdout.write(`its key, for whoever connects to compare: ${fingerprint(`ed25519:${own.pin}` as KeyId)}\n`);
   if (page !== null && pageFile !== undefined) {
     // The node is worth more than its page: without one it goes on, and says why.
     try {
       const token = tokenIn(pageFile, systemRandom);
-      const server = pageServer({ node, store, clock: systemClock, url: publicUrls.at(-1) ?? url, admitted, file: path ?? null, invitations, invitedOnly, inContainer, takeUp, say }, token);
+      const server = pageServer({ node, store, clock: systemClock, url: address, admitted, file: path ?? null, invitations, invitedOnly, inContainer, takeUp, say }, token);
       const at = await server.listen(Number(page[2]), page[1]!);
       closePage = () => server.close();
-      writeAccess(pageFile, { url: at, token });
+      writeAccess(pageFile, { url: at, token, node: address });
       process.stdout.write(`its page is on ${at}: nectary node page prints the address to open\n`);
+      if (admitted().projects.length === 0) process.stdout.write('nobody sends work through it yet: nectary invite queen prints the line for a machine that does\n');
     } catch (error) {
       say(`no page: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   live.show(({ height }) =>
-    nodeLines({ url, overview: nodeOverview(node, store, admitted().donors), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS }, height),
+    nodeLines({ url: address, overview: nodeOverview(node, store, admitted().donors), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS, nameOf }, height),
   );
 }
 

@@ -18,21 +18,25 @@
 // add goes in, with its provider's hosts open, and `secret-guard.ts` looks for it in all that comes out.
 // The CLI keeps its session in the job's HOME, so a follow-up goes on with it from a new container.
 //
+// A job that brings a setup runs in what the setup made of its image: a container of the donor's runs it once, as
+// root and with the image open to writing, sees nothing of the job's files, and is kept as an image of this machine
+// for every job that asks for the same over the same image. The job then runs in it as in any other.
+//
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
 import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { NectaryError, toHex, type Followup, type Job } from '../protocol/index.ts';
+import { NectaryError, sha256Hex, toHex, utf8, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { AgentAdapter, AgentReader, AgentTurn, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
 import { saveSession, turnFor } from './agent-turn.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
-import { GuestImages, type Ran } from './guest-images.ts';
+import { fullImageName, GuestImages, type DockerCall, type Ran, type Taken } from './guest-images.ts';
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
-import { agentToolsFor, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
+import { agentToolsFor, DEFAULT_MAX_PULL_S, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 import { SecretGuard } from './secret-guard.ts';
@@ -143,6 +147,7 @@ export class DockerRunner implements Runner {
     let relay: Relay | null = null;
     let credential: CredentialProxy | null = null;
     let guest: string | null = null;
+    let prepared: string | null = null;
     let guard: SecretGuard | null = null;
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
@@ -196,25 +201,22 @@ export class DockerRunner implements Runner {
       const relayImage = policy.relay_image ?? DEFAULT_RELAY_IMAGE;
       const needsRelay = hosts.length > 0 || planned.contained !== null;
       let volumes: string[] = [];
+      const held: DockerCall = (args, print, timeoutMs, killer) =>
+        stopped
+          ? Promise.resolve({ code: -1, stdout: '', stderr: 'stopped' })
+          : this.call(
+              args,
+              (child) => {
+                current = child;
+                killer?.(() => void child.kill('SIGKILL'));
+              },
+              print,
+              null,
+              timeoutMs,
+            );
       if (isGuestImage(job, policy)) {
         guest = image;
-        const taken = await this.guests.take(
-          image,
-          (args, print, timeoutMs, killer) =>
-            stopped
-              ? Promise.resolve({ code: -1, stdout: '', stderr: 'stopped' })
-              : this.call(
-                  args,
-                  (child) => {
-                    current = child;
-                    killer?.(() => void child.kill('SIGKILL'));
-                  },
-                  print,
-                  null,
-                  timeoutMs,
-                ),
-          onOutput,
-        );
+        const taken = await this.guests.take(image, held, onOutput);
         fetch_ms = this.clock.nowMs() - from;
         if (stopped) return fetched({ kind: 'stopped' });
         if (taken.kind === 'refused') return fetched({ kind: 'refused', reason: 'policy_image', message: taken.why });
@@ -245,6 +247,24 @@ export class DockerRunner implements Runner {
         cpu: job.needs.resources.cpu ?? policy.resources.cpu,
         memory_mb: job.needs.resources.memory_mb ?? policy.resources.memory_mb,
       };
+      const { setup } = job.needs;
+      let runIn = image;
+      if (setup !== undefined) {
+        // By what makes it: the same setup over the same image is the same image, whichever job brings it.
+        prepared = `nectary-setup:${sha256Hex(utf8(`${fullImageName(image)}\n${setup}`)).slice(0, 40)}`;
+        const into = prepared;
+        let exit: number | null = null;
+        const taken = await this.guests.made(
+          into,
+          () => this.prepare({ box: `${name}-setup`, image, into, setup, relay, limits, limitMs: (policy.max_pull_s ?? DEFAULT_MAX_PULL_S) * 1000 }, onOutput, (child) => (current = child), () => stopped, (code) => (exit = code)),
+          held,
+        );
+        fetch_ms = this.clock.nowMs() - from;
+        if (stopped) return fetched({ kind: 'stopped' });
+        if (taken.kind === 'refused') return fetched({ kind: 'refused', reason: 'policy_image', message: taken.why });
+        if (taken.kind === 'failed') return fetched({ kind: 'crashed', error: taken.why, ...(exit === null ? {} : { reason: 'command_exit_nonzero' as const }) });
+        runIn = into;
+      }
       const [command, ...args] = plan.argv;
       const secrets = login?.secrets ?? {};
       const made = await this.call([
@@ -282,7 +302,7 @@ export class DockerRunner implements Runner {
         ...Object.keys(secrets).flatMap((variable) => ['--env', variable]),
         // The image's own entrypoint would wrap the job's command.
         `--entrypoint=${command}`,
-        image,
+        runIn,
         ...args,
       ], (child) => (current = child), undefined, null, undefined, secrets);
       if (stopped) return fetched({ kind: 'stopped' });
@@ -325,7 +345,8 @@ export class DockerRunner implements Runner {
         credential?.close();
         relay?.close();
         // By name, and also after a stop during `create`: it may have been made all the same.
-        await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`])]).catch(() => undefined);
+        await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`]), ...(job.needs.setup === undefined ? [] : [`${name}-setup`])]).catch(() => undefined);
+        if (prepared !== null) await this.guests.release(prepared).catch(() => undefined);
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
         return guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
       });
@@ -354,6 +375,63 @@ export class DockerRunner implements Runner {
       return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: inside.reader() } };
     };
     return { image, contained, ready };
+  }
+
+  /**
+   * Runs a setup over `image` and keeps what comes out as `into`. Null when it is made; else why not. The container
+   * is root over a copy of the image it may write in, with what docker gives any container to install with, and
+   * nothing of the donor's disk nor of the job's files: what it makes depends on the image and the setup alone.
+   * Its network is the job's: the hosts the job names and the policy lets it reach, through the proxy.
+   */
+  private async prepare(
+    the: { box: string; image: string; into: string; setup: string; relay: Relay | null; limits: { cpu: number; memory_mb: number }; limitMs: number },
+    onOutput: (chunk: string) => void,
+    started: (child: ChildProcess) => void,
+    stopped: () => boolean,
+    exited: (code: number) => void,
+  ): Promise<Taken | null> {
+    const { box, relay, limits } = the;
+    const drop = (): Promise<unknown> => this.call(['rm', '--force', '--volumes', box]).catch(() => undefined);
+    onOutput('nectary: running the setup, once: what it makes is kept for the jobs that bring the same\n');
+    // In the script and not in the container's environment, which would stay in the image: the proxy is of this run alone.
+    const way = relay === null ? '' : proxyEnv(relay.port).map((variable) => `export ${variable.slice(0, variable.indexOf('='))}='${variable.slice(variable.indexOf('=') + 1).replaceAll("'", "'\\''")}'\n`).join('');
+    const created = await this.call([
+      'create',
+      '--name', box,
+      '--label', `${LABEL}=${this.root}`,
+      '--pull', 'never',
+      '--init',
+      '--network', relay === null ? 'none' : `container:${relay.container}`,
+      '--user', '0:0',
+      '--security-opt', 'no-new-privileges',
+      '--pids-limit', String(MAX_PROCESSES),
+      '--cpus', String(limits.cpu),
+      '--memory', `${limits.memory_mb}m`,
+      '--memory-swap', `${limits.memory_mb}m`,
+      '--workdir', '/',
+      '--entrypoint=/bin/sh',
+      the.image,
+      '-c', `${way}${the.setup}`,
+    ], started);
+    if (stopped()) return drop().then(() => ({ kind: 'failed', why: 'stopped' }));
+    if (created.code !== 0) return drop().then(() => ({ kind: 'failed', why: `could not create the container of the setup: ${created.stderr.trim()}` }));
+    const from = this.clock.nowMs();
+    await this.call(['start', '--attach', box], started, (chunk) => onOutput(chunk), null, the.limitMs);
+    if (stopped()) return drop().then(() => ({ kind: 'failed', why: 'stopped' }));
+    const state = await this.state(box);
+    if (state === null || state.Status !== 'exited') {
+      const late = this.clock.nowMs() - from >= the.limitMs;
+      return drop().then(() => ({ kind: 'failed', why: late ? `the setup took longer than the ${the.limitMs / 1000} s this donor gives one` : `lost the container of the setup${state === null ? '' : ` (${state.Status})`}` }));
+    }
+    if (state.ExitCode !== 0) {
+      exited(state.ExitCode);
+      const why = state.OOMKilled ? `the setup went over its ${limits.memory_mb} MB of memory` : `the setup ended with code ${state.ExitCode}: what it printed last is in the logs`;
+      return drop().then(() => ({ kind: 'failed', why }));
+    }
+    const kept = await this.call(['commit', box, the.into], started);
+    await drop();
+    if (stopped()) return { kind: 'failed', why: 'stopped' };
+    return kept.code === 0 ? null : { kind: 'failed', why: `could not keep what the setup made: ${kept.stderr.trim()}` };
   }
 
   /** Resolves once the relay listens; rejects with what docker said when it does not. */

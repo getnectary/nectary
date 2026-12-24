@@ -113,6 +113,7 @@ const WAIT_REASONS = [
   'no_such_adapter',
   'sandbox_not_offered',
   'no_such_image',
+  'setup_not_allowed',
   'not_enough_resources',
   'host_not_allowed',
   'adapter_paused',
@@ -192,7 +193,11 @@ const WorkersReply = z
       agent_tools: z.array(z.string().max(256)).max(64).optional(),
       models: z.record(adapter, z.union([model, models])).optional(),
       any_image: z.literal(true).optional(),
+      setup: z.enum(['any', 'ask']).optional(),
       image_notes: z.string().max(1024).optional(),
+      // A node from before it said this says nothing, and the bridge then says nothing of it either.
+      egress: z.union([z.literal('any'), z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).max(MAX_LIST)]).optional(),
+      env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/)).max(64).optional(),
     }),
   )
   .max(MAX_LIST);

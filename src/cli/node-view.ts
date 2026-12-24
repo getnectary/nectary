@@ -5,6 +5,7 @@
 import { duration, explain } from '../bridge/index.ts';
 import { UNFINISHED, type DonorRecord, type JobRecord, type JobStatus, type Node, type NodeEvent, type Store } from '../node/index.ts';
 import { fingerprint, isSettled, JOB_STATES, type JobState, type KeyId } from '../protocol/index.ts';
+import { markOf } from './look.ts';
 import { ago, short, type EventLog, type Line } from './screen.ts';
 
 export interface NodeOverview {
@@ -68,65 +69,67 @@ export interface NodeScreen {
   now_ms: number;
   /** A donor silent for longer reads as offline: the node's lease period. */
   online_ms: number;
+  /** What a key is called at this node. Default its fingerprint. */
+  nameOf?: (key: KeyId) => string;
 }
 
 export function nodeLines(view: NodeScreen, height: number): Line[] {
-  const { overview, now_ms: now } = view;
-  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'title' }, { text: '' }, { text: 'Donors', style: 'title' }];
+  const { overview, now_ms: now, nameOf = fingerprint } = view;
+  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'brand' }, { text: '' }, { text: 'Donors', style: 'section' }];
   if (overview.donors.length === 0) lines.push({ text: '  none admitted', style: 'dim' });
   for (const donor of overview.donors) {
-    const name = `  ${fingerprint(donor.donor)}`;
+    const name = `  ${nameOf(donor.donor)}`;
     if (donor.seen_ms === null || donor.offer === null) {
-      lines.push({ text: `${name}  never seen`, style: 'dim' });
+      lines.push({ text: `${name}  never seen`, style: 'dim', mark: 'off' });
       continue;
     }
     const seen = ago(now - donor.seen_ms);
     if (now - donor.seen_ms > view.online_ms) {
-      lines.push({ text: `${name}  offline, last seen ${seen} ago`, style: 'bad' });
+      lines.push({ text: `${name}  offline, last seen ${seen} ago`, style: 'bad', mark: 'bad' });
       continue;
     }
     const has = [...donor.offer.kinds, ...donor.offer.adapters].join(', ') || 'nothing';
     const jobs = donor.jobs.length === 0 ? 'no job' : `on ${donor.jobs.map(short).join(', ')}`;
-    lines.push({ text: `${name}  online, seen ${seen} ago; ${donor.offer.free_slots} free slot(s); runs ${has}; ${jobs}` });
+    lines.push({ text: `${name}  online, seen ${seen} ago; ${donor.offer.free_slots} free slot(s); runs ${has}; ${jobs}`, mark: 'good' });
   }
 
-  lines.push({ text: '' }, { text: 'Jobs', style: 'title' });
+  lines.push({ text: '' }, { text: 'Jobs', style: 'section' });
   if (overview.open.length === 0) lines.push({ text: '  none waiting or running', style: 'dim' });
   // The oldest come first and the rest are counted: the events below keep their place.
   const room = Math.max(3, height - lines.length - 8);
   for (const job of overview.open.slice(0, room)) {
-    lines.push({ text: `  ${short(job.job_id)}  ${fingerprint(job.project)}  ${job.summary}`, ...(job.stalled ? { style: 'bad' as const } : {}) });
+    lines.push({ text: `  ${short(job.job_id)}  ${nameOf(job.project)}  ${job.summary}`, ...(job.stalled ? { style: 'bad' as const, mark: 'bad' as const } : { mark: markOf(job.state) }) });
   }
   if (overview.open.length > room) lines.push({ text: `  … ${overview.open.length - room} more`, style: 'dim' });
   const settled = Object.entries(overview.settled).map(([state, count]) => `${count} ${state}`);
   if (settled.length > 0) lines.push({ text: `  ended: ${settled.join(', ')}`, style: 'dim' });
 
-  lines.push({ text: '' }, { text: 'Lately', style: 'title' }, ...view.log.recent(now, Math.max(3, height - lines.length - 2)));
+  lines.push({ text: '' }, { text: 'Lately', style: 'section' }, ...view.log.recent(now, Math.max(3, height - lines.length - 2)));
   return lines;
 }
 
-export function nodeEventText(project: KeyId, event: NodeEvent): string {
-  const job = `job ${short(event.job_id)} of ${fingerprint(project)}`;
+export function nodeEventText(project: KeyId, event: NodeEvent, nameOf: (key: KeyId) => string = fingerprint): string {
+  const job = `job ${short(event.job_id)} of ${nameOf(project)}`;
   switch (event.kind) {
     case 'submitted':
       return `${job} submitted`;
     case 'state':
       return `${job} ${event.from} -> ${event.to}`;
     case 'stalled':
-      return `${job} stalled on donor ${fingerprint(event.donor)}: nothing printed for ${duration(event.quiet_ms)}`;
+      return `${job} stalled on donor ${nameOf(event.donor)}: nothing printed for ${duration(event.quiet_ms)}`;
     case 'resumed':
-      return `${job} prints again on donor ${fingerprint(event.donor)}`;
+      return `${job} prints again on donor ${nameOf(event.donor)}`;
   }
 }
 
 /** Logs every event committed from now on; those already in the store are history. */
-export function logEvents(store: Store, log: EventLog): void {
+export function logEvents(store: Store, log: EventLog, nameOf?: (key: KeyId) => string): void {
   const cursors = new Map<KeyId, number>();
   for (const project of store.listProjects()) cursors.set(project, store.listEvents(project, 0).at(-1)?.cursor ?? 0);
   store.onEvents((project) => {
     for (const event of store.listEvents(project, cursors.get(project) ?? 0)) {
       cursors.set(project, event.cursor);
-      log.add(event.at_ms, nodeEventText(project, event));
+      log.add(event.at_ms, nodeEventText(project, event, nameOf));
     }
   });
 }

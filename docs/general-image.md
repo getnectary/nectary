@@ -83,3 +83,44 @@ when the last job that asked for it lets go. Why a pull failed is in the donor's
 
 A job that asks for a GPU, and an agent job, may name only what the owner lists. The donor removes only the images it
 pulled for such jobs.
+
+## What a job installs by itself
+
+A tool that unpacks in a folder comes as an input (`docs/toolchains.md`). A system package does not: the job runs with
+no root and the image closed to writing. For that, a `command` job brings a **setup** (`needs.setup`): a shell script.
+
+```sh
+nectary jobs start --needs '{"setup":"apt-get update && apt-get install -y vlc","egress":["deb.debian.org"]}' -- ./run-tests.sh
+```
+
+The donor runs it once, as root, over the job's image, and keeps what comes out as an image of its own
+(`nectary-setup:…`). The job then runs in that image, closed as any other. The next job that brings the very same
+script over the same image starts in it at once; a script changed by one character makes another image. So a setup is
+kept small and the same from job to job.
+
+- It sees none of the job's files, and nothing of the donor's disk.
+- Its network is the job's: the hosts in `needs.egress` that the donor lets it reach, through the proxy.
+- It is not sealed: the node sees it, as it sees the image and the hosts. No secret goes in it.
+- If it fails, the job ends `failed` (`command_exit_nonzero`), with what it printed in the logs. Nothing is kept.
+- The images it makes count with those pulled: `max_image_bytes` for one, `image_cache_bytes` for all, the least
+  used removed first. It may run for `max_pull_s` at most.
+- Never for an agent job, nor for one with a GPU, nor outside Docker.
+
+**The owner of the donor says yes first.** A job with a setup nobody said yes to waits, and on that machine:
+
+```sh
+nectary allow                          # the jobs that wait, and what each asks
+nectary allow <job>                    # its setup, whole
+nectary allow <job> --once             # that job alone
+nectary allow <job> --always           # that setup, for every job of that queen from now on
+nectary allow <job> --always --any-setup   # any setup she brings: none is shown again
+```
+
+In the policy this is `setups` of the project: the list of those said yes to, each by the SHA-256 of its text, or `"any"`.
+
+```json
+"projects": { "<project id>": { "kinds": ["command"], "sandboxes": ["docker"], "setups": "any" } }
+```
+
+What saying yes means: that script runs as root in a container of this machine, with what Docker gives any container.
+It is the same trust as building an image somebody else wrote. The job itself never has it.

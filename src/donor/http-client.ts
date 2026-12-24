@@ -5,11 +5,12 @@
 import { errorFromWire, NectaryError, toBase64Url, type Envelope, type KeyId, type KeyPair } from '../protocol/index.ts';
 import { DEFAULT_MAX_BLOB_BYTES, isLoopback, joinInput, PIECE_BYTES, piecesOf, sessionInput, type Arriving, type Beat, type Body, type ClaimReply, type HeartbeatAnswer, type Offer, type ResultAnswer, type Role } from '../node/index.ts';
 import { NoReply, type NodeLink } from './link.ts';
+import { pinnedFetch, readAddress } from './pinned-fetch.ts';
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface HttpSessionOptions {
-  /** Base URL of the node, e.g. `https://node.example` or `http://127.0.0.1:7070`. */
+  /** Where the node is: `https://node.example`, `http://127.0.0.1:7070`, or `https://192.168.1.5:7443#<key>` for one that made its own certificate. */
   url: string;
   key: KeyPair;
   role: Role;
@@ -22,6 +23,8 @@ export interface HttpSessionOptions {
   timeoutMs?: number;
   /** Most bytes a blob may have; a longer reply is not read. Default: the node's own limit. */
   maxBlobBytes?: number;
+  /** Told to whoever runs the node while this key is not let in: what it is called, and for a donor whom it is to work for. */
+  asks?: { name?: string; for?: string };
 }
 
 export interface Request {
@@ -50,6 +53,7 @@ export class HttpSession {
   private readonly key: KeyPair;
   private readonly role: Role;
   private readonly fetch: Fetch;
+  private readonly asks: { name?: string; for?: string };
   private readonly timeoutMs: number;
   private readonly maxBlobBytes: number;
   /** The session being opened or in use; shared, so calls that start together open one. */
@@ -58,14 +62,16 @@ export class HttpSession {
   opened = 0;
 
   constructor(options: HttpSessionOptions) {
-    const { protocol, hostname } = new URL(options.url);
+    const { url, pin } = readAddress(options.url);
+    const { protocol, hostname } = new URL(url);
     if (protocol !== 'https:' && !(protocol === 'http:' && isLoopback(hostname))) {
       throw new NectaryError('bad_request', `${options.url}: a node on another machine is reached over https only: plain http would show the session and the files to the network`);
     }
-    this.url = options.url.replace(/\/+$/, '');
+    this.url = url;
     this.key = options.key;
     this.role = options.role;
-    this.fetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
+    this.asks = options.asks ?? {};
+    this.fetch = options.fetch ?? (pin === null ? (to, init) => globalThis.fetch(to, init) : pinnedFetch(pin));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
   }
@@ -113,7 +119,7 @@ export class HttpSession {
   }
 
   private async open(): Promise<string> {
-    const { nonce } = (await this.send({ method: 'POST', path: '/v1/auth/challenge', json: { key: this.key.id, role: this.role } }, null)) as {
+    const { nonce } = (await this.send({ method: 'POST', path: '/v1/auth/challenge', json: { key: this.key.id, role: this.role, ...this.asks } }, null)) as {
       nonce: string;
     };
     const sig = toBase64Url(this.key.sign(sessionInput(this.role, nonce, new URL(this.url).origin)));

@@ -32,7 +32,10 @@ No hosted service, no billing, no strangers.
 - **Every error that leaves a function is a `NectaryError`** with a code of the closed list.
 - **A job's state changes only through `transition`** of `src/protocol`.
 - **No vendor SDK.** Agents are driven through their CLIs. A new dependency is asked for first.
-- **How a node is deployed is not in here:** proxies, certificates, units and DNS belong to whoever runs it.
+- **Access is not trust.** The node says who may connect to it, and nothing else. Who works for whom is between a project and its
+  donors, in a code the node never sees whole: nothing the node says may add a donor to a project, or a project to a donor.
+- **How a node is deployed is not in here:** proxies, units and DNS belong to whoever runs it. The one certificate in here is the one
+  a node makes for itself, known by the key in its address, so that nobody has to make any.
 
 ## Working here
 

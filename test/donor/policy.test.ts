@@ -68,6 +68,32 @@ describe('donor policy', () => {
     expect(misfitReason(command({ needs: { image: `other/img@sha256:${'b'.repeat(64)}` } }), policy())).toBe('policy_image');
   });
 
+  it('opens to a project the hosts lent to it, and to one job what its owner let that job alone have, and to no other', () => {
+    const hosts = { egress: ['repo.example'] };
+    const lent = policy({ projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker'], egress: ['repo.example'] }, [stranger.id]: { kinds: ['command'], sandboxes: ['docker'] } } });
+    expect(misfitReason(command({ needs: hosts }), lent)).toBeNull();
+    expect(misfitReason(JobSchema.parse(commandJob(stranger, keys, { needs: hosts })), lent)).toBe('policy_egress');
+    expect(offerFrom(lent, 1, [])).toMatchObject({ egress: ['registry.npmjs.org'], egress_for: { [project.id]: ['repo.example'] } });
+
+    const job = command({ needs: hosts });
+    const once = policy({ grants: { [job.job_id]: { project: project.id, egress: ['repo.example'] } } });
+    expect(misfitReason(job, once)).toBeNull();
+    expect(misfitReason(command({ needs: hosts }), once)).toBe('policy_egress');
+    expect(misfitReason(job, policy({ grants: { [job.job_id]: { project: stranger.id, egress: ['repo.example'] } } }))).toBe('policy_egress');
+    expect(offerFrom(once, 1, []).grants).toEqual({ [job.job_id]: { egress: ['repo.example'] } });
+    expect(parsePolicy(JSON.parse(JSON.stringify(once))).grants).toEqual(once.grants);
+  });
+
+  it('lets one job name the image its owner let it, from a registry it pulls from, and no other job', () => {
+    const guest = `docker.io/library/gradle@sha256:${'b'.repeat(64)}`;
+    const job = command({ needs: { image: guest } });
+    expect(misfitReason(job, policy())).toBe('policy_image');
+    expect(misfitReason(job, policy({ grants: { [job.job_id]: { project: project.id, image: guest } } }))).toBeNull();
+    expect(misfitReason(command({ needs: { image: guest } }), policy({ grants: { [job.job_id]: { project: project.id, image: guest } } }))).toBe('policy_image');
+    const far = command({ needs: { image: `registry.example/other@sha256:${'c'.repeat(64)}` } });
+    expect(misfitReason(far, policy({ grants: { [far.job_id]: { project: project.id, image: far.needs.image! } } }))).toBe('policy_image');
+  });
+
   it('refuses a host the donor does not open with policy_egress', () => {
     expect(misfitReason(command({ needs: { egress: ['evil.example'] } }), policy())).toBe('policy_egress');
     expect(misfitReason(command({ needs: { egress: ['evil.example'] } }), policy({ egress: 'any' }))).toBeNull();
@@ -97,6 +123,7 @@ describe('donor policy', () => {
       holding: ['f'.repeat(32)],
       egress: ['registry.npmjs.org'],
       agent_tools: { [project.id]: [] },
+      setups_for: { [project.id]: [] },
     });
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);
   });

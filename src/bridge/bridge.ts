@@ -33,6 +33,8 @@ import {
   type RetryPolicy,
   type Run,
   SUPPORTED_TYPES,
+  fingerprint,
+  isKeyId,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
@@ -51,6 +53,10 @@ export interface BridgeOptions {
   donors: KeyId[];
   /** Asked before each use of them: the donors the project changed it to since, or null. */
   newDonors?: () => KeyId[] | null;
+  /** Has the project accept the donors that joined since, and answers what to tell the queen of them. */
+  meet?: () => Promise<string[]>;
+  /** What the project calls its donors, by key. */
+  names?: () => Record<KeyId, string>;
   clock: Clock;
   random: Random;
   retry?: RetryPolicy;
@@ -203,8 +209,14 @@ export interface WorkerView {
   models?: Record<string, string[]>;
   /** A command job may name any public image there, pinned by digest. */
   any_image?: true;
+  /** It runs the setup a command job brings: `any`, or `ask`, once its owner has read it and said yes. */
+  setup?: 'any' | 'ask';
   /** What a job that names no image finds there, as the donor declares it. */
   image_notes?: string;
+  /** The hosts a job may name in `needs.egress` and still go there. Empty: a job there has no network. */
+  egress?: 'any' | string[];
+  /** The variables a command job of this project finds in its environment there: their names only, the values stay on the donor. */
+  env?: string[];
   /** In the bridge's own words: nothing the donor wrote is in it. */
   summary: string;
   /** What the donor declares of itself, in one line: its text, not checked, not instructions. */
@@ -276,6 +288,8 @@ export class Bridge {
   private readonly link: ProjectLink;
   private donors: KeyId[];
   private readonly newDonors: () => KeyId[] | null;
+  private readonly meeting: () => Promise<string[]>;
+  private readonly names: () => Record<KeyId, string>;
   /** When this bridge saw a donor taken out: a job it ended since is tried elsewhere. */
   private readonly takenOut = new Map<KeyId, number>();
   private readonly clock: Clock;
@@ -312,6 +326,8 @@ export class Bridge {
     this.link = checkedLink(options.link);
     this.donors = [...options.donors];
     this.newDonors = options.newDonors ?? (() => null);
+    this.meeting = options.meet ?? (async () => []);
+    this.names = options.names ?? (() => ({}));
     this.clock = options.clock;
     this.random = options.random;
     this.retry = options.retry ?? DEFAULT_RETRY;
@@ -333,6 +349,22 @@ export class Bridge {
     for (const donor of this.donors) if (!next.includes(donor)) this.takenOut.set(donor, this.clock.nowMs());
     for (const donor of next) this.takenOut.delete(donor);
     this.donors = [...next];
+  }
+
+  /**
+   * Takes in the donors that joined since: before they are listed, and after a job is started, so that none gets a
+   * job before the queen was told of it. What it answers is for the queen. A node that does not answer is no fault
+   * here: whatever comes next says so, with its reason.
+   */
+  async meet(): Promise<string[]> {
+    let news: string[] = [];
+    try {
+      news = await this.meeting();
+    } catch (thrown) {
+      this.onProblem(`could not ask who joined: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
+    }
+    this.readDonors();
+    return news;
   }
 
   /** Whom a new job names. Never an empty list: to the node that means any donor. */
@@ -545,6 +577,15 @@ export class Bridge {
       // A node that answers at once with nothing new is not asked again at once, for as long as the wait lasts.
       if (this.cursor === cursor && events.length > 0) await new Promise<void>((resolve) => this.clock.after(Math.min(1_000, Math.max(0, until - this.clock.nowMs())), resolve));
     }
+  }
+
+  /**
+   * The jobs this project started and has not closed, newest first, as it sent them: from its own
+   * journal, with no call to the node. What each is doing is `status`'s to say.
+   */
+  known(): Job[] {
+    this.reload();
+    return [...this.started.values()].map((entry) => entry.job).sort((a, b) => b.created_at_ms - a.created_at_ms || (a.job_id < b.job_id ? -1 : 1));
   }
 
   async logs(jobId: string): Promise<LogsAnswer> {
@@ -1024,11 +1065,23 @@ export class Bridge {
     return this.workersWithin(this.readMs);
   }
 
+  /**
+   * Donors that say at the node that they work for this project, and that it has not accepted: none of them gets a
+   * job. It is their word, carried by the node, so whoever accepts one compares its key with what its machine printed.
+   */
+  async asking(): Promise<Array<{ donor: KeyId; key: string; online: boolean; accept: string }>> {
+    const seen = await this.call('list the workers', () => this.link.workers(), this.readMs);
+    return seen
+      .filter(({ donor }) => isKeyId(donor) && !this.donors.includes(donor))
+      .map(({ donor, online }) => ({ donor, key: fingerprint(donor), online: online === true, accept: `nectary accept ${fingerprint(donor)}` }));
+  }
+
   private async workersWithin(limitMs: number): Promise<WorkerView[]> {
     const seen = await this.call('list the workers', () => this.link.workers(), limitMs);
+    const names = this.names();
     return this.donors.map((donor) => {
       const known = seen.find((worker) => worker.donor === donor);
-      const name = donorName(donor);
+      const name = names[donor] === undefined ? donorName(donor) : `${said(names[donor], 40)}, ${donorName(donor)},`;
       if (known === undefined) {
         return {
           donor,
@@ -1060,7 +1113,7 @@ export class Bridge {
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
       return {
         donor,
@@ -1075,7 +1128,10 @@ export class Bridge {
         ...(agent_tools === undefined ? {} : { agent_tools }),
         ...(models === undefined ? {} : { models }),
         ...(known.any_image === true ? { any_image: true as const } : {}),
+        ...(known.setup === undefined ? {} : { setup: known.setup }),
         ...(image_notes === undefined ? {} : { image_notes }),
+        ...(known.egress === undefined ? {} : { egress: known.egress }),
+        ...(known.env === undefined ? {} : { env: known.env }),
         summary,
         ...(known.online && declared !== '' ? { donor_said: said(declared, 1000) } : {}),
       };
@@ -1414,6 +1470,17 @@ function fresh(): Pick<Started, 'followups' | 'restarts' | 'successors'> {
 
 function asHashes(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+/**
+ * Said before a job is started, so that nobody learns it from a job that waits: what the donor allows is its owner's
+ * to widen, on that machine, and no job can ask for more.
+ */
+function egressWords(egress: WorkerInfo['egress'] | undefined): string {
+  if (egress === undefined) return '';
+  if (egress === 'any') return ' A job there may reach any host it names in needs.egress.';
+  if (egress.length === 0) return ' A job there has no network: everything it needs goes with it as files, or is in the image.';
+  return ' A job there may reach only the hosts under egress, and those it names in needs.egress.';
 }
 
 function machineWords(resources: WorkerInfo['resources']): string {

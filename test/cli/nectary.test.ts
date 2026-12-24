@@ -136,6 +136,8 @@ describe('nectary, one command for every piece', () => {
 
   it('says which commands there are, and refuses any other', () => {
     expect(nectary(['--help'])).toMatchObject({ code: 0, out: expect.stringContaining('Usage: nectary <command>') });
+    // It is read in a terminal as narrow as any: no line of it is cut or wrapped there.
+    for (const line of nectary(['--help']).out.split('\n')) expect(line.length, line).toBeLessThanOrEqual(80);
     expect(nectary([]).code).toBe(2);
     expect(nectary(['jobs', '--help']).out).toMatch(/^Usage: nectary jobs <command>/);
     expect(nectary(['fly'])).toMatchObject({ code: 2, err: expect.stringContaining('no command fly') });

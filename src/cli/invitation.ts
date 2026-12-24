@@ -1,10 +1,12 @@
-// The code of an invitation: where the node is and which project asks, and when it is for one machine, the
-// token that lets that machine in to the node. With a token it is a secret until it is used.
+// The code of an invitation, all that whoever gets it needs: where the node is, with its key when it made its own
+// certificate, and a token that lets one key in, once. With a token it is a secret until it is used.
 //
-// It may carry a second secret, of the project alone. The node never sees it: what the donor makes from it and
-// its own key tells the project that this key is the one that had the code, whatever the node says.
+// One for a project says no more: it gives access to the node. One for a donor names the project it is to work for
+// and carries a second secret, of that project alone. The node never sees it: what the donor makes from it and its
+// own key tells the project that this key is the one that had the code, whatever the node says.
 
 import { createHmac } from 'node:crypto';
+import { readAddress } from '../donor/index.ts';
 import { isLoopback } from '../node/index.ts';
 import { isKeyId, sha256Hex, toBase64Url, utf8, type KeyId, type KeyPair } from '../protocol/index.ts';
 
@@ -14,8 +16,9 @@ export const DEFAULT_VALID_MS = 3_600_000;
 
 export interface Invitation {
   node: string;
-  project: KeyId;
-  /** Lets in one machine, once. Without it a person lets in the key that `nectary join` prints. */
+  /** Whom a donor is to work for. Missing: the code is for a project, to connect. */
+  project?: KeyId;
+  /** Lets in one key, once. Without it a person lets in the key that `nectary join` prints. */
   token?: string;
   secret?: string;
 }
@@ -35,17 +38,22 @@ export function readCode(code: string): Invitation {
     throw cut;
   }
   const { node, project, token, secret } = raw ?? {};
-  if (typeof node !== 'string' || !isKeyId(project)) throw cut;
+  if (typeof node !== 'string' || (project !== undefined && !isKeyId(project)) || (project === undefined && token === undefined)) throw cut;
   const isSecret = (value: unknown): value is string | undefined => value === undefined || (typeof value === 'string' && SECRET.test(value));
   if (!isSecret(token) || !isSecret(secret)) throw cut;
   const problem = urlProblem(node);
   if (problem !== null) throw new Error(`the invitation names a node that cannot be used: ${problem}`);
-  return { node, project, ...(token === undefined ? {} : { token }), ...(secret === undefined ? {} : { secret }) };
+  return { node, ...(project === undefined ? {} : { project }), ...(token === undefined ? {} : { token }), ...(secret === undefined ? {} : { secret }) };
 }
 
 /** Why a donor or a bridge would not talk to a node at that URL; null when it would. */
 export function urlProblem(text: string): string | null {
   if (!URL.canParse(text)) return `not a URL: ${text}`;
+  try {
+    readAddress(text);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
   const url = new URL(text);
   if (url.protocol === 'https:') return null;
   if (url.protocol === 'http:' && isLoopback(url.hostname)) return null;
