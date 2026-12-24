@@ -223,8 +223,8 @@ nectary jobs start --needs '{"egress": ["repo.maven.apache.org"], "caches": [{"n
   `/job/home/.cargo`.
 - It is an aid, never a need. Another donor has another folder, a donor may keep none, and one that is full lets go of the
   caches used longest ago. A job that only passes with a warm cache is a job that fails some day.
-- While the job runs, `logs` says of each what it found: `new`, or how much there was from before. Once it is done nothing says
-  it any more.
+- `logs` says of each what it found: `new`, or how much there was from before. They are among the first lines of the job, and
+  `logs` keeps only the last ones: after a long output they are gone.
 - Only your project sees it; no other project of that donor does. Two jobs of yours at once share it.
 - Nothing in it comes back: results go in `out/`. And no secret goes in it: it stays on the donor's disk after the job.
 - A job on `host` runs without them, and says so.

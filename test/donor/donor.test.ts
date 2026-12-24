@@ -249,6 +249,41 @@ describe('donor loop: a job from claim to result', () => {
     expect(quiet.counters).toEqual([]);
   });
 
+  it('tells the node the end of the output before the result of work that is over between two beats', async () => {
+    let tap!: TapLink;
+    const script = { output: [{ at_ms: 100, chunk: 'first line\n' }, { at_ms: 400, chunk: 'last line\n' }], end: { kind: 'exit' as const, at_ms: 500, code: 0 } };
+    const w = world({ link: (inner) => (tap = new TapLink(inner)), script });
+    const job = w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(FIRST_BEAT_MS);
+    expect(tap.counters).toEqual([1]);
+    expect(w.results(job.job_id)).toHaveLength(1);
+    expect(openStatus(w.node.jobs.status(project.id, job.job_id), project.secrets)).toMatchObject({
+      state: 'done',
+      worker: { progress: { phase: 'collecting', tail: 'first line\nlast line\n' } },
+    });
+    await w.clock.advanceAsync(3 * BEAT_MS);
+    expect(tap.counters).toEqual([1]);
+  });
+
+  it('sends the result all the same when the node does not take that last beat', async () => {
+    class Deaf extends TapLink {
+      override heartbeat(leaseId: string, beat: Parameters<NodeLink['heartbeat']>[1]) {
+        this.counters.push(beat.counter);
+        return Promise.reject(new NoReply('no answer'));
+      }
+    }
+    let tap!: TapLink;
+    const script = { output: [{ at_ms: 100, chunk: 'a line\n' }], end: { kind: 'exit' as const, at_ms: 500, code: 0 } };
+    const w = world({ link: (inner) => (tap = new Deaf(inner)), script });
+    const job = w.submit(commandJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(FIRST_BEAT_MS);
+    expect(tap.counters).toEqual([1]);
+    expect(w.results(job.job_id)).toHaveLength(1);
+    expect(w.stateOf(job.job_id)).toBe('done');
+  });
+
   it('counts heartbeats from 1 on its lease and never repeats a counter', async () => {
     let tap!: TapLink;
     const w = world({ link: (inner) => (tap = new TapLink(inner)) });

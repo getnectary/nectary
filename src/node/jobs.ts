@@ -47,7 +47,7 @@ export interface JobStatus {
   timeline: TimelineEntry[];
   /** Queued only: why each known donor has not taken it. */
   waiting?: Waiting;
-  /** Leased or running only: who has it and what it last said. */
+  /** Leased or running: who has it and what it last said. Ended and not closed: who had it last, and what that one last said. */
   worker?: Worker;
 }
 
@@ -108,6 +108,8 @@ export interface ProjectUsage {
 }
 
 export const UNFINISHED: readonly JobState[] = ['queued', 'leased', 'running'];
+/** Over, with its results still there. */
+const ENDED: readonly JobState[] = ['done', 'failed', 'lost', 'cancelled', 'expired'];
 
 export class Jobs {
   private readonly leaseMs: number;
@@ -222,6 +224,11 @@ export class Jobs {
     if (job.state === 'leased' || job.state === 'running') {
       const lease = this.store.listLeases(project, jobId).find((candidate) => candidate.status === 'active');
       if (lease !== undefined) status.worker = this.worker(job, lease);
+    }
+    if (ENDED.includes(job.state)) {
+      // What the work last printed is asked for after it ends too: a short job is over before anyone looks.
+      const last = this.store.listLeases(project, jobId).findLast((candidate) => candidate.progress !== null);
+      if (last !== undefined) status.worker = this.worker(job, last);
     }
     return status;
   }

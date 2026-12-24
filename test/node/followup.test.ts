@@ -116,6 +116,26 @@ function stateOf({ node }: World, jobId: string) {
 }
 
 describe('follow-up, happy path', () => {
+  it('keeps what the work last printed while its donor only holds the workspace, and takes the output of the next turn', () => {
+    const world = setup();
+    const { node } = world;
+    const draft = agentJob(project, keys);
+    const { sha256 } = node.jobs.submit(sealed('job', draft, project));
+    const { lease_id } = node.leases.claim(donor.id, 'claim-tail', offer).lease!;
+    node.leases.heartbeat(donor.id, lease_id, { counter: 1, progress: { phase: 'collecting', tail: 'the last line\n' } });
+    world.store.putBlob(project.id, outFile.sha256, outBytes);
+    const answer = node.leases.result(lease_id, resultEnvelope({ job_id: draft.job_id, sha256 }));
+    const tailOf = () => node.jobs.status(project.id, draft.job_id).worker?.progress;
+
+    node.leases.heartbeat(donor.id, lease_id, { counter: 2, progress: { phase: 'idle' } });
+    node.leases.heartbeat(donor.id, lease_id, { counter: 2, progress: { phase: 'idle' } });
+    expect(tailOf()).toEqual({ phase: 'idle', tail: 'the last line\n' });
+
+    node.jobs.followup(followupEnvelope({ job_id: draft.job_id, sha256, lease_id, last: answer.sha256 }));
+    node.leases.heartbeat(donor.id, lease_id, { counter: 3, progress: { phase: 'running', tail: 'second turn\n' } });
+    expect(tailOf()).toEqual({ phase: 'running', tail: 'second turn\n' });
+  });
+
   it('reaches the donor on heartbeats until acknowledged, runs, and settles done with seq 1; then seq 2 works too', () => {
     const world = setup();
     const { node, store } = world;

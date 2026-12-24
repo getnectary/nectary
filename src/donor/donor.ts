@@ -181,6 +181,8 @@ interface Work {
   stopFor: 'wall' | 'cancel' | 'withdrawn' | null;
   result: KeptResult | null;
   delivering: boolean;
+  /** The result whose last output the node was told of. */
+  saidEndOf: KeptResult | null;
   beating: boolean;
   /** Deliveries handled, by hash; acknowledged while the node still repeats them. */
   handled: Set<string>;
@@ -851,6 +853,7 @@ export class Donor {
       stopFor: null,
       result: null,
       delivering: false,
+      saidEndOf: null,
       beating: false,
       handled: new Set(),
       acks: new Set(),
@@ -1189,6 +1192,8 @@ export class Donor {
     if (kept === null || work.delivering) return;
     work.delivering = true;
     try {
+      await this.sayEnd(work, kept);
+      if (this.works.get(work.job.job_id) !== work) return;
       for (;;) {
         const leaseId = work.lease?.id ?? work.lastLeaseId;
         const outcome = await this.send(leaseId, work.job.project, kept);
@@ -1208,6 +1213,18 @@ export class Donor {
     } finally {
       work.delivering = false;
     }
+  }
+
+  /**
+   * The end of the output, to the node before the result: work that is over between two beats would
+   * leave only what the last one carried. Once for each result, and not retried: the result does not wait for it.
+   */
+  private async sayEnd(work: Work, kept: KeptResult): Promise<void> {
+    if (work.saidEndOf === kept) return;
+    work.saidEndOf = kept;
+    // With nothing printed here (a result carried over a restart), a beat would put nothing over what the node has.
+    if (work.lease === null || work.tail === '' || work.phase !== 'sending') return;
+    await this.beat(work, work.lease);
   }
 
   private accepted(work: Work, kept: KeptResult): void {

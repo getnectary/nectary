@@ -566,7 +566,7 @@ describe('the start commands', () => {
       jobs('workers'),
     ]);
     expect(JSON.parse(status.lines.join('\n'))).toMatchObject({ job_id: goodId, state: 'done' });
-    expect(logs.lines).toEqual(['(nothing printed; the job is done)']);
+    expect(logs.lines).toEqual(['nectary: fetching inputs', 'working']);
     expect(result.lines).toContain('working');
     expect(file.lines).toEqual(['made']);
     expect(workers.lines.join()).toMatch(/is online/);

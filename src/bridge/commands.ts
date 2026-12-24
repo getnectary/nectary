@@ -250,7 +250,7 @@ async function follow(bridge: BridgeCalls, first: string, maxMs: number | null, 
     let logs: LogsAnswer | null = null;
     try {
       view = await bridge.wait(jobId, Math.max(0, Math.min(wait, left())));
-      if (!view.settled) logs = await bridge.logs(jobId);
+      logs = await bridge.logs(jobId);
     } catch (thrown) {
       const error = asNectaryError(thrown);
       if (!error.retryable) throw error;
@@ -267,7 +267,8 @@ async function follow(bridge: BridgeCalls, first: string, maxMs: number | null, 
     const run = `${jobId} ${view.attempts_used} ${view.donor ?? ''}`;
     if (run !== holder) output = new OutputLines();
     holder = run;
-    const lines = logs === null ? output.rest() : output.next(logs.tail);
+    // An ended job has printed all it will: what the last look did not have, and a line with no end.
+    const lines = logs === null ? output.rest() : [...output.next(logs.tail), ...(view.settled ? output.rest() : [])];
     if (lines.length > 0) {
       saidAt = io.clock.nowMs();
       say(lines.map((line) => `  ${face?.dim('|') ?? '|'} ${line}\n`).join(''));

@@ -18,7 +18,7 @@ import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry
 import { askOf, keptFor, misfit, refusedBefore, stillOut, type Ask } from './matching.ts';
 import { readResult, type ResultView } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
-import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer } from './wire.ts';
+import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer, type Progress } from './wire.ts';
 
 /** How long a lease lasts without a heartbeat, unless the node is configured otherwise. */
 export const DEFAULT_LEASE_MS = 60_000;
@@ -221,7 +221,7 @@ export class Leases {
     const started = output && lease.output_at_ms === null;
     if (lease.status !== 'ended') {
       next.deadline_ms = now + this.leaseMs;
-      next.progress = beat.progress;
+      next.progress = lease.status === 'idle' ? withTailOf(lease.progress, beat.progress) : beat.progress;
       next.beat_at_ms = now;
     }
     if (output) {
@@ -437,6 +437,16 @@ export class Leases {
  * alive, not work moving; neither is a beat in another phase or one that carries no tail, or a
  * donor that stops sending the tail would read as a job that woke up.
  */
+/** A donor that only keeps a workspace says nothing of its output: what the work last printed stays. */
+function withTailOf(before: Progress | null, now: Progress): Progress {
+  if (before === null || now.tail !== undefined || now.sealed_tail !== undefined) return now;
+  return {
+    ...now,
+    ...(before.tail === undefined ? {} : { tail: before.tail }),
+    ...(before.sealed_tail === undefined ? {} : { sealed_tail: before.sealed_tail }),
+  };
+}
+
 function printedSomething(lease: LeaseRecord, beat: Beat): boolean {
   if (beat.progress.phase !== 'running') return false;
   if (lease.output_at_ms === null) return true;

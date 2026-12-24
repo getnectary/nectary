@@ -55,6 +55,21 @@ describe('commands: wait', () => {
     expect(states.filter((state) => state === 'done')).toHaveLength(1);
   });
 
+  it('prints what the work printed after the last look, and all of it for a job that was over before the first', async () => {
+    const w = world({ script: ending({ kind: 'exit', at_ms: 900, code: 0 }, [{ at_ms: 100, chunk: 'compiling\n' }, { at_ms: 800, chunk: 'no line end' }]) });
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: { kind: 'command', argv: ['make'] } });
+    const { code, out } = await shell(w)(['wait', job_id], {}, null, 60_000);
+    expect(code).toBe(EXIT.ok);
+    expect(out.match(/\| compiling/g)).toHaveLength(1);
+    expect(out.match(/\| no line end/g)).toHaveLength(1);
+    expect(out.indexOf('| no line end')).toBeLessThan(out.indexOf('] done:'));
+
+    const again = await shell(w)(['wait', job_id], {}, null, 1_000);
+    expect(again.out.match(/\| compiling/g)).toHaveLength(1);
+    expect((await shell(w)(['logs', job_id])).out).toBe('compiling\nno line end\n');
+  });
+
   it('says how the job ended by its exit code', async () => {
     const failed = world({ script: ending({ kind: 'exit', at_ms: 1_000, code: 3 }) });
     failed.donor(donorA);

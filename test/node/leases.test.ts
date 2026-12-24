@@ -295,6 +295,33 @@ describe('heartbeat', () => {
     expect(store.getLease(lease_id)).toEqual(lease);
   });
 
+  it('says of an ended job what its work last printed, the same when the last beat comes twice, until the job is closed', () => {
+    const { store, node } = setup();
+    const job = submit(node, { run: { kind: 'command', argv: ['true'] }, needs: { sandbox: 'docker' } });
+    const { lease_id } = node.leases.claim(donorA.id, 'c1', offer({ kinds: ['command'] })).lease!;
+    node.leases.heartbeat(donorA.id, lease_id, { counter: 1, progress: { phase: 'running', tail: 'step 1\n' } });
+    const last = { counter: 2, progress: { phase: 'collecting' as const, tail: 'step 1\nstep 2\n' } };
+    const answer = node.leases.heartbeat(donorA.id, lease_id, last);
+    expect(node.leases.heartbeat(donorA.id, lease_id, last)).toEqual(answer);
+    upload(store);
+    node.leases.result(lease_id, resultEnvelope(donorA, job));
+
+    const ended = node.jobs.status(projectA.id, job.job_id);
+    expect(ended).toMatchObject({ state: 'done', worker: { donor: donorA.id, stalled: false, progress: { phase: 'collecting', tail: 'step 1\nstep 2\n' } } });
+    expect(node.jobs.status(projectA.id, job.job_id).worker).toEqual(ended.worker);
+
+    node.jobs.close(projectA.id, job.job_id);
+    expect(node.jobs.status(projectA.id, job.job_id).worker).toBeUndefined();
+  });
+
+  it('says nothing of a worker for a job that ended with no donor ever on it', () => {
+    const { clock, node } = setup();
+    const job = submit(node, { expires_at_ms: T0 + 60_000 });
+    clock.advance(60_000);
+    expect(node.jobs.status(projectA.id, job.job_id)).toMatchObject({ state: 'expired' });
+    expect(node.jobs.status(projectA.id, job.job_id).worker).toBeUndefined();
+  });
+
   it.each([
     ['a counter that is not a number', { counter: Number.NaN, progress: { phase: 'running' } }],
     ['a negative counter', { counter: -5, progress: { phase: 'running' } }],
