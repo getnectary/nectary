@@ -2,7 +2,7 @@
   "files": {
     ".claude/settings.json": "c8ed1472d80391e7048bcf71cbaa91a3dc112a0cd91642a7804d631cbb3b08e6",
     ".githooks/pre-commit": "34f7cdf6a9a13a34ca14cabd1e44920ca1b6ee8e577eb231b6662382ffcc9b41",
-    "package.json": "dab8b794ba8c8af95e89956b7bdc07e1028c7737477d9fc482bb43dcb2388911",
+    "package.json": "fd346b3449bae15d2eaa56c6774ecc009c1df0372d593047f7b499a3b79288ef",
     "pnpm-workspace.yaml": "f5aa5c6f92ef4f38d18e60e1c44faf981dc534531a345f4791ef0445de09dcc3",
     "scripts/core-lock.mjs": "a795795f237e00ed0961fdf99fb7f3e2c6797f61a8042d99d0339a4955248531",
     "src/ports.ts": "d5e5c66d4d2e8beba1430816dfae780d006547fa3999bfc9a50c6691530678e1",
