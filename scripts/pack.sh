@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nectary in one file for another machine, which needs only Node 22.18 or newer: no pnpm, no git, no registry.
+# Nectary in one file for another machine, which needs only Node 24 or newer: no pnpm, no git, no registry.
 #
 #   sh scripts/pack.sh        writes dist/nectary.tgz
 #   there:  tar xzf nectary.tgz && ./nectary/nectary join <code>
@@ -16,8 +16,8 @@ cp -RL node_modules/zod "$made/nectary/node_modules/zod"
 cat > "$made/nectary/nectary" <<'IN'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
-node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' 2>/dev/null ||
-  { echo "nectary needs Node 22.18 or newer; here: $(node --version 2>/dev/null || echo none)" >&2; exit 2; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null ||
+  { echo "nectary needs Node 24 or newer; here: $(node --version 2>/dev/null || echo none)" >&2; exit 2; }
 exec node "$here/src/cli/nectary.ts" "$@"
 IN
 chmod +x "$made/nectary/nectary"

@@ -17,7 +17,7 @@ A security hole does not go in an issue: [SECURITY.md](SECURITY.md).
 
 ## Working on it
 
-You need Node 22.18 or newer and pnpm. Docker is not needed for the tests.
+You need Node 24 or newer and pnpm. Docker is not needed for the tests.
 
 ```sh
 pnpm install

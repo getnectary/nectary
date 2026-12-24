@@ -45,7 +45,7 @@ again for another.
 | "the line is not whole: copy it again" | The code at its end was cut. |
 | "the invitation is cut or changed: copy it whole" | The same, in the middle of the code. |
 | "the invitation was used by another machine", "is past its time", "is taken back" | A line is good for one machine, and for an hour unless said otherwise. Make another. If you did not use it yourself, somebody else did: `nectary node show` lists who came by it, and `nectary node block <key id>` takes it out. |
-| "it needs Node 22.18 or newer, and there is none to get for ..." | The script brings a Node only for macOS and Linux on arm64 and x86-64. Install Node 22.18 or newer and run the same line again. On Alpine: `apk add nodejs`. |
+| "it needs Node 24 or newer, and there is none to get for ..." | The script brings a Node only for macOS and Linux on arm64 and x86-64. Install Node 24 or newer and run the same line again. On Alpine: `apk add nodejs`. |
 | "nodejs.org did not give it" | That machine reaches the node and not the internet. Install Node by other means, or bring Nectary as a file: [Install](install.md#from-a-clone). |
 | "is no node, or one of a version that knows no codes" | The address is not a node's, or the two programs are of different versions: [Install](install.md#a-newer-version). |
 

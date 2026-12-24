@@ -98,7 +98,7 @@ the donor, `nectary donor page` shows it to its owner, who lets that job alone o
 
 - `nectary queen` opens the page of your jobs; `nectary donor start`, `stop` and `status` are for a machine that lends itself. After a
   restart, a donor waits for its owner to start it.
-- With no Docker for the node: `npm install -g @getnectary/cli`, with Node 22.18 or newer, and
+- With no Docker for the node: `npm install -g @getnectary/cli`, with Node 24 or newer, and
   `nectary node --listen <address>:7443`. `nectary try` works there too. Every way to install, what is written where, and how to
   take it out: [docs/install.md](docs/install.md).
 - Every button has its command: `nectary --help`.

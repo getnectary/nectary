@@ -5,7 +5,7 @@ node is one command, and each of the others runs one line that a page gives. Eve
 
 ## The machine of the node
 
-In Docker ([The node in a container](node-image.md)), or with Node 22.18 or newer and `npm install -g @getnectary/cli`:
+In Docker ([The node in a container](node-image.md)), or with Node 24 or newer and `npm install -g @getnectary/cli`:
 
 ```sh
 nectary node --listen <address>:7443          # the address of this machine on your network; flags are remembered

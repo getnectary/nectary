@@ -5,7 +5,7 @@ Every way to put Nectary on a machine, what it writes and where, how to take it 
 ## What it needs
 
 - **macOS or Linux.** Nobody has tried Windows: see [below](#windows).
-- **Node 22.18 or newer**, for everything but the node's container. The line of a page brings a Node of its own when the machine
+- **Node 24 or newer**, for everything but the node's container. The line of a page brings a Node of its own when the machine
   has none.
 - **Docker**, on a machine that lends itself, for jobs in a container. Without it a donor can only run jobs directly on the machine
   (`--host`). On the machine of the node, Docker is one way to run it and not the only one.
@@ -27,7 +27,7 @@ It needs `curl`, `tar`, `sh` and `sha256sum` or `shasum`. What it does, in order
 1. It takes a script from the node, and runs it only if its SHA-256 is the one at the end of the address. When the node made its
    own certificate, `curl` also checks the node's keys before it takes a byte: the `-k` leaves out the authorities, not the check
    ([Which certificate a node uses](own-certificate.md)).
-2. If the machine has no Node 22.18 or newer, it gets one from `nodejs.org`, some 55 MB, checks it against a SHA-256 that the
+2. If the machine has no Node 24 or newer, it gets one from `nodejs.org`, some 55 MB, checks it against a SHA-256 that the
    script carries, and keeps it for Nectary alone. On Alpine it stops and asks for `apk add nodejs`.
 3. It takes the program from the node and checks it against the sum in the script. The program is the one that whoever made the
    line runs: the node's, for the line of its page, and that of the machine that sends work, for the line it gives a machine that
@@ -43,7 +43,7 @@ changes only what differs.
 ## From npm
 
 ```sh
-npm install -g @getnectary/cli      # Node 22.18 or newer
+npm install -g @getnectary/cli      # Node 24 or newer
 nectary --help
 ```
 
@@ -69,7 +69,7 @@ node src/cli/nectary.ts --help      # runs from the source, with no build
 ```
 
 For a machine that reaches no registry and cannot reach the node with `curl`: `sh scripts/pack.sh` writes `dist/nectary.tgz`. Take it
-there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command. It needs Node 22.18 or newer and nothing else.
+there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command. It needs Node 24 or newer and nothing else.
 
 ## What is written where
 

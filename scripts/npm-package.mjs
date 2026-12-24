@@ -81,7 +81,7 @@ writeFileSync(
       type: 'module',
       bin: { nectary: 'lib/cli/nectary.js' },
       files: ['lib', 'images', 'docs'],
-      engines: { node: '>=22.18' },
+      engines: { node: '>=24' },
       keywords: ['agents', 'ai', 'claude-code', 'mcp', 'remote-build', 'orchestration', 'self-hosted', 'devtools'],
       ...(values.repository === undefined ? {} : { repository: { type: 'git', url: values.repository } }),
       dependencies,
