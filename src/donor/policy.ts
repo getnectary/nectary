@@ -134,6 +134,11 @@ export interface Policy {
   cache_bytes?: number;
   /** Most disk the folders of one job may take while it runs, inputs included. Default: no limit. */
   max_disk_bytes?: number;
+  /**
+   * Most bytes of the folders that jobs ask to find again (`needs.caches`), all projects together. Default 20 GiB;
+   * 0: none is kept. Only for jobs in Docker, and what a job writes there while it runs is not counted until it ends.
+   */
+  job_cache_bytes?: number;
 }
 
 export const DEFAULT_IMAGE_REGISTRIES = ['docker.io', 'ghcr.io'];
@@ -325,6 +330,7 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     return names.length === 0 ? [] : [[adapter, names.length === 1 ? names[0]! : names]];
   });
   const any = Object.entries(policy.projects).flatMap(([id, project]) => (project.images === 'any' && project.kinds.includes('command') && project.sandboxes.includes('docker') ? [id] : []));
+  const keeps = policy.job_cache_bytes === 0 ? [] : Object.entries(policy.projects).flatMap(([id, project]) => (project.sandboxes.includes('docker') ? [id] : []));
   const { share_gpus: _own, ...resources } = policy.resources;
   const more = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, 'any' | string[]]> => (project.egress === undefined ? [] : [[id, project.egress === 'any' ? 'any' : [...project.egress]]]));
   const lent = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, string[]]> => (project.env === undefined || project.env.names.length === 0 || !project.kinds.includes('command') ? [] : [[id, [...project.env.names]]]));
@@ -345,6 +351,7 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     ...(models.length === 0 ? {} : { models: Object.fromEntries(models) }),
     ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
     ...(any.length === 0 ? {} : { any_image: any }),
+    ...(keeps.length === 0 ? {} : { caches: keeps }),
     // Of this program and not of its owner's choice: one of before does not say it, and would run an agent without.
     context: true,
     projects: Object.keys(policy.projects),
@@ -431,6 +438,7 @@ const PolicySchema = z.object({
   keep_idle_ms: z.number().int().min(0),
   cache_bytes: z.number().int().positive().optional(),
   max_disk_bytes: z.number().int().positive().optional(),
+  job_cache_bytes: z.number().int().min(0).optional(),
 });
 
 /** A policy as its owner wrote it (a JSON file). Throws `bad_request` naming the first wrong field. */

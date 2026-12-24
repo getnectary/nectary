@@ -87,6 +87,8 @@ export interface WorkerInfo {
   setup?: 'any' | 'ask';
   /** Its agents get the context a job brings. Absent: the donor is of before, and would run one without saying so. */
   context?: true;
+  /** A job in Docker there finds again the folders it names in `needs.caches`. Absent: it runs without them. */
+  caches?: true;
   /** What its default image carries, as it declares it. */
   image_notes?: string;
   /** The hosts a job may reach from there; a job that needs another does not go to it. */
@@ -394,6 +396,7 @@ export class Jobs {
         ...(known.offer.any_image?.includes(project) === true ? { any_image: true as const } : {}),
         ...(setupsOf(known.offer, project) === null ? {} : { setup: setupsOf(known.offer, project)! }),
         ...(known.offer.context === true ? { context: true as const } : {}),
+        ...(known.offer.caches?.includes(project) === true ? { caches: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
         egress: reachOf(known.offer, project),
         ...(known.offer.env_for?.[project] === undefined ? {} : { env: [...known.offer.env_for[project]] }),

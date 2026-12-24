@@ -215,6 +215,8 @@ export interface WorkerView {
   setup?: 'any' | 'ask';
   /** An agent there gets the context its job brings. A donor that does not say it gets no job that brings one. */
   context?: true;
+  /** A job in Docker there finds again the folders it names in `needs.caches`. */
+  caches?: true;
   /** What a job that names no image finds there, as the donor declares it. */
   image_notes?: string;
   /** The hosts a job may name in `needs.egress` and still go there. Empty: a job there has no network. */
@@ -1128,7 +1130,7 @@ export class Bridge {
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
       return {
         donor,
@@ -1145,6 +1147,7 @@ export class Bridge {
         ...(known.any_image === true ? { any_image: true as const } : {}),
         ...(known.setup === undefined ? {} : { setup: known.setup }),
         ...(known.context === true ? { context: true as const } : {}),
+        ...(known.caches === true ? { caches: true as const } : {}),
         ...(image_notes === undefined ? {} : { image_notes }),
         ...(known.egress === undefined ? {} : { egress: known.egress }),
         ...(known.env === undefined ? {} : { env: known.env }),

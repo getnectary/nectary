@@ -126,6 +126,49 @@ const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 
 // Each call to docker is a process: under the whole suite's load, several take seconds.
 describe('docker runner: how it calls docker', { timeout: 30_000 }, () => {
+  it('mounts the caches a job names, each of its project, and the next job finds the same folder', async () => {
+    const docker = standIn();
+    const s = setup(policy(), docker.bin);
+    const caches = [{ name: 'gradle', path: '/job/home/.gradle' }, { name: 'tools', path: '/opt/tools' }];
+    const first = s.run(command(['make'], { needs: { caches } }));
+    expect(await first.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    await s.runner.caches.idle();
+    const mountsOf = (at: number) => {
+      const create = docker.calls().filter((call) => call[0] === 'create')[at]!;
+      return create.filter((_, index) => create[index - 1] === '--mount').slice(3);
+    };
+    const [gradle, tools] = mountsOf(0);
+    expect(gradle).toMatch(new RegExp(`^type=bind,src=${s.dir}/kept/[0-9a-f]{32}/gradle,dst=/job/home/\\.gradle$`));
+    expect(tools).toMatch(new RegExp(`^type=bind,src=${s.dir}/kept/[0-9a-f]{32}/tools,dst=/opt/tools$`));
+    // Under a folder of the job, the place is there before docker would make it as root.
+    expect(existsSync(join(first.workspace.home, '.gradle'))).toBe(true);
+    expect(first.output.join('')).toContain('nectary: cache gradle at /job/home/.gradle: new, and kept for the next job');
+    writeFileSync(join(/src=([^,]+)/.exec(gradle!)![1]!, 'kept.bin'), Buffer.alloc(300_000, 1));
+    await s.runner.caches.release(project.id, []);
+
+    const second = s.run(command(['make'], { needs: { caches } }));
+    expect(await second.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(mountsOf(1)).toEqual([gradle, tools]);
+    expect(second.output.join('')).toMatch(/nectary: cache tools at \/opt\/tools: \d+ kB from before/);
+  });
+
+  it('puts no cache where a path is more than a path or is the job\'s own, nor when its owner keeps none, and says so', async () => {
+    const docker = standIn();
+    const s = setup(policy(), docker.bin);
+    const r = s.run(command(['make'], { needs: { caches: [{ name: 'a', path: '/x,readonly' }, { name: 'b', path: '/job/work' }, { name: 'c', path: '/tmp' }, { name: 'd', path: '/a b' }] } }));
+    expect(await r.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    const create = docker.calls().find((call) => call[0] === 'create')!;
+    expect(create.filter((_, index) => create[index - 1] === '--mount')).toHaveLength(3);
+    for (const name of ['a', 'b', 'c', 'd']) expect(r.output.join('')).toContain(`nectary: cache ${name}: `);
+    expect(existsSync(join(s.dir, 'kept'))).toBe(false);
+
+    const none = setup(policy({ job_cache_bytes: 0 }), docker.bin);
+    const without = none.run(command(['make'], { needs: { caches: [{ name: 'gradle', path: '/job/home/.gradle' }] } }));
+    expect(await without.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(without.output.join('')).toContain('nectary: cache gradle: this donor keeps none, and the job runs without it');
+    expect(docker.calls().filter((call) => call[0] === 'create')[1]!.join(' ')).not.toContain('.gradle');
+  });
+
   it('gives the container the job\'s folders and nothing else of the disk, no capabilities, and the limits', async () => {
     const docker = standIn();
     const s = setup(policy(), docker.bin);

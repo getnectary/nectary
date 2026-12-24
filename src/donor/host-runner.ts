@@ -65,6 +65,8 @@ export class HostRunner implements Runner {
   }
 
   run(job: Job, workspace: Workspace, onOutput: (chunk: string) => void, followup?: Followup): RunHandle {
+    // On the machine itself a path is the machine's, not the job's: nothing is put at it.
+    for (const { name } of followup === undefined ? job.needs.caches : []) onOutput(`nectary: cache ${name}: kept only for jobs in Docker, and this one runs without it\n`);
     let settle: (outcome: RunOutcome) => void = () => undefined;
     let settled = false;
     let fetchMs: number | null = null;

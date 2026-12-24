@@ -9,6 +9,9 @@ asks is told to update, and says so.
 
 ## Not released
 
+- A job may name folders to find again, `needs.caches`: a donor keeps them for the project and mounts them in the next job, so
+  a build does not download and compile everything each time. `workers` says which donors do, and `job_cache_bytes` in a donor's
+  policy says how much they may take.
 - The line that sets up a machine names its script by its SHA-256, and runs it only if that is what the node gave. The line of
   a machine that lends itself carries the program of the machine that sends work, so the node in between cannot hand out another.
 

@@ -114,6 +114,7 @@ it in `images` by itself.
 | `max_disk_bytes` | no limit | The most disk the folders of one job may take while it runs, inputs included. A job that passes it is stopped. |
 | `keep_idle_ms` | required | How long the folder of an agent job that ended is kept, for a follow-up. |
 | `cache_bytes` | 10 GiB | The most that the cache of inputs keeps. Taken up at the next start. |
+| `job_cache_bytes` | 20 GiB | The most that the folders jobs ask to find again (`needs.caches`) take together, in `kept/` of the donor's work folder. Past it, those used longest ago go. `0`: none is kept. A project sees only its own. What a job writes there is counted when it ends, not while it runs. |
 | `images` | `[]` | Images pinned by digest that a command job may name. One that names none runs in the first. |
 | `image_notes` | none | What the first image carries, told to the queens. `nectary image build` writes it. |
 | `general_image` | `true` | `false`: the donor does not build the general image when it starts. |

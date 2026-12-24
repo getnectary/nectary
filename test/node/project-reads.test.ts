@@ -59,6 +59,12 @@ describe('Jobs: what the project reads back', () => {
     expect(said).toEqual({ [donor.id]: true, [otherDonor.id]: undefined });
   });
 
+  it('workers says that a job finds its caches again only for a project the donor says it of', () => {
+    const { node } = setup();
+    node.leases.claim(donor.id, 'c1', offer([projectA.id, projectB.id], { caches: [projectA.id] }));
+    expect([node.jobs.workers(projectA.id)[0]!.caches, node.jobs.workers(projectB.id)[0]!.caches]).toEqual([true, undefined]);
+  });
+
   it('a blob put twice is stored once and read back; bytes that do not match the hash are refused', () => {
     const { node } = setup();
     const bytes = utf8('input\n');

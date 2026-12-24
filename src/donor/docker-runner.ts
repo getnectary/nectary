@@ -24,7 +24,7 @@
 //
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
-import { existsSync, readFileSync, statfsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statfsSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { NectaryError, sha256Hex, toHex, utf8, type Followup, type Job } from '../protocol/index.ts';
@@ -36,6 +36,7 @@ import { DiskWorkspace } from './disk-workspace.ts';
 import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
 import { fullImageName, GuestImages, type DockerCall, type Ran, type Taken } from './guest-images.ts';
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
+import { bytesSaid, DEFAULT_JOB_CACHE_BYTES, isCachePlace, JobCaches } from './job-caches.ts';
 import { agentToolsFor, DEFAULT_MAX_PULL_S, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
@@ -117,6 +118,8 @@ export class DockerRunner implements Runner {
   private readonly egress: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
   private readonly adapters: () => AgentAdapter[];
   private readonly guests: GuestImages;
+  /** The folders that jobs ask to find again. */
+  readonly caches: JobCaches;
 
   constructor(options: DockerRunnerOptions) {
     this.clock = options.clock;
@@ -128,6 +131,7 @@ export class DockerRunner implements Runner {
     this.egress = options.egress ?? {};
     const adapters = options.adapters ?? [];
     this.adapters = typeof adapters === 'function' ? adapters : () => adapters;
+    this.caches = new JobCaches({ root: join(this.root, 'kept'), clock: this.clock, maxBytes: () => options.policy().job_cache_bytes ?? DEFAULT_JOB_CACHE_BYTES });
     this.guests = new GuestImages({
       file: join(this.root, 'guest-images.json'),
       clock: this.clock,
@@ -152,6 +156,7 @@ export class DockerRunner implements Runner {
     let guest: string | null = null;
     let prepared: string | null = null;
     let guard: SecretGuard | null = null;
+    const kept: string[] = [];
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
 
@@ -268,6 +273,8 @@ export class DockerRunner implements Runner {
         if (taken.kind === 'failed') return fetched({ kind: 'crashed', error: taken.why, ...(exit === null ? {} : { reason: 'command_exit_nonzero' as const }) });
         runIn = into;
       }
+      if (stopped) return fetched({ kind: 'stopped' });
+      const caches = this.mountCaches(job, workspace, kept, onOutput);
       const [command, ...args] = plan.argv;
       const secrets = login?.secrets ?? {};
       const made = await this.call([
@@ -296,6 +303,8 @@ export class DockerRunner implements Runner {
         '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
         '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
         '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
+        // After the job's own folders: one may be inside them.
+        ...caches.flatMap((mount) => ['--mount', mount]),
         '--workdir', '/job/work',
         '--env', 'HOME=/job/home',
         '--env', 'TMPDIR=/tmp',
@@ -351,9 +360,36 @@ export class DockerRunner implements Runner {
         await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`]), ...(job.needs.setup === undefined ? [] : [`${name}-setup`])]).catch(() => undefined);
         if (prepared !== null) await this.guests.release(prepared).catch(() => undefined);
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
+        // Not waited for: to measure a large one takes a while, and the job is over.
+        if (kept.length > 0) void this.caches.release(job.project, kept);
         return guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
       });
     return { outcome: Promise.race([ended, early]), stop };
+  }
+
+  /**
+   * The mounts of the caches the job names, and a line for each so that whoever sent it knows what it found. `kept`
+   * gets the names of those it now has. Where a folder of the job's own is above one, the place is made in it first:
+   * docker would make it as root.
+   */
+  private mountCaches(job: Job, workspace: DiskWorkspace, kept: string[], onOutput: (chunk: string) => void): string[] {
+    const own: Array<[string, string]> = [['/job/work', workspace.work], ['/job/home', workspace.home], ['/tmp', workspace.tmp]];
+    return job.needs.caches.flatMap(({ name, path }) => {
+      const dst = path.replace(/\/+$/, '');
+      if (!isCachePlace(dst) || OWN_MOUNTS.includes(dst)) {
+        onOutput(`nectary: cache ${name}: ${path} is no place for one, and the job runs without it\n`);
+        return [];
+      }
+      const taken = this.caches.take(job.project, name);
+      if (taken === null) {
+        onOutput(`nectary: cache ${name}: this donor keeps none, and the job runs without it\n`);
+        return [];
+      }
+      kept.push(name);
+      for (const [inside, here] of own) if (dst.startsWith(`${inside}/`)) mkdirSync(join(here, dst.slice(inside.length + 1)), { recursive: true });
+      onOutput(`nectary: cache ${name} at ${dst}: ${taken.before === null ? 'new, and kept for the next job' : `${bytesSaid(taken.before)} from before`}\n`);
+      return [`type=bind,src=${taken.src},dst=${dst}`];
+    });
   }
 
   /**

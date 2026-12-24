@@ -132,9 +132,13 @@ describe('donor policy', () => {
       egress: ['registry.npmjs.org'],
       agent_tools: { [project.id]: [] },
       setups_for: { [project.id]: [] },
+      caches: [project.id],
       context: true,
     });
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);
+    // The folders that jobs find again are of Docker, and of a donor whose owner did not say none.
+    expect(offerFrom(parsePolicy({ ...policy(), job_cache_bytes: 0 }), 1, [])).not.toHaveProperty('caches');
+    expect(() => parsePolicy({ ...policy(), job_cache_bytes: -1 })).toThrow();
   });
 
   it('leaves a paused agent CLI out of the adapters it offers, and says why', () => {

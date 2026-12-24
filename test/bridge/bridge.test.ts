@@ -338,7 +338,7 @@ describe('bridge: status, wait, logs, workers', () => {
       [donorA.id, true],
       [donorB.id, false],
     ]);
-    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image.`);
+    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image.`);
     expect(workers[0]?.setup).toBe('ask');
     expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
   });
@@ -357,7 +357,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(1_000);
     const workers = await w.bridge.workers();
     expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: ['deepseek-chat'] }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
-    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\. A job there has no network: [^.]*\. What it declares of itself .* is under donor_said\.$/);
+    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\.(?: A job in Docker finds again [^.]*\.caches\.)? A job there has no network: [^.]*\. What it declares of itself .* is under donor_said\.$/);
     expect(workers[0]!.summary).not.toMatch(/deepseek|RTX|make/);
     expect(workers[0]!.donor_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake has deepseek-chat; its agents may run: Bash(make:*)');
     expect(JSON.stringify(workers)).not.toContain('their-tool');

@@ -118,6 +118,7 @@ A compiler or a JDK brought this way: [A toolchain as an input](toolchains.md).
 | `resources.gpu` | `false` | `true`: the job gets the cards of the machine, whole. |
 | `resources.gpus` | none | One entry for each card the job needs, `{"model": ..., "memory_mb": ...}`, both optional. A model is written as `workers` shows it. |
 | `egress` | `[]` | The hosts the job may reach, by name, 64 at most. With none, a job in Docker has no network at all. |
+| `caches` | `[]` | Folders the job finds again as an earlier job of the project left them: `[{"name": "gradle", "path": "/job/home/.gradle"}]`, 16 at most. In Docker, where `workers` says so; see below. |
 | `max_wall_s` | 3600 | How long the job may run before it is stopped, whatever it is doing. A week at most. |
 | `stall_s` | 300 | How long it may print nothing before `status` says it is stalled. It is not stopped. |
 | `max_out_bytes` | 52 428 800 | The most that `out/` may hold. Over it, no file comes back and the job fails with `out_too_large`. `out/` holds at most 1000 files. |
@@ -209,6 +210,25 @@ nectary jobs close <job>                       # done with it: the node may dele
 
 Close a job once you have what you need of it. Until then its inputs and results count against what the node keeps for you.
 
+**What a build got once can be there for the next one.** A cache is a name and a path: the donor keeps a folder for that name and
+your project, and puts it at that path in the container of every job of yours that names it. The first job finds it empty and
+fills it; the next ones start from what it left.
+
+```sh
+nectary jobs start --needs '{"egress": ["repo.maven.apache.org"], "caches": [{"name": "gradle", "path": "/job/home/.gradle"}]}' -- ./gradlew build
+```
+
+- Name there what is costly to get and safe to lose: the folder of dependencies of a build tool, a compiler's cache. A job's
+  `HOME` is `/job/home`, so those are `/job/home/.gradle`, `/job/home/.m2`, `/job/home/.npm`, `/job/home/.cache/pip`,
+  `/job/home/.cargo`.
+- It is an aid, never a need. Another donor has another folder, a donor may keep none, and one that is full lets go of the
+  caches used longest ago. A job that only passes with a warm cache is a job that fails some day.
+- While the job runs, `logs` says of each what it found: `new`, or how much there was from before. Once it is done nothing says
+  it any more.
+- Only your project sees it; no other project of that donor does. Two jobs of yours at once share it.
+- Nothing in it comes back: results go in `out/`. And no secret goes in it: it stays on the donor's disk after the job.
+- A job on `host` runs without them, and says so.
+
 ## workers
 
 ```sh
@@ -216,7 +236,7 @@ nectary jobs workers
 ```
 
 The donors this project accepts, one line each: whether it is online, its free slots, what kinds of job it runs, its machine,
-what its default image carries, whether a job may name another image or bring a setup, which hosts a job may reach from there, and
+what its default image carries, whether a job may name another image or bring a setup, whether it finds its caches again, which hosts a job may reach from there, and
 which models each agent CLI has. Look at it before the first job, and plan the job from it. What a donor says of itself is its own
 word; nobody checks it.
 

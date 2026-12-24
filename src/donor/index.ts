@@ -12,6 +12,7 @@ export * from './disk-workspace.ts';
 export * from './host-runner.ts';
 export * from './docker-runner.ts';
 export * from './guest-images.ts';
+export * from './job-caches.ts';
 export * from './egress-proxy.ts';
 export * from './credential-proxy.ts';
 export * from './secret-guard.ts';
