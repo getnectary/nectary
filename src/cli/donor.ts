@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { homedir, hostname } from 'node:os';
 import {
   agentToolsFor,
+  Awake,
   reachFor,
   ANY_COMMAND,
   type AgentAdapter,
@@ -43,6 +44,7 @@ import {
   HostRunner,
   HttpNodeLink,
   parsePolicy,
+  systemHold,
   pausedName,
   PolicyFile,
   providersOf,
@@ -436,6 +438,8 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
   process.stdout.write(`nectary donor ${key.id} working for ${node}\n`);
   if (Object.keys(file.current.projects).length === 0) onProblem(`it takes no job yet: ${values.policy} names no project`);
   let contact: ReturnType<typeof watchLink>['contact'] | null = null;
+  // Events come before there is a donor to ask.
+  let lookAwake = (): void => undefined;
   let draining = false;
   const { donor, stop } = startDonor({
     nodeUrl: node,
@@ -445,7 +449,10 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
     // With no slot it takes nothing more, and what runs goes on.
     newPolicy: () => (draining ? { ...file.current, slots: 0 } : file.poll()),
     runner,
-    onEvent: (event) => live.log.add(event.at_ms, donorEventText(event)),
+    onEvent: (event) => {
+      live.log.add(event.at_ms, donorEventText(event));
+      lookAwake();
+    },
     onProblem,
     watch: (link) => {
       const watched = watchLink(link, systemClock, live.log);
@@ -456,9 +463,14 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
     ...(values['beat-every-ms'] === undefined ? {} : { beatEveryMs: Number(values['beat-every-ms']) }),
   });
   takeUp = () => donor.policyChanged();
+  const awake = new Awake(systemHold(), onProblem);
+  // A job that only waits for its turn, or is kept for a follow-up, needs nothing of the machine.
+  lookAwake = () => awake.look(donor.snapshot().jobs.some(({ phase }) => phase === 'running' || phase === 'sending'), file.current.stay_awake !== false);
   let stopAsking = (): void => undefined;
   const lookAtAsks = (): void => {
     approvals.current(ASKS_EVERY_MS);
+    // What ends a job's need of the machine has no event of its own: it is seen here, a moment later.
+    lookAwake();
     stopAsking = systemClock.after(ASKS_EVERY_MS, lookAtAsks);
   };
   lookAtAsks();
@@ -470,6 +482,7 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
     : null;
   leave = async () => {
     stopAsking();
+    awake.stop();
     building?.stop();
     live.stop();
     stop();

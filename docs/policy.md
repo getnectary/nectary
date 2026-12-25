@@ -134,6 +134,7 @@ Taking it out puts every queen back to what her entry says.
 | `max_out_bytes` | required | The most a job may ask to send back. |
 | `max_disk_bytes` | no limit | The most disk the folders of one job may take while it runs, inputs included. A job that passes it is stopped. |
 | `keep_idle_ms` | required | How long the folder of an agent job that ended is kept, for a follow-up. |
+| `stay_awake` | `true` | While a job runs here the machine is kept from going to sleep by itself, with `systemd-inhibit` on Linux and `caffeinate` on a Mac, and sleeps as always once it ends. `false`: it may sleep, and the job stops with it. It does not wake a machine that sleeps when a job comes, and a lid that closes still sends a laptop to sleep. On Linux the system gives this to a donor started from its desktop or as a service of its user, and not to one started over SSH, which then says so. Not on Windows yet: set that one not to sleep. |
 | `cache_bytes` | 10 GiB | The most that the cache of inputs keeps. Taken up at the next start. |
 | `job_cache_bytes` | 20 GiB | The most that the folders jobs ask to find again (`needs.caches`) take together, in `kept/` of the donor's work folder. Past it, those used longest ago go. `0`: none is kept. A project sees only its own. What a job writes there is counted when it ends, not while it runs. |
 | `images` | `[]` | Images pinned by digest that a command job may name. One that names none runs in the first. |

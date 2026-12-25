@@ -16,6 +16,8 @@ asks is told to update, and says so.
 - A donor among people who trust each other has one switch, `"auto": true` in its policy or `--auto` when it is lent: every queen
   it works for gets what her jobs ask for (any image, setup, host and command, and a Docker of their own) with nothing to write
   for each. Which queens, which kinds of job and what the machine has to give stay as its owner wrote them.
+- A machine that lends itself no longer goes to sleep by itself with a job running: the donor keeps it awake until the job ends,
+  on Linux and on a Mac. `"stay_awake": false` in its policy lets it sleep.
 - A job may name folders to find again, `needs.caches`: a donor keeps them for the project and mounts them in the next job, so
   a build does not download and compile everything each time. `workers` says which donors do, and `job_cache_bytes` in a donor's
   policy says how much they may take.

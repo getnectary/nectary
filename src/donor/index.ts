@@ -24,6 +24,7 @@ export * from './adapters/kimi.ts';
 export * from './adapters/codex.ts';
 export { ANY_COMMAND, WORKER_NOTE } from './adapters/json-lines.ts';
 export * from './pauses.ts';
+export * from './awake.ts';
 export * from './watched-file.ts';
 export * from './policy-file.ts';
 export * from './archive-file.ts';

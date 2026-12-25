@@ -149,6 +149,8 @@ export interface Policy {
   slots: number;
   /** How long the workspace of a done agent job is kept for a follow-up. */
   keep_idle_ms: number;
+  /** `false`: the machine may go to sleep with a job running, which then stops with it. Default: it is kept awake until the job ends. */
+  stay_awake?: boolean;
   /** Most bytes the donor's input cache keeps. Default 10 GiB. */
   cache_bytes?: number;
   /** Most disk the folders of one job may take while it runs, inputs included. Default: no limit. */
@@ -467,6 +469,7 @@ const PolicySchema = z.object({
   max_out_bytes: z.number().int().positive(),
   slots: z.number().int().min(1),
   keep_idle_ms: z.number().int().min(0),
+  stay_awake: z.boolean().optional(),
   cache_bytes: z.number().int().positive().optional(),
   max_disk_bytes: z.number().int().positive().optional(),
   job_cache_bytes: z.number().int().min(0).optional(),
