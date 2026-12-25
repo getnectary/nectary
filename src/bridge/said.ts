@@ -114,6 +114,7 @@ const WAIT_REASONS = [
   'sandbox_not_offered',
   'no_such_image',
   'setup_not_allowed',
+  'docker_not_given',
   'not_enough_resources',
   'host_not_allowed',
   'adapter_paused',
@@ -196,6 +197,7 @@ const WorkersReply = z
       setup: z.enum(['any', 'ask']).optional(),
       context: z.literal(true).optional(),
       caches: z.literal(true).optional(),
+      docker: z.literal(true).optional(),
       image_notes: z.string().max(1024).optional(),
       // A node from before it said this says nothing, and the bridge then says nothing of it either.
       egress: z.union([z.literal('any'), z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).max(MAX_LIST)]).optional(),

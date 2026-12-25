@@ -98,6 +98,7 @@ it in `images` by itself.
 | `images` | absent | `"any"`: her command jobs may name any public image pinned by digest, and this donor pulls it. |
 | `setups` | absent | The setups her command jobs may bring: `"any"`, or a list of those you said yes to, each by the SHA-256 of its text, as `nectary allow` writes them. |
 | `egress` | none | Hosts her jobs may reach, besides those every project may. `"any"`, or a list. |
+| `docker` | `false` | `true`: a job of hers in Docker that asks for it gets a Docker daemon of its own, to start containers with. It is this machine in her hands: [below](#a-job-with-a-docker-of-its-own). |
 
 ### For the whole machine
 
@@ -125,6 +126,7 @@ it in `images` by itself.
 | `max_pull_s` | 3600 | The longest a pull, or a setup, may take. |
 | `agent_images` | none | For each agent CLI, the images pinned by digest that carry it: [An image for agent jobs](agent-image.md). |
 | `relay_image` | a pinned `node:24-alpine` | The image of the small container that ties a job in Docker to the donor's proxy. |
+| `docker_image` | a pinned `docker:29-dind` | The image of the Docker daemon that a job gets for itself, where a project has `docker`. |
 | `models`, `providers` | any model | Which models each agent CLI has: [The models of a donor](models.md). |
 | `grants` | none | What you let single jobs have, by job id. `nectary allow --once` writes it; the oldest go by themselves. |
 
@@ -190,6 +192,22 @@ with a GPU talks to the driver of the card. Lend a machine to people you know, a
 container gets a token that works only while its run lasts. A login that has to go in whole, such as a Claude subscription token,
 can be read by the job; the donor masks it in the output and refuses to send a result that holds it (`secret_in_output`), but an
 agent that sets out to disguise it can still get it out. See [An image for agent jobs](agent-image.md).
+
+## A job with a Docker of its own
+
+Work that starts containers, as tests with a database do, needs a Docker to ask. With `"docker": true` for a project, a job of
+hers that says so gets one: a daemon in a container beside the job's, started for it and removed with it, with all it ran.
+
+The job's own container stays as closed as any other. The daemon has the job's folders, the job's network and no other, and as
+much CPU and memory as the job, again. It sees nothing of the Docker of this machine: not its containers, not its images.
+
+**But that container is privileged, and the job tells it what to run.** A job that sets out to leave it can. So `docker` is for
+a queen you would also give `host`: it is off unless the policy says it, and what it gives over `host` is that the job still
+brings its own image, and that what it leaves behind is removed.
+
+For a queen you trust less, put the donor in a machine of its own: a virtual machine with Docker and this donor in it, and
+nothing else that matters. What a job can then reach is that machine. The same holds for several queens who should not see each
+other's work: one such machine for each.
 
 ## What a job on `host` can do
 

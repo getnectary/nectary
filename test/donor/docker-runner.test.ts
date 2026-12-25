@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { containable, hostAdapters, hostPolicyProblem } from '../../src/cli/donor.ts';
 import {
   type BlobSource,
+  DEFAULT_DOCKER_IMAGE,
   DEFAULT_RELAY_IMAGE,
   DiskWorkspaces,
   DockerRunner,
@@ -65,6 +66,10 @@ function command(argv: string[], overrides: Partial<JobDraft> = {}): Job {
   return JobSchema.parse(commandJob(project, keys, { run: { kind: 'command', argv }, ...overrides }));
 }
 
+/** The same job, asking for a Docker of its own. */
+const withDocker = (job: Job): Job => ({ ...job, needs: { ...job.needs, docker: true } }) as Job;
+const dockerFor = (entry: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => policy({ projects: { [project.id]: { kinds: ['command'], sandboxes: ['docker'], docker: true, ...entry } }, ...more });
+
 const sleep = (ms: number) => new Promise<void>((resolve) => systemClock.after(ms, resolve));
 
 function within(outcome: Promise<RunOutcome>, ms = 25_000): Promise<RunOutcome> {
@@ -113,7 +118,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
 const state = { Status: 'exited', ExitCode: 0, OOMKilled: false, Error: '' };
 ${script}
 // The container of the way out: the program it is given, on this machine.
-if (args[0] === 'run') require('child_process').spawnSync(process.execPath, args.slice(args.indexOf('--input-type=module-typescript')), { stdio: 'inherit' });
+if (args[0] === 'run' && args.includes('--input-type=module-typescript')) require('child_process').spawnSync(process.execPath, args.slice(args.indexOf('--input-type=module-typescript')), { stdio: 'inherit' });
 if (args[0] === 'inspect') console.log(JSON.stringify(state));
 `,
   );
@@ -268,6 +273,99 @@ if (args[0] === 'start') {
     r.handle.stop();
     expect(await r.outcome).toMatchObject({ kind: 'stopped' });
     await until(() => docker.calls().some((call) => call[0] === 'rm' && call.some((arg) => arg.endsWith('-net'))));
+    expect(docker.calls().map((call) => call[0])).not.toContain('create');
+  });
+
+  it('a job that asks for a Docker of its own gets a daemon beside it, on its loopback and with its folders, and nothing of it is left', async () => {
+    const docker = standIn();
+    const s = setup(dockerFor(), docker.bin);
+    const r = s.run(withDocker(command(['docker', 'compose', 'up'])));
+    expect(await r.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    const calls = docker.calls();
+    const create = calls.find((call) => call[0] === 'create')!;
+    const name = after(create, '--name')!;
+    const [relay, daemon] = [calls.find((call) => call[0] === 'run' && !call.includes('--detach'))!, calls.find((call) => call[0] === 'run' && call.includes('--detach'))!];
+    const mounts = (call: string[]) => call.flatMap((arg, at) => (arg === '--mount' ? [call[at + 1]!] : []));
+
+    // With no host to reach, the loopback is still held by the relay: the daemon listens nowhere else.
+    expect(after(relay, '--network')).toBe('none');
+    expect(after(daemon, '--name')).toBe(`${name}-docker`);
+    expect(after(daemon, '--network')).toBe(`container:${name}-net`);
+    expect(daemon).toContain('--privileged');
+    expect(daemon).toContain(DEFAULT_DOCKER_IMAGE);
+    expect(daemon.slice(daemon.indexOf(DEFAULT_DOCKER_IMAGE) + 1)).toEqual(['dockerd', '--host=unix:///run/nectary/docker.sock', `--group=${process.getgid!()}`]);
+    expect([after(daemon, '--cpus'), after(daemon, '--memory')]).toEqual(['2', '256m']);
+    expect(daemon.find((arg) => arg.startsWith('https_proxy='))).toMatch(/^https_proxy=http:\/\/127\.0\.0\.1:\d+$/);
+    // A path the job gives its daemon is the folder the job sees there.
+    const folders = (call: string[]) => mounts(call).filter((mount) => mount.startsWith('type=bind'));
+    expect(folders(daemon)).toEqual(folders(create));
+    expect(folders(daemon).map((mount) => mount.split('dst=')[1])).toEqual(['/job/work', '/job/home', '/tmp']);
+    expect(mounts(daemon)).toContain(`type=volume,src=${name}-docker,dst=/run/nectary`);
+
+    // The job's own container is as closed as any other, and only told where its daemon is.
+    expect(mounts(create)).toContain(`type=volume,src=${name}-docker,dst=/run/nectary`);
+    expect(create).toContain('DOCKER_HOST=unix:///run/nectary/docker.sock');
+    expect(after(create, '--network')).toBe(`container:${name}-net`);
+    expect(create).not.toContain('--privileged');
+    expect(after(create, '--cap-drop')).toBe('ALL');
+    expect(create).toContain('--read-only');
+
+    // The daemon answers before the job is made, and what its containers wrote as root is handed back before it goes.
+    const order = calls.map((call) => (call[0] === 'exec' ? `exec ${call[2]}` : call[0] === 'volume' ? `volume ${call[1]}` : call[0]));
+    expect(order.indexOf('exec docker')).toBeGreaterThan(order.indexOf('volume create'));
+    expect(order.indexOf('create')).toBeGreaterThan(order.indexOf('exec docker'));
+    const chown = calls.find((call) => call[0] === 'exec' && call[2] === 'chown')!;
+    expect(chown.slice(1)).toEqual([`${name}-docker`, 'chown', '-R', `${process.getuid!()}:${process.getgid!()}`, '/job/work', '/job/home', '/tmp']);
+    expect(calls.indexOf(chown)).toBeLessThan(calls.findIndex((call) => call[0] === 'rm'));
+    expect(calls.filter((call) => call[0] === 'rm').flatMap((call) => call.slice(3))).toEqual([name, `${name}-net`, `${name}-docker`]);
+    expect(calls.at(-1)).toEqual(['volume', 'rm', '--force', `${name}-docker`]);
+    expect(r.output.join('')).toMatch(/starting a Docker of its own for this job/);
+  });
+
+  it('gets none where the policy gives its project none, nor when it does not ask: the job runs as any other', async () => {
+    const ways = async (rules: Policy, job: Job) => {
+      const docker = standIn();
+      expect(await setup(rules, docker.bin).run(job).outcome).toMatchObject({ kind: 'exited', code: 0 });
+      return docker.calls();
+    };
+    for (const calls of await Promise.all([ways(policy(), withDocker(command(['true']))), ways(dockerFor(), command(['true'])), ways(dockerFor({ docker: false }), withDocker(command(['true'])))])) {
+      expect(calls.map((call) => call[0])).not.toContain('run');
+      expect(calls.map((call) => call[0])).not.toContain('volume');
+      expect(calls.find((call) => call[0] === 'create')!.join(' ')).not.toMatch(/DOCKER_HOST|run\/nectary/);
+    }
+  });
+
+  it('takes the image of the daemon from the policy, pulls it when it is not there, and runs none that is not pinned', async () => {
+    const pulls = standIn(`if (args[0] === 'image') process.exit(1);`);
+    expect(await setup(dockerFor({}, { docker_image: OTHER_IMAGE }), pulls.bin).run(withDocker(command(['true']))).outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(pulls.calls().filter((call) => call[0] === 'pull').map((call) => call[1])).toEqual([FAKE_IMAGE, DEFAULT_RELAY_IMAGE, OTHER_IMAGE]);
+    expect(pulls.calls().find((call) => call[0] === 'run' && call.includes('--detach'))).toContain(OTHER_IMAGE);
+    const loose = standIn();
+    expect(await setup(dockerFor({}, { docker_image: 'docker:dind' }), loose.bin).run(withDocker(command(['true']))).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/docker_image.*not pinned/) });
+    expect(loose.calls().map((call) => call[0])).not.toContain('create');
+    expect(hostPolicyProblem(dockerFor({}, { docker_image: 'docker:dind' }))).toMatch(/docker_image: docker:dind is not pinned/);
+  });
+
+  it('a daemon that does not start ends the job saying what it said, and nothing of the job runs', async () => {
+    const refused = standIn(`if (args[0] === 'run' && args.includes('--detach')) { console.error('privileged mode is incompatible'); process.exit(125); }`);
+    const r = setup(dockerFor(), refused.bin).run(withDocker(command(['true'])));
+    expect(await r.outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/could not start the job's Docker: privileged mode is incompatible/) });
+    expect(refused.calls().map((call) => call[0])).not.toContain('create');
+    expect(refused.calls().filter((call) => call[0] === 'rm').flatMap((call) => call.slice(3)).at(-1)).toMatch(/-docker$/);
+
+    const died = standIn(`if (args[0] === 'exec') process.exit(1); if (args[0] === 'inspect') state.ExitCode = 1; if (args[0] === 'logs') console.error('failed to start daemon: no cgroup');`);
+    const gone = setup(dockerFor(), died.bin).run(withDocker(command(['true'])));
+    expect(await gone.outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/the job's Docker did not start: failed to start daemon: no cgroup/) });
+    expect(died.calls().map((call) => call[0])).not.toContain('create');
+  });
+
+  it('a stop while the daemon starts ends at once, and removes it', async () => {
+    const docker = standIn(`if (args[0] === 'exec' && args[2] === 'docker') { setInterval(() => {}, 1000); return; }`);
+    const r = setup(dockerFor(), docker.bin).run(withDocker(command(['true'])));
+    await until(() => docker.calls().some((call) => call[0] === 'exec'));
+    r.handle.stop();
+    expect(await r.outcome).toMatchObject({ kind: 'stopped' });
+    await until(() => docker.calls().some((call) => call[0] === 'volume' && call[1] === 'rm'));
     expect(docker.calls().map((call) => call[0])).not.toContain('create');
   });
 
@@ -465,6 +563,26 @@ describe.skipIf(BUSYBOX === null)('docker runner: with the real docker', { timeo
     const s = setup(rules(), undefined);
     const r = s.run(sh('tail /dev/zero', { needs: { resources: { memory_mb: 32 } } }));
     expect(await r.outcome).toMatchObject({ kind: 'exited', code: 137, message: expect.stringMatching(/over its 32 MB/) });
+  });
+
+  // The image of the daemon carries the client too, so the job runs in it. Never pulled here: only where both are there already.
+  const there = (image: string) => spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { timeout: 10_000 }).status === 0;
+  it.skipIf(!there(DEFAULT_DOCKER_IMAGE) || !there(DEFAULT_RELAY_IMAGE))('a job with a Docker of its own runs a container that sees its folder, as itself and with no network, and leaves nothing', async () => {
+    const s = setup(dockerFor({}, { images: [DEFAULT_DOCKER_IMAGE], resources: { cpu: 2, memory_mb: 1024 } }), undefined);
+    const seen = spawnSync('docker', ['volume', 'ls', '--quiet', '--filter', `label=nectary.work=${s.dir}`], { encoding: 'utf8' });
+    expect(seen.stdout).toBe('');
+    const r = s.run(withDocker(sh('id -u; docker version --format "server {{.Server.Version}}"; docker ps --all --quiet | wc -l; echo $DOCKER_HOST; wget -T 2 -qO- http://example.org >/dev/null 2>&1 || echo no network')));
+    const outcome = await within(r.outcome, 50_000);
+    expect(outcome).toMatchObject({ kind: 'exited', code: 0 });
+    const lines = r.output.join('').split('\n');
+    expect(lines).toContain(String(process.getuid!()));
+    expect(lines.some((line) => /^server \d+\./.test(line))).toBe(true);
+    // Its own daemon, and empty: it sees no container of this machine, not even its own.
+    expect(lines).toContain('0');
+    expect(lines).toContain('unix:///run/nectary/docker.sock');
+    expect(lines).toContain('no network');
+    expect(containersOf(s.dir)).toEqual([]);
+    expect(spawnSync('docker', ['volume', 'ls', '--quiet', '--filter', `label=nectary.work=${s.dir}`], { encoding: 'utf8' }).stdout).toBe('');
   });
 
   it('a donor that starts again removes the containers it left, and no other donor\'s', async () => {

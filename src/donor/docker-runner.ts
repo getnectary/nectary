@@ -22,6 +22,12 @@
 // root and with the image open to writing, sees nothing of the job's files, and is kept as an image of this machine
 // for every job that asks for the same over the same image. The job then runs in it as in any other.
 //
+// A job that asks for Docker, of a project the policy gives it to, gets a daemon of its own: a third container, privileged,
+// that shares the loopback of the other two and has the job's folders at the same places, so a port the job publishes is
+// on its own localhost and a folder it mounts is the one it sees. The job reaches it by a socket in a volume the two
+// share, and the daemon pulls through the job's proxy: it has the job's hosts and no other. It ends with the job, and
+// all it started with it.
+//
 // The docker CLI is driven, not its API: what the donor's owner can run by hand is what runs here.
 
 import { existsSync, mkdirSync, readFileSync, statfsSync } from 'node:fs';
@@ -37,7 +43,7 @@ import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
 import { fullImageName, GuestImages, type DockerCall, type Ran, type Taken } from './guest-images.ts';
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
 import { bytesSaid, DEFAULT_JOB_CACHE_BYTES, isCachePlace, JobCaches } from './job-caches.ts';
-import { agentToolsFor, DEFAULT_MAX_PULL_S, dockerAdaptersFor, hostsFor, isGuestImage, type Policy } from './policy.ts';
+import { agentToolsFor, DEFAULT_MAX_PULL_S, dockerAdaptersFor, getsDocker, hostsFor, isGuestImage, type Policy } from './policy.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 import { SecretGuard } from './secret-guard.ts';
@@ -63,6 +69,13 @@ export interface DockerRunnerOptions {
 
 /** node:24-alpine, for amd64 and arm64: small, and it runs the relay as it is written. */
 export const DEFAULT_RELAY_IMAGE = 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f';
+/** docker:29-dind, for amd64 and arm64. */
+export const DEFAULT_DOCKER_IMAGE = 'docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c';
+/** Where the job finds the socket of its daemon: in a volume of its own, since a socket does not live in every folder a machine shares with Docker. */
+const DOCKER_SOCKET = '/run/nectary/docker.sock';
+/** How long a daemon may take to answer, its image being there already. */
+const DOCKER_START_MS = 60_000;
+const DOCKER_ASK_EVERY_MS = 250;
 /** Hosts refused that the job's output names, each once. */
 const MAX_REFUSED_SAID = 20;
 
@@ -136,7 +149,7 @@ export class DockerRunner implements Runner {
       file: join(this.root, 'guest-images.json'),
       clock: this.clock,
       // The default image of the way out is nobody's guest either, listed or not.
-      policy: () => ({ relay_image: DEFAULT_RELAY_IMAGE, ...this.policy() }),
+      policy: () => ({ relay_image: DEFAULT_RELAY_IMAGE, docker_image: DEFAULT_DOCKER_IMAGE, ...this.policy() }),
       docker: (args) => this.call(args),
       freeBytes: () => this.freeBytes(),
       ...(options.onProblem === undefined ? {} : { log: options.onProblem }),
@@ -156,6 +169,9 @@ export class DockerRunner implements Runner {
     let guest: string | null = null;
     let prepared: string | null = null;
     let guard: SecretGuard | null = null;
+    let daemon = false;
+    const ownDocker = getsDocker(job, policy);
+    const [uid, gid] = [process.getuid?.() ?? 1000, process.getgid?.() ?? 1000];
     const kept: string[] = [];
     let endEarly: (outcome: RunOutcome) => void = () => undefined;
     const early = new Promise<RunOutcome>((resolve) => (endEarly = resolve));
@@ -207,7 +223,10 @@ export class DockerRunner implements Runner {
       }
       const hosts = [...hostsFor(job, policy), ...(login?.hosts ?? [])];
       const relayImage = policy.relay_image ?? DEFAULT_RELAY_IMAGE;
-      const needsRelay = hosts.length > 0 || planned.contained !== null;
+      const dockerImage = policy.docker_image ?? DEFAULT_DOCKER_IMAGE;
+      if (ownDocker && !PINNED.test(dockerImage)) throw new Error('docker_image of the policy is not pinned by digest');
+      // The daemon is on the loopback the relay holds, with or without hosts to reach.
+      const needsRelay = hosts.length > 0 || planned.contained !== null || ownDocker;
       let volumes: string[] = [];
       const held: DockerCall = (args, print, timeoutMs, killer) =>
         stopped
@@ -231,7 +250,7 @@ export class DockerRunner implements Runner {
         if (taken.kind === 'failed') return fetched({ kind: 'crashed', error: taken.why });
         volumes = taken.volumes.map((path) => path.replace(/\/+$/, '')).filter((path) => path !== '' && !OWN_MOUNTS.includes(path));
       }
-      for (const wanted of [...(guest === null ? [image] : []), ...(needsRelay ? [relayImage] : [])]) {
+      for (const wanted of [...(guest === null ? [image] : []), ...(needsRelay ? [relayImage] : []), ...(ownDocker ? [dockerImage] : [])]) {
         if (stopped || (await call(['image', 'inspect', '--format', '{{.Id}}', wanted])).code === 0 || stopped) continue;
         onOutput(`nectary: pulling image ${wanted}\n`);
         const pulled = await call(['pull', wanted], onOutput);
@@ -274,6 +293,13 @@ export class DockerRunner implements Runner {
         runIn = into;
       }
       if (stopped) return fetched({ kind: 'stopped' });
+      if (ownDocker) {
+        daemon = true;
+        const failed = await this.startDaemon({ name, image: dockerImage, relay: relay!, workspace, limits, gid }, onOutput, (child) => (current = child), () => stopped);
+        fetch_ms = this.clock.nowMs() - from;
+        if (stopped) return fetched({ kind: 'stopped' });
+        if (failed !== null) return fetched({ kind: 'crashed', error: failed });
+      }
       const caches = this.mountCaches(job, workspace, kept, onOutput);
       const [command, ...args] = plan.argv;
       const secrets = login?.secrets ?? {};
@@ -291,7 +317,7 @@ export class DockerRunner implements Runner {
         // A volume the image declares would be a way to write on the donor's disk that nobody measures.
         ...volumes.flatMap((path) => ['--tmpfs', path]),
         '--network', relay === null ? 'none' : `container:${relay.container}`,
-        '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
+        '--user', `${uid}:${gid}`,
         '--cap-drop', 'ALL',
         '--security-opt', 'no-new-privileges',
         '--pids-limit', String(MAX_PROCESSES),
@@ -305,6 +331,7 @@ export class DockerRunner implements Runner {
         '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
         // After the job's own folders: one may be inside them.
         ...caches.flatMap((mount) => ['--mount', mount]),
+        ...(ownDocker ? ['--mount', `type=volume,src=${name}-docker,dst=${DOCKER_SOCKET.slice(0, DOCKER_SOCKET.lastIndexOf('/'))}`, '--env', `DOCKER_HOST=unix://${DOCKER_SOCKET}`] : []),
         '--workdir', '/job/work',
         '--env', 'HOME=/job/home',
         '--env', 'TMPDIR=/tmp',
@@ -356,8 +383,11 @@ export class DockerRunner implements Runner {
         giveUp?.();
         credential?.close();
         relay?.close();
+        // What a container of the daemon wrote in the job's folders as root is the job's: the donor reads `out/` and empties them as itself.
+        if (daemon) await this.call(['exec', `${name}-docker`, 'chown', '-R', `${uid}:${gid}`, '/job/work', '/job/home', '/tmp'], undefined, undefined, null, STUCK_MS).catch(() => undefined);
         // By name, and also after a stop during `create`: it may have been made all the same.
-        await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 ? [] : [`${name}-net`]), ...(job.needs.setup === undefined ? [] : [`${name}-setup`])]).catch(() => undefined);
+        await this.call(['rm', '--force', '--volumes', name, ...(job.run.kind === 'command' && hostsFor(job, policy).length === 0 && !ownDocker ? [] : [`${name}-net`]), ...(job.needs.setup === undefined ? [] : [`${name}-setup`]), ...(ownDocker ? [`${name}-docker`] : [])]).catch(() => undefined);
+        if (ownDocker) await this.call(['volume', 'rm', '--force', `${name}-docker`]).catch(() => undefined);
         if (prepared !== null) await this.guests.release(prepared).catch(() => undefined);
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
         // Not waited for: to measure a large one takes a while, and the job is over.
@@ -474,6 +504,65 @@ export class DockerRunner implements Runner {
     return kept.code === 0 ? null : { kind: 'failed', why: `could not keep what the setup made: ${kept.stderr.trim()}` };
   }
 
+  /**
+   * Starts the daemon of one job and waits until it answers. Null when it does; else why not. Privileged, as a daemon
+   * must be to run containers; on the loopback of the relay, so it reaches what the job may and no more; within the
+   * job's limits again, for what it runs. The job's folders are where the job has them: a path it gives the daemon is
+   * that same folder. `gid`: the group the job runs as, which may then use the socket.
+   */
+  private async startDaemon(
+    the: { name: string; image: string; relay: Relay; workspace: DiskWorkspace; limits: { cpu: number; memory_mb: number }; gid: number },
+    onOutput: (chunk: string) => void,
+    started: (child: ChildProcess) => void,
+    stopped: () => boolean,
+  ): Promise<string | null> {
+    const box = `${the.name}-docker`;
+    const { workspace, limits } = the;
+    onOutput('nectary: starting a Docker of its own for this job: what it runs there ends with the job\n');
+    const volume = await this.call(['volume', 'create', '--label', `${LABEL}=${this.root}`, box], started);
+    if (stopped()) return null;
+    if (volume.code !== 0) return `could not make the volume of the job's Docker: ${volume.stderr.trim()}`;
+    const ran = await this.call([
+      'run',
+      '--detach',
+      '--name', box,
+      '--label', `${LABEL}=${this.root}`,
+      '--pull', 'never',
+      '--privileged',
+      '--network', `container:${the.relay.container}`,
+      '--cpus', String(limits.cpu),
+      '--memory', `${limits.memory_mb}m`,
+      '--memory-swap', `${limits.memory_mb}m`,
+      '--mount', `type=volume,src=${box},dst=${DOCKER_SOCKET.slice(0, DOCKER_SOCKET.lastIndexOf('/'))}`,
+      '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
+      '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
+      '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
+      // The entrypoint of the image would else make certificates for a port nobody opens.
+      '--env', 'DOCKER_TLS_CERTDIR=',
+      ...proxyEnv(the.relay.port).flatMap((variable) => ['--env', variable]),
+      the.image,
+      'dockerd',
+      `--host=unix://${DOCKER_SOCKET}`,
+      `--group=${the.gid}`,
+    ], started);
+    if (stopped()) return null;
+    if (ran.code !== 0) return `could not start the job's Docker: ${unseen(ran.stderr)}${ran.stderr.trim()}`;
+    const from = this.clock.nowMs();
+    for (;;) {
+      const asked = await this.call(['exec', box, 'docker', `--host=unix://${DOCKER_SOCKET}`, 'version', '--format', '{{.Server.Version}}'], started, undefined, null, STUCK_MS);
+      if (stopped()) return null;
+      if (asked.code === 0) return null;
+      const state = await this.state(box);
+      if (stopped()) return null;
+      const gone = state === null || state.Status !== 'running';
+      if (gone || this.clock.nowMs() - from > DOCKER_START_MS) {
+        const said = (await this.call(['logs', '--tail', '20', box])).stderr.trim().slice(-MESSAGE_CHARS);
+        return `the job's Docker ${gone ? 'did not start' : `did not answer in ${DOCKER_START_MS / 1000} s`}${said === '' ? '' : `: ${said}`}`;
+      }
+      await new Promise<void>((resolve) => this.clock.after(DOCKER_ASK_EVERY_MS, resolve));
+    }
+  }
+
   /** Resolves once the relay listens; rejects with what docker said when it does not. */
   private openRelay(name: string, image: string, lets: Pick<EgressProxyOptions, 'hosts' | 'own'>, print: (chunk: string) => void, started: (child: ChildProcess) => void): Promise<Relay> {
     const source = readFileSync(new URL('./relay.ts', import.meta.url), 'utf8');
@@ -559,9 +648,12 @@ export class DockerRunner implements Runner {
   removeLeftovers(): boolean {
     const ids = this.leftovers();
     if (ids === null) return false;
-    if (ids.length === 0) return true;
-    spawnSync(this.docker, ['rm', '--force', '--volumes', ...ids], { stdio: 'ignore', timeout: 2 * STUCK_MS });
-    return this.leftovers()?.length === 0;
+    if (ids.length > 0) spawnSync(this.docker, ['rm', '--force', '--volumes', ...ids], { stdio: 'ignore', timeout: 2 * STUCK_MS });
+    // After their containers: the volumes where the daemons of its jobs had their sockets.
+    const volumes = spawnSync(this.docker, ['volume', 'ls', '--quiet', '--filter', `label=${LABEL}=${this.root}`], { encoding: 'utf8', timeout: STUCK_MS });
+    const names = volumes.status === 0 ? volumes.stdout.split('\n').filter((name) => name !== '') : [];
+    if (names.length > 0) spawnSync(this.docker, ['volume', 'rm', '--force', ...names], { stdio: 'ignore', timeout: 2 * STUCK_MS });
+    return ids.length === 0 || this.leftovers()?.length === 0;
   }
 
   /** Null when docker does not answer. */

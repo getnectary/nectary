@@ -175,6 +175,12 @@ const NeedsSchema = z.object({
     )
     .max(16)
     .default([]),
+  /**
+   * `true`: the job starts containers of its own, and needs a Docker daemon to ask: one of its own, that ends with it.
+   * In the clear, as the rest of what it needs: the node matches on it. A receiver that does not know it would run the
+   * job with none: a node hands such a job only to a donor that says it gives one to the project.
+   */
+  docker: z.boolean().optional(),
 });
 
 const DonorFilterSchema = z.object({

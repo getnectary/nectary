@@ -135,6 +135,7 @@ describe('donor policy', () => {
       caches: [project.id],
       context: true,
     });
+    expect(offerFrom(policy(), 1, [])).not.toHaveProperty('docker');
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);
     // The folders that jobs find again are of Docker, and of a donor whose owner did not say none.
     expect(offerFrom(parsePolicy({ ...policy(), job_cache_bytes: 0 }), 1, [])).not.toHaveProperty('caches');
@@ -290,5 +291,32 @@ describe('donor policy: the models of each agent CLI', () => {
     expect(problem({ providers: two, models: { fake: 'a' } })).toMatch(/keep one of the two/);
     expect(problem({ providers: { fake: [{ env: 'x', models: Array.from({ length: 40 }, (_, n) => `a${n}`) }, { models: Array.from({ length: 40 }, (_, n) => `b${n}`) }] } })).toMatch(/64 models at most/);
     for (const name of ['--yolo', 'DeepSeek V4', '']) expect(problem({ models: { fake: [name] } })).toMatch(/^invalid policy\.models/);
+  });
+});
+
+describe('donor policy: a job that asks for a Docker of its own', () => {
+  const asking = <T extends { needs: object }>(job: T): T => ({ ...job, needs: { ...job.needs, docker: true } });
+  const lent = (entry: Record<string, unknown>) => parsePolicy({ ...policy(), projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['docker'], ...entry } } });
+
+  it('is refused with policy_sandbox unless the policy gives one to its project, whatever the node matched', () => {
+    expect(misfitReason(asking(command()), policy())).toBe('policy_sandbox');
+    expect(misfitReason(asking(command()), lent({ docker: false }))).toBe('policy_sandbox');
+    expect(misfitReason(asking(command()), lent({ docker: true }))).toBeNull();
+    expect(misfitReason(asking(agent()), lent({ docker: true }))).toBeNull();
+    expect(misfitReason(command(), lent({ docker: true }))).toBeNull();
+  });
+
+  it('runs in Docker and never on the machine itself, where the donor has no daemon to give', () => {
+    const both = lent({ docker: true, sandboxes: ['host', 'docker'] });
+    expect(sandboxFor(asking(command({ needs: { sandbox: 'any' } })), both)).toBe('docker');
+    expect(misfitReason(asking(command({ needs: { sandbox: 'host' } })), both)).toBe('policy_sandbox');
+    expect(misfitReason(asking(command({ needs: { sandbox: 'any' } })), lent({ docker: true, sandboxes: ['host'] }))).toBe('policy_sandbox');
+  });
+
+  it('is offered for the projects given one in Docker, and for no other', () => {
+    expect(offerFrom(lent({ docker: true }), 1, []).docker).toEqual([project.id]);
+    expect(offerFrom(lent({ docker: true, sandboxes: ['host'] }), 1, [])).not.toHaveProperty('docker');
+    expect(offerFrom(lent({ docker: false }), 1, [])).not.toHaveProperty('docker');
+    expect(() => lent({ docker: 'yes' })).toThrow(/docker/);
   });
 });

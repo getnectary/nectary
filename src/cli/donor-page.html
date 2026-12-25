@@ -144,6 +144,7 @@ function worksRow(one) {
   const more = [
     one.egress === 'any' || one.egress.length > 0 ? `may also reach ${reach(one.egress)}` : '',
     one.any_image ? 'may name any public image' : '',
+    one.docker ? 'may have a Docker of their own, which is this machine in their hands' : '',
     one.setups === 'any' ? 'may have any setup run' : one.setups > 0 ? `may have ${one.setups} setup${one.setups === 1 ? '' : 's'} run that you said yes to` : '',
     one.kinds.includes('agent') ? (one.any_command ? 'its agents run any command they want' : 'its agents run only the commands listed in the policy') : '',
   ].filter(Boolean);

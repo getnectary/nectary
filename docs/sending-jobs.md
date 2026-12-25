@@ -119,6 +119,7 @@ A compiler or a JDK brought this way: [A toolchain as an input](toolchains.md).
 | `resources.gpus` | none | One entry for each card the job needs, `{"model": ..., "memory_mb": ...}`, both optional. A model is written as `workers` shows it. |
 | `egress` | `[]` | The hosts the job may reach, by name, 64 at most. With none, a job in Docker has no network at all. |
 | `caches` | `[]` | Folders the job finds again as an earlier job of the project left them: `[{"name": "gradle", "path": "/job/home/.gradle"}]`, 16 at most. In Docker, where `workers` says so; see below. |
+| `docker` | `false` | `true`: the job gets a Docker daemon of its own, so that it can start containers: `docker compose up`. In Docker, where `workers` says `docker`; see below. |
 | `max_wall_s` | 3600 | How long the job may run before it is stopped, whatever it is doing. A week at most. |
 | `stall_s` | 300 | How long it may print nothing before `status` says it is stalled. It is not stopped. |
 | `max_out_bytes` | 52 428 800 | The most that `out/` may hold. Over it, no file comes back and the job fails with `out_too_large`. `out/` holds at most 1000 files. |
@@ -134,6 +135,24 @@ nothing is installed into the system; writing only in its own folder, its `HOME`
 `egress` and the donor's policy, and those through a proxy named in `http_proxy`, `https_proxy` and `JAVA_TOOL_OPTIONS`. A tool
 that ignores those variables reaches nothing. More: [what a job in Docker can and cannot
 do](policy.md#what-a-job-in-docker-can-and-cannot-do).
+
+**A job that starts containers.** Tests that need a database, a `docker compose up` before the build: say `"docker": true` in
+`--needs`, for a donor of which `workers` says `docker`. The job finds `DOCKER_HOST` set, and `docker` and `docker compose` work
+as on your own machine, with the project's compose file as it is:
+
+```sh
+nectary jobs start --needs '{"docker": true, "egress": ["registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com"]}' -- sh -c 'docker compose up -d --wait && npm test'
+```
+
+- The job's image carries the client, `docker` and its `compose` plugin. The daemon is not in it: the donor starts one beside
+  the job, for that job alone.
+- A port that a container publishes is on the job's own `localhost`. A folder of the job that a container mounts is that folder.
+- The daemon starts empty and ends with the job, with every container, volume and image it had. So each job pulls its images
+  again, through the job's proxy: the hosts of the registry go in `egress`. Those above are Docker Hub's, which sends
+  the layers from one of the last two; a host that is missing is named in `logs`, as any host refused is.
+- The containers it runs reach each other and the job, and no host outside.
+- They get as much CPU and memory as the job has, again, between them all.
+- Not with `"sandbox": "host"`: there a job finds whatever Docker the machine has.
 
 ## wait
 

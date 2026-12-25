@@ -77,6 +77,11 @@ export const OfferSchema = z.object({
   any_image: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
   /** Projects whose jobs find again, in Docker, the folders they name in `needs.caches`. Elsewhere such a job runs without them. */
   caches: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
+  /**
+   * Projects whose jobs in Docker get, when they ask for it (`needs.docker`), a Docker daemon of their own. A project
+   * that is not here gets none: so does every project of a donor of before, and such a job is not handed to it.
+   */
+  docker: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
   /** Its agents get the context a job brings (`run.context`, sealed: the node cannot tell which jobs do). A donor of before does not say it. */
   context: z.boolean().optional(),
   /** What a job that names no image finds in the donor's, as the donor declares it: nobody can check it. */

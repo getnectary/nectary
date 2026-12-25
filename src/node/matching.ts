@@ -17,6 +17,7 @@ export type MisfitReason =
   | 'sandbox_not_offered'
   | 'no_such_image'
   | 'setup_not_allowed'
+  | 'docker_not_given'
   | 'not_enough_resources'
   | 'host_not_allowed';
 
@@ -94,6 +95,9 @@ export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitR
   if (setup !== undefined && (sandbox === 'host' || !offer.sandboxes.includes('docker'))) return 'sandbox_not_offered';
   if (image !== undefined && !offer.images.includes(image) && !mayNameAny(job, offer)) return 'no_such_image';
   if (setup !== undefined && !runsSetup(job, offer)) return 'setup_not_allowed';
+  // The daemon is a container beside the job's: there is none for a job on the machine itself.
+  if (wantsDocker(job.needs) && (sandbox === 'host' || !offer.sandboxes.includes('docker'))) return 'sandbox_not_offered';
+  if (wantsDocker(job.needs) && offer.docker?.includes(job.project) !== true) return 'docker_not_given';
   if (missingFor(job, offer).length > 0) return 'not_enough_resources';
   const reach = reachOf(offer, job.project, job.job_id);
   if (reach !== 'any' && !egress.every((host) => reach.includes(host))) return 'host_not_allowed';
@@ -105,6 +109,14 @@ function mayNameAny(job: JobView, offer: CheckedOffer): boolean {
   const { gpu, gpus } = job.needs.resources;
   if (job.run.kind !== 'command' || gpu === true || (gpus ?? []).length > 0) return false;
   return offer.any_image?.includes(job.project) === true || offer.grants?.[job.job_id]?.image === job.needs.image;
+}
+
+/**
+ * Whether the job asks for a Docker daemon of its own (`needs.docker`). Read from what the job says and not from its
+ * type: a job made by a program that knows nothing of it says nothing, and asks for none.
+ */
+export function wantsDocker(needs: object): boolean {
+  return 'docker' in needs && needs.docker === true;
 }
 
 /** What a setup is known by, to a donor's policy and to the node that matches on it: the hash of its text. */

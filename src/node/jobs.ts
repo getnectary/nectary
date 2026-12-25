@@ -89,6 +89,8 @@ export interface WorkerInfo {
   context?: true;
   /** A job in Docker there finds again the folders it names in `needs.caches`. Absent: it runs without them. */
   caches?: true;
+  /** A job in Docker there gets a Docker daemon of its own when it asks for one in `needs.docker`. Absent: such a job is not handed to it. */
+  docker?: true;
   /** What its default image carries, as it declares it. */
   image_notes?: string;
   /** The hosts a job may reach from there; a job that needs another does not go to it. */
@@ -404,6 +406,7 @@ export class Jobs {
         ...(setupsOf(known.offer, project) === null ? {} : { setup: setupsOf(known.offer, project)! }),
         ...(known.offer.context === true ? { context: true as const } : {}),
         ...(known.offer.caches?.includes(project) === true ? { caches: true as const } : {}),
+        ...(known.offer.docker?.includes(project) === true ? { docker: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
         egress: reachOf(known.offer, project),
         ...(known.offer.env_for?.[project] === undefined ? {} : { env: [...known.offer.env_for[project]] }),

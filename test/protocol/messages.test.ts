@@ -134,6 +134,13 @@ describe('job', () => {
     expect(JobSchema.parse(commandJob(project, random, { needs: { setup } })).needs.setup).toBe(setup);
     expect(JobSchema.parse(commandJob(project, random)).needs.setup).toBeUndefined();
   });
+
+  it('takes the need of a Docker of its own, true or false and nothing else, and says nothing of it when the job does not', () => {
+    expect(JobSchema.parse(commandJob(project, random, { needs: { docker: true } })).needs.docker).toBe(true);
+    expect(JobSchema.parse(commandJob(project, random, { needs: { docker: false } })).needs.docker).toBe(false);
+    expect(JobSchema.parse(commandJob(project, random)).needs).not.toHaveProperty('docker');
+    expect(JobSchema.safeParse({ ...commandJob(project, random), needs: { docker: 'yes' } }).success).toBe(false);
+  });
 });
 
 describe('result', () => {

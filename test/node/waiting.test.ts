@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LEASE_MS, MemoryStore, Node, setupId, type Offer, type WaitReason } from '../../src/node/index.ts';
+import { DEFAULT_LEASE_MS, jobPayload, MemoryStore, misfit, Node, OfferSchema, setupId, wantsDocker, type Offer, type WaitReason } from '../../src/node/index.ts';
 import { DEFAULT_WALL_S, type JobDraft } from '../../src/protocol/index.ts';
 import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
@@ -61,6 +61,8 @@ describe('why a queued job waits, per known donor', () => {
     ['not_enough_resources', { resources: { gpu: true } }, { needs: { resources: { gpus: [{}] } } }],
     ['host_not_allowed', { egress: ['registry.example.org'] }, { needs: { egress: ['git.example.org'] } }],
     ['host_not_allowed', {}, { needs: { egress: ['git.example.org'] } }],
+    ['docker_not_given', {}, { needs: { docker: true } }],
+    ['docker_not_given', { docker: [donorB.id] }, { needs: { docker: true } }],
     ['project_not_accepted', { projects: [] }, { donors: { allow: [donorA.id], deny: [] } }],
     ['denied_by_job', {}, { donors: { allow: [], deny: [donorA.id] } }],
     ['denied_by_job', {}, { donors: { allow: [donorB.id], deny: [] } }],
@@ -355,5 +357,44 @@ describe('a job that asks for hardware', () => {
     };
     for (const cards of [[{}, { memory_mb: 16_000 }], [{ memory_mb: 16_000 }, {}], [{}, { model: 'small' }], [{ model: 'BIG' }]]) expect(takes(cards)).toBe(true);
     for (const cards of [[{ memory_mb: 16_000 }, { memory_mb: 16_000 }], [{}, {}, {}], [{ model: 'Other' }]]) expect(takes(cards)).toBe(false);
+  });
+});
+
+describe('a job that asks for a Docker of its own', () => {
+  /** A queued job as the node reads it, saying `needs.docker`. */
+  const asking = (overrides: Partial<JobDraft> = {}) => {
+    const { node, store } = setup();
+    const view = jobPayload(store.getJob(project.id, submit(node, overrides).job_id)!);
+    return { ...view, needs: { ...view.needs, docker: true } };
+  };
+  const fit = (job: ReturnType<typeof asking>, overrides: Partial<Offer>) => misfit(job, donorA.id, OfferSchema.parse(offer(overrides)));
+
+  it('fits only a donor that gives one to its project: not one that says nothing of it, nor one that gives it to another', () => {
+    const stranger = newKeyPair(keys);
+    expect(fit(asking(), {})).toBe('docker_not_given');
+    expect(fit(asking(), { docker: [stranger.id] })).toBe('docker_not_given');
+    expect(fit(asking(), { docker: [project.id] })).toBeNull();
+  });
+
+  it('never fits outside Docker, where there is no daemon to give', () => {
+    const both = { sandboxes: ['docker', 'host'] as Offer['sandboxes'], docker: [project.id] };
+    expect(fit(asking({ needs: { sandbox: 'host' } }), both)).toBe('sandbox_not_offered');
+    expect(fit(asking({ needs: { sandbox: 'any' } }), { ...both, sandboxes: ['host'] })).toBe('sandbox_not_offered');
+    expect(fit(asking({ needs: { sandbox: 'any' } }), both)).toBeNull();
+  });
+
+  it('a job that does not ask goes to any donor, and only true asks', () => {
+    const { node, store } = setup();
+    const plain = jobPayload(store.getJob(project.id, submit(node).job_id)!);
+    expect(misfit(plain, donorA.id, OfferSchema.parse(offer()))).toBeNull();
+    expect([{}, { docker: false }, { docker: 'yes' }, { docker: true }].map(wantsDocker)).toEqual([false, false, false, true]);
+  });
+
+  it('workers says which donors give one, each project told of itself alone', () => {
+    const { node } = setup();
+    const stranger = newKeyPair(keys);
+    introduce(node, donorA, { docker: [project.id] });
+    introduce(node, donorB, { docker: [stranger.id] });
+    expect(Object.fromEntries(node.jobs.workers(project.id).map((worker) => [worker.donor, worker.docker]))).toEqual({ [donorA.id]: true, [donorB.id]: undefined });
   });
 });

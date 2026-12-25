@@ -10,6 +10,9 @@ asks is told to update, and says so.
 ## Not released
 
 - Node 24 or newer, where it was 22.18: on Node 22 every command printed a warning of the SQLite that Node brings.
+- A job may ask for a Docker of its own, `needs.docker`, and then starts containers as on any machine: `docker compose up` for
+  the database its tests need. A donor gives it only to the projects whose entry in its policy says `docker`, since the daemon
+  runs privileged; `workers` says which donors do.
 - A job may name folders to find again, `needs.caches`: a donor keeps them for the project and mounts them in the next job, so
   a build does not download and compile everything each time. `workers` says which donors do, and `job_cache_bytes` in a donor's
   policy says how much they may take.

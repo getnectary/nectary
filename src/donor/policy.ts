@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
-import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, setupId, type Offer } from '../node/index.ts';
+import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, setupId, wantsDocker, type Offer } from '../node/index.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -36,6 +36,14 @@ export interface ProjectPolicy {
   setups?: 'any' | string[];
   /** Hosts the jobs of this project may reach, besides those every project may: `egress` of the policy. */
   egress?: 'any' | string[];
+  /**
+   * `true`: a job of its that runs in Docker and asks for it (`needs.docker`) gets a Docker daemon of its own, in a
+   * container beside the job's that ends with it: what `docker compose up` needs. The job's own container is as
+   * closed as any other, and the daemon has the job's network and no other. But that container is privileged, and
+   * the job tells it what to run: whoever is given this is given the machine the donor runs on. Only for a project
+   * the owner trusts that far; for one they do not, the donor goes in a machine of its own.
+   */
+  docker?: boolean;
   /**
    * Variables its `command` jobs find in their environment: the credentials of a private repository, say. They
    * stay on this machine, in an owner-only file of NAME=value lines, and no job carries them. The project is told
@@ -124,6 +132,8 @@ export interface Policy {
   agent_images?: Record<string, string[]>;
   /** The image, pinned by digest, of the container that ties a job in Docker to the donor's proxy: any with Node 24. */
   relay_image?: string;
+  /** The image, pinned by digest, of the Docker daemon a job gets for itself: any that carries `dockerd` and `docker`. */
+  docker_image?: string;
   max_wall_s: number;
   max_out_bytes: number;
   /** Jobs that may run at once. */
@@ -169,6 +179,8 @@ export function misfitReason(job: Job, policy: Policy): Reason | null {
     if (sandbox === 'host' || !project.sandboxes.includes('docker')) return 'policy_sandbox';
     if (!runsSetup(job, policy)) return 'policy_image';
   }
+  // The daemon is a container beside the job's: there is none for a job on the machine itself.
+  if (wantsDocker(job.needs) && (sandbox === 'host' || !project.sandboxes.includes('docker') || project.docker !== true)) return 'policy_sandbox';
   if (placesFor(job, policy).length === 0) {
     // The image of a job with a GPU is the owner's to choose, whatever else the project may name.
     if (wantsGpu(job) && isGuestImage({ ...job, needs: { ...job.needs, resources: {} } }, policy)) return 'policy_image';
@@ -199,7 +211,7 @@ function placesFor(job: Job, policy: Policy, adapter?: string): SandboxMechanism
   const places: SandboxMechanism[] = [];
   if (sandbox !== 'host' && allowed.includes('docker') && dockerCan && cards && runs('linux') && runsSetup(job, policy)) places.push('docker');
   // An image runs in Docker and nowhere else, and so does what a setup makes.
-  if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && setup === undefined && runs(policy.resources.os)) places.push('host');
+  if (sandbox !== 'docker' && allowed.includes('host') && image === undefined && setup === undefined && !wantsDocker(job.needs) && runs(policy.resources.os)) places.push('host');
   return places;
 }
 
@@ -250,7 +262,12 @@ function registryOf(image: string): string {
 
 /** Every image the owner names in the policy. */
 export function ownImages(policy: Policy): string[] {
-  return [...policy.images, ...Object.values(policy.agent_images ?? {}).flat(), ...(policy.relay_image === undefined ? [] : [policy.relay_image])];
+  return [...policy.images, ...Object.values(policy.agent_images ?? {}).flat(), ...[policy.relay_image, policy.docker_image].filter((image) => image !== undefined)];
+}
+
+/** Whether this job gets a Docker daemon of its own here: it asks for one, and its project is given it. */
+export function getsDocker(job: Job, policy: Policy): boolean {
+  return wantsDocker(job.needs) && policy.projects[job.project]?.docker === true;
 }
 
 function wantsGpu(job: Job): boolean {
@@ -331,6 +348,7 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
   });
   const any = Object.entries(policy.projects).flatMap(([id, project]) => (project.images === 'any' && project.kinds.includes('command') && project.sandboxes.includes('docker') ? [id] : []));
   const keeps = policy.job_cache_bytes === 0 ? [] : Object.entries(policy.projects).flatMap(([id, project]) => (project.sandboxes.includes('docker') ? [id] : []));
+  const given = Object.entries(policy.projects).flatMap(([id, project]) => (project.docker === true && project.sandboxes.includes('docker') ? [id] : []));
   const { share_gpus: _own, ...resources } = policy.resources;
   const more = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, 'any' | string[]]> => (project.egress === undefined ? [] : [[id, project.egress === 'any' ? 'any' : [...project.egress]]]));
   const lent = Object.entries(policy.projects).flatMap(([id, project]): Array<[string, string[]]> => (project.env === undefined || project.env.names.length === 0 || !project.kinds.includes('command') ? [] : [[id, [...project.env.names]]]));
@@ -352,6 +370,7 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
     ...(any.length === 0 ? {} : { any_image: any }),
     ...(keeps.length === 0 ? {} : { caches: keeps }),
+    ...(given.length === 0 ? {} : { docker: given }),
     // Of this program and not of its owner's choice: one of before does not say it, and would run an agent without.
     context: true,
     projects: Object.keys(policy.projects),
@@ -405,6 +424,7 @@ const PolicySchema = z.object({
       images: z.literal('any').optional(),
       setups: z.union([z.literal('any'), z.array(z.string().regex(/^[0-9a-f]{64}$/, 'a setup, by the hash of its text, as nectary allow writes it')).max(1024)]).optional(),
       egress: z.union([z.literal('any'), z.array(host)]).optional(),
+      docker: z.boolean().optional(),
       env: z.object({ file: z.string().min(1), names: z.array(z.string().regex(ENV_NAME, 'a variable, by its name: USER_API_KEY')).max(64) }).optional(),
     }),
   ),
@@ -432,6 +452,7 @@ const PolicySchema = z.object({
   grants: z.record(z.string().regex(/^[0-9a-f]{32}$/, 'not a job id'), z.object({ project: z.string().refine(isKeyId, 'not a key id'), egress: z.array(host).max(64).optional(), image: z.string().max(512).optional(), setup: z.string().regex(/^[0-9a-f]{64}$/).optional() })).optional(),
   agent_images: z.record(z.string(), z.array(z.string()).min(1)).optional(),
   relay_image: z.string().optional(),
+  docker_image: z.string().optional(),
   max_wall_s: z.number().int().positive(),
   max_out_bytes: z.number().int().positive(),
   slots: z.number().int().min(1),

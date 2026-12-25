@@ -343,6 +343,32 @@ describe('bridge: status, wait, logs, workers', () => {
     expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
   });
 
+  it('says which donors give a job a Docker of its own, and why a job that asks for one waits for the others', async () => {
+    const w = world();
+    const lent = (docker: boolean) => ({ projects: { [project.id]: { kinds: ['agent' as const, 'command' as const], sandboxes: ['docker' as const], docker } } });
+    w.donor({ key: donorA, policy: lent(true) });
+    w.donor({ key: donorB, policy: lent(false) });
+    await w.clock.advanceAsync(1_000);
+    const workers = await w.bridge.workers();
+    expect(workers.map((worker) => worker.docker)).toEqual([true, undefined]);
+    expect(workers[0]!.summary).toContain(' A job in Docker that says needs.docker gets a Docker of its own.');
+    expect(workers[1]!.summary).not.toContain('needs.docker');
+
+    // It travels in the clear part of the sealed job: the node hands the job to the donor that gives one, and never to the other.
+    const { job_id } = await w.bridge.start({ run: BUILD, needs: { docker: true } });
+    await w.clock.advanceAsync(20_000);
+    const leases = w.store.listLeases(project.id, job_id);
+    expect(leases.map((lease) => lease.donor)).toEqual([donorA.id]);
+
+    const alone = world();
+    alone.donor({ key: donorB, policy: lent(false) });
+    const waiting = await alone.bridge.start({ run: BUILD, needs: { docker: true } });
+    await alone.clock.advanceAsync(20_000);
+    const view = await alone.bridge.status(waiting.job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run' });
+    expect(view.summary).toContain(`donor ${fingerprint(donorB.id)} gives the jobs of this project no Docker of their own (needs.docker)`);
+  });
+
   it('says which commands agents may run for this project, the model and the machine, and nothing of another project\'s', async () => {
     const w = world();
     const rules = (agent_tools: string[]) => ({ kinds: ['agent' as const], sandboxes: ['docker' as const], agent_tools });

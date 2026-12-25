@@ -186,6 +186,7 @@ export function hostPolicyProblem(policy: Policy): string | null {
   const pinned: Array<[string, string[]]> = [
     ['images', policy.images],
     ['relay_image', policy.relay_image === undefined ? [] : [policy.relay_image]],
+    ['docker_image', policy.docker_image === undefined ? [] : [policy.docker_image]],
     ...Object.entries(policy.agent_images ?? {}).map(([name, images]): [string, string[]] => [`agent_images.${name}`, images]),
   ];
   for (const [field, images] of pinned) {

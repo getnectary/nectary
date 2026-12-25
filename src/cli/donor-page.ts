@@ -51,7 +51,7 @@ export interface DonorState {
   } | null;
   /** Jobs that wait for more than this machine gives. `mark`: of all that is shown of one, which a leave for it names. */
   asks: Array<{ job_id: string; mark: string; of: string; /** Of who asks, whatever the node calls it. */ key: string; hosts: string[]; image?: string; /** Whole. */ setup?: string }>;
-  works_for: Array<{ key: string; name?: string; kinds: string[]; sandboxes: string[]; any_command: boolean; egress: 'any' | string[]; any_image: boolean; setups: 'any' | number }>;
+  works_for: Array<{ key: string; name?: string; kinds: string[]; sandboxes: string[]; any_command: boolean; egress: 'any' | string[]; any_image: boolean; setups: 'any' | number; /** Her jobs may have a Docker daemon of their own. */ docker: boolean }>;
   jobs: Array<{ job_id: string; of: string; kind: string; phase: DonorSnapshot['jobs'][number]['phase']; seq: number; since_ms: number; output_at_ms: number | null; tail: string }>;
   lately: Array<{ at_ms: number; text: string }>;
   /** Where all of it is written, for its owner to change. */
@@ -157,6 +157,7 @@ export class DonorView {
           egress: lent.egress ?? [],
           any_image: lent.images === 'any',
           setups: lent.setups === 'any' ? 'any' : (lent.setups?.length ?? 0),
+          docker: lent.docker === true && lent.sandboxes.includes('docker'),
         };
       }),
       jobs: (snapshot?.jobs ?? []).map(({ project, ...job }) => ({ ...job, of: this.nameOf(project) })),
