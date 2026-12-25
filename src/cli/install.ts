@@ -1,12 +1,13 @@
 // How a machine with nothing on it joins: one line to paste, which gets a script from the node and runs it with an
-// invitation. And, once there, how the program that the script left is called.
+// invitation. The script of a release, for a machine that knows no node, is made here too. And, once there, how the program
+// that either left is called.
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import type { PageAnswer } from '../node/index.ts';
+import { isLoopback, type PageAnswer } from '../node/index.ts';
 import { readAddress } from '../donor/index.ts';
-import { sha256Hex, utf8 } from '../protocol/index.ts';
+import { NectaryError, sha256Hex, utf8 } from '../protocol/index.ts';
 import { packageHere, type Package } from './package.ts';
 
 /** What curl needs to know the node by its key, when nobody else vouches for its certificate. */
@@ -41,11 +42,35 @@ export function installLine(address: string, pins: string | null, script: string
   return `sh -c '${checked}' ${url}/install/${script}`;
 }
 
-/** As `origin` hands it out. It ends in one line end and no more: the line that checks it keeps it in a variable. */
-export function installScript(origin: string, pins: string | null, program: Pick<Package, 'sha256' | 'entry'>): InstallScript {
-  const values: Record<string, string> = { '@ORIGIN@': readAddress(origin).url, '@PACKAGE@': program.sha256, '@ENTRY@': program.entry, '@CURL@': curlFlags(pins, "'") };
-  const text = `${readFileSync(new URL('./install.sh', import.meta.url), 'utf8').replace(/@(?:ORIGIN|PACKAGE|ENTRY|CURL)@/g, (name) => values[name]!).trimEnd()}\n`;
+/**
+ * One of the scripts that install, with the part they share in its place, and the values in both. It ends in one line end
+ * and no more: the line that checks a node's keeps it in a variable.
+ */
+function filled(name: string, values: Record<string, string>): InstallScript {
+  const read = (file: string): string => readFileSync(new URL(file, import.meta.url), 'utf8').trimEnd();
+  const text = `${read(name).replace('@SHARED@', () => read('./install.sh')).replace(/@([A-Z]+)@/g, (_, key: string) => values[key]!)}\n`;
   return { text, sha256: sha256Hex(utf8(text)) };
+}
+
+/** As `origin` hands it out. */
+export function installScript(origin: string, pins: string | null, program: Pick<Package, 'sha256' | 'entry'>): InstallScript {
+  return filled('./install-node.sh', { ORIGIN: readAddress(origin).url, PACKAGE: program.sha256, ENTRY: program.entry, CURL: curlFlags(pins, "'") });
+}
+
+/** Where a release is served: as PLAIN, with a path. In plain http only to this machine, for a try. */
+const BASE = /^(https?):\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?(?:\/[A-Za-z0-9._~%+@-]+)*$/;
+const VERSION = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
+
+/** The script for a machine that knows no node: `file` is the name of the program at `base`, whose certificate is checked as any other. */
+export function publicScript(base: string, version: string, file: string, program: Pick<Package, 'sha256' | 'entry'>): InstallScript {
+  const at = base.replace(/\/+$/, '');
+  const [, scheme, host] = BASE.exec(at) ?? [];
+  if (scheme === undefined || !URL.canParse(at) || (scheme === 'http' && !isLoopback(host!))) {
+    throw new NectaryError('bad_request', `${base}: not where a release can be served: https://<host>/<path>, of letters, digits and . _ ~ % + @ -`);
+  }
+  if (!VERSION.test(version)) throw new NectaryError('bad_request', `${version}: not a version, such as 1.2.3`);
+  // A public address may send on to where its files are, but never to a line that is less safe.
+  return filled('./install-public.sh', { BASE: at, VERSION: version, PROGRAM: `${at}/${file}`, PACKAGE: program.sha256, ENTRY: program.entry, CURL: `L --proto '=${scheme}'` });
 }
 
 let made: Package | null = null;

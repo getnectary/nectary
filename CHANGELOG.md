@@ -21,6 +21,8 @@ asks is told to update, and says so.
   policy says how much they may take.
 - The line that sets up a machine names its script by its SHA-256, and runs it only if that is what the node gave. The line of
   a machine that lends itself carries the program of the machine that sends work, so the node in between cannot hand out another.
+- A public line, `curl -fsSL https://<address>/install.sh | sh`, puts Nectary on a machine with no node and no invitation, and with
+  `-s -- connect <node>` after it connects it too. `scripts/release.mjs` makes the files that such an address serves.
 
 - The first public version: the node with its page, machines that send work and machines that lend themselves, joined by a pasted
   line; jobs that are a command in a container or a task for an agent CLI; sealed and signed between who sends and who runs.

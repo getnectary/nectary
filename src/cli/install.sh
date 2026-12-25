@@ -1,14 +1,7 @@
-#!/bin/sh
-# Puts Nectary on this machine, from the node that gave this script, and has it join: what follows `sh -s --` is what
-# `nectary join` takes. All of it goes in ~/.nectary, or $NECTARY_HOME, and nothing else is changed but a link in ~/.local/bin
-# or ~/bin, when the terminal looks for commands there. To take it out: delete that folder and the link.
-#
-# The line that brought this script names it by its sum, and checked it before running it; the program is checked against
-# the sum below. So both are what whoever made the line had, and the node they came through can give nothing else.
-set -eu
+# From here to `main` it is the same in the script that a node gives and in the public one (src/cli/install-node.sh and
+# install-public.sh, which install.ts puts this in). Each says above where the PROGRAM is, its sum, which is PACKAGE, and
+# who the GIVER of it is.
 
-ORIGIN='@ORIGIN@'
-PACKAGE='@PACKAGE@'
 ENTRY='@ENTRY@'
 NODE='v24.24.0'
 
@@ -61,8 +54,8 @@ link() {
   done
 }
 
-main() {
-  [ $# -gt 0 ] || stop 'the line is not whole: copy it again'
+# Leaves the program and its command in $home, new or in the place of those that were there.
+put() {
   home=${NECTARY_HOME:-$HOME/.nectary}
   umask 077
   mkdir -p "$home/bin"
@@ -75,7 +68,7 @@ main() {
   if [ -z "$node" ] || ! fits "$node"; then get_node; fi
 
   if [ "$(cat "$home/app/.sum" 2> /dev/null || :)" != "$PACKAGE" ]; then
-    curl -sSf@CURL@ "$ORIGIN/install/$PACKAGE" -o "$made/nectary.tgz" || stop "the node at $ORIGIN did not give the program"
+    curl -sSf@CURL@ "$PROGRAM" -o "$made/nectary.tgz" || stop "$GIVER did not give the program"
     [ "$(sum "$made/nectary.tgz")" = "$PACKAGE" ] || stop 'the program did not arrive whole: run the same line again'
     mkdir "$made/app"
     tar -xzf "$made/nectary.tgz" -C "$made/app"
@@ -98,10 +91,6 @@ IN
   chmod 755 "$made/nectary"
   mv "$made/nectary" "$home/bin/nectary"
   link
-
-  # This script comes through the input: nothing it starts may read from there.
-  "$home/bin/nectary" join "$@" < /dev/null
+  # Here and not at the end: what runs next may take the place of this shell, or stay for hours.
+  rm -rf "$made"
 }
-
-# At the end, so that a script cut on its way does nothing.
-main "$@"

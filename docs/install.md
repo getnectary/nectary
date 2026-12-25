@@ -6,7 +6,7 @@ Every way to put Nectary on a machine, what it writes and where, how to take it 
 
 - **macOS or Linux.** Nobody has tried Windows: see [below](#windows).
 - **Node 24 or newer**, for everything but the node's container. The line of a page brings a Node of its own when the machine
-  has none.
+  has none, and so does the public line.
 - **Docker**, on a machine that lends itself, for jobs in a container. Without it a donor can only run jobs directly on the machine
   (`--host`). On the machine of the node, Docker is one way to run it and not the only one.
 - **An agent CLI** (Claude Code, Codex or Kimi), installed and logged in, on a donor that is to lend one.
@@ -39,6 +39,30 @@ It needs `curl`, `tar`, `sh` and `sha256sum` or `shasum`. What it does, in order
 
 A line is a secret until it is used, good for one machine and for an hour unless said otherwise. Run again with a new line, it
 changes only what differs.
+
+## The public line
+
+For a machine that has `curl` and knows no node yet. It takes no invitation:
+
+```sh
+curl -fsSL https://<address>/install.sh | sh
+curl -fsSL https://<address>/install.sh | sh -s -- connect <node> --for <queen> --auto
+```
+
+It does steps 2 to 4 of the line of a page, with the program from that address, over https and with the certificates that the
+system trusts. Then it says what to run next, or runs `nectary` with the words after `--`. Run again, it brings the newer program,
+if there is one. The script checks the program, but nothing checks the script: here you trust the address. To look first, take
+`install.sh` and `SHA256SUMS` from there, read the one and compare its sum with the other.
+
+**How a release is made.** From a clone, after `pnpm install`:
+
+```sh
+node scripts/release.mjs <version> --base https://<address>
+```
+
+It writes three files in `dist/release` (`--out` for another folder) and publishes nothing: `nectary-<version>.tar.gz`, the
+program; `install.sh`, which has the address and the SHA-256 of that program in it; and `SHA256SUMS`. Put them at `<address>`, the
+program first, so that no script names one that is not there yet. Leave the programs of older versions where they are.
 
 ## From npm
 
@@ -78,7 +102,7 @@ queen on the same machine, with nothing in common with the first.
 
 | where | what |
 | --- | --- |
-| `~/.nectary/bin/nectary`, `app/`, `runtime/` | The command, the program, and the Node that came with it. Only with the line of a page. |
+| `~/.nectary/bin/nectary`, `app/`, `runtime/` | The command, the program, and the Node that came with it. Only with the line of a page or the public line. |
 | `~/.local/bin/nectary` or `~/bin/nectary` | A link to the command, when that folder is in your `PATH`. |
 | `~/.nectary/project/` | A machine that sends work: `project.key`, the node and the accepted donors in `bridge.json`, and the journal of its jobs. |
 | `<folder>/.nectary/` | The same for one folder, when it was set up with `--here`. It ignores itself for git. |
@@ -150,6 +174,7 @@ There is no update command. Each piece is replaced where it is, and keeps its ke
   the new version and start `nectary node` again.
 - **A machine that got its program from the node:** paste a new line there, after the node is the newer one. It brings the node's
   program, and changes nothing else: the key stays, and so does what a donor lends.
+- **A machine that got it by the public line:** the same line again; it needs nothing after `sh`.
 - **A machine that got it from npm:** `npm install -g @getnectary/cli@latest`.
 - **Then,** on a machine that sends work, nothing: the next command starts the service again with the new program. On a donor,
   `nectary donor start`: it starts again as it is now, at once or, if jobs run, when they end.
