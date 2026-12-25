@@ -13,6 +13,9 @@ asks is told to update, and says so.
 - A job may ask for a Docker of its own, `needs.docker`, and then starts containers as on any machine: `docker compose up` for
   the database its tests need. A donor gives it only to the projects whose entry in its policy says `docker`, since the daemon
   runs privileged; `workers` says which donors do.
+- A donor among people who trust each other has one switch, `"auto": true` in its policy or `--auto` when it is lent: every queen
+  it works for gets what her jobs ask for (any image, setup, host and command, and a Docker of their own) with nothing to write
+  for each. Which queens, which kinds of job and what the machine has to give stay as its owner wrote them.
 - A job may name folders to find again, `needs.caches`: a donor keeps them for the project and mounts them in the next job, so
   a build does not download and compile everything each time. `workers` says which donors do, and `job_cache_bytes` in a donor's
   policy says how much they may take.

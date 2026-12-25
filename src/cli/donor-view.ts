@@ -105,6 +105,7 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
   lines.push({ text: '' }, { text: 'Projects', style: 'section' });
   const projects = Object.entries(policy.projects);
   if (projects.length === 0) lines.push({ text: '  none: this donor takes no work', style: 'dim' });
+  else if (policy.auto === true) lines.push({ text: '  auto: each gets what its jobs ask for, a Docker of its own too', style: 'dim' });
   for (const [project, allowed] of projects) {
     const tools = allowed.agent_tools ?? [];
     const agent = allowed.kinds.includes('agent') ? `; agents may run: ${tools.join(', ') || 'no command'}` : '';

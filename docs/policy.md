@@ -15,6 +15,7 @@ that line, or after `nectary join <code>`:
 | `--host` | Also directly on the machine, as you. Needed without Docker. |
 | `--agent claude` | Also that agent CLI, with the login of the machine; `codex` and `kimi` too. Repeatable. Without an [image for it](agent-image.md) it needs `--host`. |
 | `--any-command` | Those agents may run any command. Codex and Kimi cannot be limited, so they need it. |
+| `--auto` | Every queen it works for gets what her jobs ask for: [below](#auto-for-people-you-trust). |
 | `--egress <host>` | Any job may reach that host. Repeatable. |
 | `--open-page` | Its page opens from other machines too, over HTTPS and behind a password: for a machine with no screen. |
 | `--no-start` | Only writes the files. |
@@ -85,6 +86,25 @@ What the line of a page writes for a machine with eight cores and 16 GB, lent to
 
 Half the machine for a job, one job at a time, no network. The donor then builds its [general image](general-image.md) and puts
 it in `images` by itself.
+
+### Auto, for people you trust
+
+`"auto": true`, at the top of the policy, or `--auto` on the line that lends the machine. Every queen this donor works for then gets
+what her jobs ask for, and nobody edits the policy for a build that needs one more host:
+
+- any public image, pinned by digest, and any setup, with nobody reading it first;
+- any host;
+- any command of her agents;
+- a Docker of her jobs' own, which is [this machine in her hands](#a-job-with-a-docker-of-its-own).
+
+It is for a machine among people who trust each other: a team and its own machines. For anybody else leave it out, and say for each
+queen what she gets, in the fields below.
+
+What stays yours with it on: which queens (`projects`), which kinds of job each may send and whether on `host` (`kinds` and
+`sandboxes` of her entry), and what the machine has to give, which is all of [the whole machine](#for-the-whole-machine):
+resources, slots, the longest a job may run, the images of its agents.
+
+Taking it out puts every queen back to what her entry says.
 
 ### For each project
 

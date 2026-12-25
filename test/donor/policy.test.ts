@@ -320,3 +320,51 @@ describe('donor policy: a job that asks for a Docker of its own', () => {
     expect(() => lent({ docker: 'yes' })).toThrow(/docker/);
   });
 });
+
+describe('donor policy: auto', () => {
+  const OTHER = `alpine@sha256:${'b'.repeat(64)}`;
+  const entry = { kinds: ['agent', 'command'], sandboxes: ['docker'] };
+  const written = (more: Record<string, unknown> = {}, lent: Record<string, unknown> = entry) => parsePolicy({ ...policy(), projects: { [project.id]: lent }, ...more });
+  const asking = <T extends { needs: object }>(job: T): T => ({ ...job, needs: { ...job.needs, docker: true } });
+  const wide = () => asking(command({ needs: { image: OTHER, egress: ['example.org', 'registry.npmjs.org'], setup: 'apt-get install -y jq' } }));
+
+  it('is off unless the policy says it, and then a job gets only what the entry of its project says', () => {
+    for (const off of [written(), written({ auto: false })]) {
+      expect(off.projects[project.id]).toEqual(entry);
+      expect(misfitReason(wide(), off)).not.toBeNull();
+      expect(misfitReason(command({ needs: { egress: ['example.org'] } }), off)).toBe('policy_egress');
+      expect(misfitReason(command({ needs: { image: OTHER } }), off)).toBe('policy_image');
+      expect(misfitReason(asking(command()), off)).toBe('policy_sandbox');
+      expect(agentToolsFor(off, agent())).toEqual([]);
+    }
+    expect(() => written({ auto: 'yes' })).toThrow(/auto/);
+  });
+
+  it('gives every project the donor works for what its jobs ask for: image, setup, hosts, a Docker of its own, any command', () => {
+    const other = newKeyPair(keys);
+    const on = parsePolicy({ ...policy(), auto: true, projects: { [project.id]: entry, [other.id]: { kinds: ['command'], sandboxes: ['docker'], agent_tools: ['Bash(make:*)'] } } });
+    expect(misfitReason(wide(), on)).toBeNull();
+    expect(misfitReason(asking(agent({ needs: { egress: ['example.org'] } })), on)).toBeNull();
+    expect(agentToolsFor(on, agent())).toEqual(['Bash']);
+    expect(on.projects[other.id]!.agent_tools).toEqual(['Bash(make:*)', 'Bash']);
+    expect(offerFrom(on, 1, [])).toMatchObject({
+      any_image: [project.id, other.id],
+      docker: [project.id, other.id],
+      egress_for: { [project.id]: 'any', [other.id]: 'any' },
+      setups_for: { [project.id]: 'any', [other.id]: 'any' },
+      agent_tools: { [project.id]: ['Bash'] },
+    });
+  });
+
+  it('leaves to its owner which projects, which kinds, whether on the machine itself, and what the machine has to give', () => {
+    const on = written({ auto: true });
+    expect(misfitReason(JobSchema.parse(commandJob(stranger, keys)), on)).toBe('policy_project');
+    expect(misfitReason(command({ needs: { sandbox: 'host' } }), on)).toBe('policy_sandbox');
+    expect(misfitReason(agent(), written({ auto: true }, { kinds: ['command'], sandboxes: ['docker'] }))).toBe('policy_kind');
+    expect(misfitReason(command({ needs: { max_wall_s: 3601 } }), on)).toBe('policy_limits');
+    expect(misfitReason(command({ needs: { resources: { cpu: 5 } } }), on)).toBe('policy_resources');
+    expect(misfitReason(command({ needs: { image: `quay.io/some/tool@sha256:${'c'.repeat(64)}` } }), on)).toBe('policy_image');
+    // A daemon is beside a container: a project on the machine itself alone gets none, auto or not.
+    expect(offerFrom(written({ auto: true }, { kinds: ['command'], sandboxes: ['host'] }), 1, [])).not.toHaveProperty('docker');
+  });
+});

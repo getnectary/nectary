@@ -38,6 +38,7 @@ between the two of them, and the node could otherwise put in a machine of its ow
 | `--host` | also directly on the machine: a Mac that builds for Apple, or no Docker |
 | `--agent claude` | also Claude, with the login of that machine; `kimi` and `codex` too |
 | `--any-command` | those agents may run any command |
+| `--auto` | she gets what her jobs ask for, with nothing to write for each: any image, host and command, and a Docker of their own. For machines of people who trust each other |
 | `--egress github.com` | any job may reach that host |
 | `--open-page` | its page opens from other machines too, over https and behind a password: for one with no screen |
 

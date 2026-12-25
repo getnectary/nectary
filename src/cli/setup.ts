@@ -279,7 +279,7 @@ export async function connect(args: string[], home: string, by: Program): Promis
   const waitMs = values.wait === undefined ? DEFAULT_WAIT_MS : (validMs(values.wait) ?? fail('--wait takes a time, such as 30m or 2h'));
   const whom = values.for;
   if (whom === undefined) {
-    const lending = (['host', 'agent', 'any-command', 'egress', 'open-page', 'no-start'] as const).find((flag) => values[flag] !== undefined);
+    const lending = (['host', 'agent', 'any-command', 'auto', 'egress', 'open-page', 'no-start'] as const).find((flag) => values[flag] !== undefined);
     if (lending !== undefined) fail(`--${lending} is of a machine that lends itself: say whom it works for, with --for <queen>`);
   } else if (values.here !== undefined || values['no-claude'] !== undefined) fail('--here and --no-claude are of a machine that sends work, and --for of one that lends itself');
   else if (!isKeyId(whom) && !NAME.test(whom)) fail('--for <queen>: its name, or the key that nectary connect printed on its machine');
@@ -542,6 +542,7 @@ const LENDING = {
   host: { type: 'boolean' },
   agent: { type: 'string', multiple: true },
   'any-command': { type: 'boolean' },
+  auto: { type: 'boolean' },
   egress: { type: 'string', multiple: true },
   'open-page': { type: 'boolean' },
   'no-start': { type: 'boolean' },
@@ -551,6 +552,7 @@ interface Lending {
   host?: boolean | undefined;
   agent?: string[] | undefined;
   'any-command'?: boolean | undefined;
+  auto?: boolean | undefined;
   egress?: string[] | undefined;
   'open-page'?: boolean | undefined;
 }
@@ -586,12 +588,13 @@ function lendTo(home: string, node: string, project: KeyId, values: Lending): { 
 
   // The same project again with nothing said, a new address of the node: what it was lent stays.
   const again = before !== undefined && values.host === undefined && agents.length === 0 && values['any-command'] === undefined;
-  const lent = again ? before : lend(policy, before, { host: values.host === true, agents, anyCommand: values['any-command'] === true });
+  const lent = again ? before : lend(policy, before, { host: values.host === true, agents, anyCommand: values['any-command'] === true, auto: values.auto === true || policy.auto === true });
   const egress = values.egress ?? [];
   const next: Json = {
     ...policy,
     projects: { ...projects, [project]: lent },
     adapters: [...new Set([...((policy.adapters as string[] | undefined) ?? []), ...agents])],
+    ...(values.auto === true ? { auto: true } : {}),
     ...(egress.length === 0 || policy.egress === 'any' ? {} : { egress: egress.includes('any') ? 'any' : [...new Set([...((policy.egress as string[] | undefined) ?? []), ...egress])] }),
   };
   try {
@@ -609,6 +612,7 @@ function lendTo(home: string, node: string, project: KeyId, values: Lending): { 
     done(`lends this machine to ${project}`),
     `  jobs: ${lent.kinds.join(' and ')}; run ${lent.sandboxes.map((name) => (name === 'host' ? 'directly on this machine, as you' : 'in Docker')).join(' or ')}`,
     ...(lent.kinds.includes('agent') ? [`  agents: ${(next.adapters as string[]).join(', ')}, ${lent.agent_tools?.includes(ANY_COMMAND) === true ? 'with any command' : 'with no command but those in agent_tools'}`] : []),
+    ...(next.auto === true ? [`  auto: every project it works for gets what its jobs ask for, a Docker of its own too: this machine is in their hands`] : []),
     aside(`  limits and the rest: ${policyFile}`),
     ...(settings.node !== undefined && settings.node !== node ? [`  the node is now ${node}, before ${String(settings.node)}`] : []),
   );
@@ -663,7 +667,7 @@ async function comeIn(session: HttpSession, token: string, proof: string | undef
   }
 }
 
-function lend(policy: Json, before: Lent | undefined, asked: { host: boolean; agents: string[]; anyCommand: boolean }): Lent {
+function lend(policy: Json, before: Lent | undefined, asked: { host: boolean; agents: string[]; anyCommand: boolean; auto: boolean }): Lent {
   const docker = dockerProblem();
   if (docker !== null && !asked.host) {
     fail(`${docker}\nWithout Docker, jobs run directly on this machine, with all that you can do on it: if you trust the project that far, add --host`);
@@ -674,7 +678,8 @@ function lend(policy: Json, before: Lent | undefined, asked: { host: boolean; ag
     fail(`${bare} would run directly on this machine, with your login: if you trust the project that far, add --host. For Docker see docs/agent-image.md`);
   }
   const loose = asked.agents.find((name) => name !== 'claude');
-  if (loose !== undefined && !asked.anyCommand) fail(`${loose} runs any command it wants and cannot be limited: add --any-command to allow it`);
+  // With auto every agent may run any command already.
+  if (loose !== undefined && !asked.anyCommand && !asked.auto) fail(`${loose} runs any command it wants and cannot be limited: add --any-command to allow it`);
   const tools = asked.anyCommand ? [ANY_COMMAND] : before?.agent_tools;
   return {
     kinds: ['command', ...(asked.agents.length > 0 ? ['agent'] : [])],

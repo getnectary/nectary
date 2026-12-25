@@ -62,7 +62,8 @@ CONNECT A MACHINE
             this machine works for that queen, and starts the donor the first
             time. <queen>: the key that connect printed on her machine, or
             her name. She takes it with nectary accept
-              --host, --agent, --any-command, --egress, --open-page, --no-start
+              --host, --agent, --any-command, --auto, --egress, --open-page,
+              --no-start
                              as for join, below
             both:
               --yes          the key the node shows was compared with what
@@ -108,6 +109,9 @@ good once.
                              lends that agent CLI, with your login;
                              repeatable
               --any-command  the agent may run any command
+              --auto         every queen it works for gets what her jobs
+                             ask for: any image, host and command, and a
+                             Docker of their own. Among people you trust
               --egress <host>  jobs may reach it; repeatable
               --open-page    its page opens from other machines too, over
                              https and behind a password: for one with no

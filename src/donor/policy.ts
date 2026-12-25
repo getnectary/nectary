@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { ARCHS, isKeyId, SYSTEMS, NectaryError, type Job, type KeyId, type Reason } from '../protocol/index.ts';
 import { GpuSchema, MAX_IMAGE_NOTES, MAX_MODELS, missingHardware, setupId, wantsDocker, type Offer } from '../node/index.ts';
+import { ANY_COMMAND } from './adapters/json-lines.ts';
 import type { Pause } from './pauses.ts';
 
 export type RunKind = Job['run']['kind'];
@@ -75,6 +76,14 @@ export interface Provider {
 }
 
 export interface Policy {
+  /**
+   * `true`: every project this donor works for gets what its jobs ask for, with nothing to write for each: any public
+   * image, any host, a setup with nobody reading it first, any command of its agents, and a Docker of its own. For a
+   * machine among people who trust each other, since the last of those is the machine itself in their hands. What
+   * stays the owner's: which projects, which kinds of job and whether on `host` (each project's entry), and what the
+   * machine has to give: resources, slots, limits, its own images.
+   */
+  auto?: boolean;
   /** The projects the donor works for, by key. Any other project's job is refused. */
   projects: Record<KeyId, ProjectPolicy>;
   /** Agent CLIs this donor drives. */
@@ -415,6 +424,7 @@ const host = z
   .regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/, 'a host, by its name alone and in small letters: registry.npmjs.org');
 
 const PolicySchema = z.object({
+  auto: z.boolean().optional(),
   projects: z.record(
     z.string().refine(isKeyId, 'not a key id'),
     z.object({
@@ -470,13 +480,30 @@ export function parsePolicy(raw: unknown): Policy {
     if ((resources.gpus ?? []).length > 0 && slots > 1 && resources.share_gpus !== true) {
       throw new NectaryError('bad_request', 'invalid policy.resources.gpus: with more than one slot two jobs could get the same card: set slots to 1, or share_gpus to true to allow it');
     }
-    const policy = parsed.data as Policy;
+    const policy = opened(parsed.data as Policy);
     const problem = modelsProblem(policy);
     if (problem !== null) throw new NectaryError('bad_request', `invalid policy.${problem}`);
     return policy;
   }
   const issue = parsed.error.issues[0];
   throw new NectaryError('bad_request', `invalid policy.${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'wrong shape'}`);
+}
+
+/**
+ * The policy as it is in use: with `auto`, each project's entry says all that it is given. Whoever reads a policy
+ * reads the entries, so nothing else has to know of the switch; the file keeps what its owner wrote.
+ */
+function opened(policy: Policy): Policy {
+  if (policy.auto !== true) return policy;
+  const open = (project: ProjectPolicy): ProjectPolicy => ({
+    ...project,
+    agent_tools: unique([...(project.agent_tools ?? []), ANY_COMMAND]),
+    images: 'any',
+    setups: 'any',
+    egress: 'any',
+    docker: true,
+  });
+  return { ...policy, projects: Object.fromEntries(Object.entries(policy.projects).map(([id, project]) => [id, open(project)])) };
 }
 
 /** What leaves open which provider a model is of, or null. */

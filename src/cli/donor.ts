@@ -406,6 +406,7 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
       read: () => readFileSync(values.policy, 'utf8'),
       parse: (text) => {
         const written = parsePolicy(JSON.parse(text));
+        if (written.auto === true) say(`${values.policy}: auto: every project it works for gets what its jobs ask for, a Docker of its own too: this machine is in their hands`);
         if (!host) return written;
         const made = hostAdapters(agents, written, (path) => envFile(resolve(besidePolicy, path)));
         const { policy, notes } = containable(written, made);

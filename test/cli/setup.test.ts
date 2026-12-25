@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readCode, validMs, writeCode } from '../../src/cli/invitation.ts';
-import { readAddress } from '../../src/donor/index.ts';
+import { parsePolicy, readAddress } from '../../src/donor/index.ts';
 import { cleanUp, codeIn, folder, json, keyIn, nectary, up } from './homes.ts';
 
 const PROJECT = `ed25519:${'A'.repeat(43)}` as const;
@@ -409,6 +409,20 @@ describe('join', () => {
       egress: ['github.com'],
     });
     for (const file of ['donor.key', 'policy.json', 'donor.json']) expect(statSync(join(home, 'donor', file)).mode & 0o077, file).toBe(0);
+  });
+
+  it('with --auto turns the one switch on and writes nothing more for the project, and again is the same', () => {
+    const home = folder();
+    const said = nectary(home, ['join', code, '--no-start', '--auto'], { docker: true });
+    expect(said).toMatchObject({ code: 0, out: expect.stringContaining('auto: every project it works for gets what its jobs ask for') });
+    const written = policyOf(home);
+    expect(written).toMatchObject({ auto: true, projects: { [PROJECT]: { kinds: ['command'], sandboxes: ['docker'] } } });
+    expect(parsePolicy(written).projects[PROJECT]).toMatchObject({ images: 'any', setups: 'any', egress: 'any', docker: true, agent_tools: ['Bash'] });
+    expect(nectary(home, ['join', code, '--no-start', '--auto'], { docker: true }).code).toBe(0);
+    expect(policyOf(home)).toEqual(written);
+    // An agent that cannot be limited needs no other word: with auto it may run any command already.
+    expect(nectary(home, ['join', code, '--no-start', '--host', '--agent', 'codex'], { docker: true }).code).toBe(0);
+    expect(policyOf(home)).toMatchObject({ auto: true, adapters: ['codex'] });
   });
 
   it('again with a new address keeps the key, what was lent and what its owner wrote', () => {
