@@ -4,8 +4,15 @@ For any agent, or person, working in this repository. What it is and how to use 
 
 ## Goal now
 
-Release small: open code, one's own node, invited people only. Donors from outside come after, if somebody asks for them.
-No hosted service, no billing, no strangers.
+Release small: open code, one's own node, invited people only. No hosted service, no billing, no strangers.
+
+What it is for now: a person or a team hands heavy work, the work of agents above all, to machines and subscriptions they
+already have and trust. It is worth it when a job sent there costs about what a subagent in a worktree here costs, and does as
+much: the project's whole check runs there, so nobody runs it again here.
+
+Where the two pull apart, the trusted pool decides how a thing is by default, and what a donor needs before it works for people
+it does not know is there for it to turn on. Lending a machine to strangers comes after, if somebody asks for it. Signing,
+sealing and at least once are for both.
 
 ## Shape
 
