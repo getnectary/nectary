@@ -1,7 +1,8 @@
 # Nectary
 
-Hand jobs from your coding agent, or from your terminal, to other machines you trust, and get the result back. A job is a
-command in a container, or a task for an agent CLI (Claude Code, Codex, Kimi) on the machine that does it.
+Hand the heavy work of your coding agent to machines you already have and trust, and get the result back: a task for another
+agent (Claude Code, Codex, Kimi) with the login that machine already has, or a command in a container. The project's own check
+runs there too, tests that need `docker compose` included, so nobody runs it again on the laptop.
 
 ![The page of the machine that sends work: which machines work for it, its jobs, and what the one that runs last printed](docs/images/jobs.png)
 
@@ -94,6 +95,21 @@ the donor, `nectary donor page` shows it to its owner, who lets that job alone o
 
 ![The page of a donor: two jobs wait for its owner to say yes, one to a host and one to a script that installs what it needs](docs/images/approve.png)
 
+Among people who trust each other, one switch does away with the asking: `"auto": true` in a donor's policy, or `--auto` on
+its line, and every queen it works for gets what her jobs ask for. It gives them that machine: read
+[what it opens](docs/policy.md#auto-for-people-you-trust) first.
+
+### What a job can ask for
+
+In `--needs`, or `needs` from your agent ([all of them](docs/sending-jobs.md)):
+
+- `egress`: the hosts it reaches, and no other.
+- `image` and `setup`: its own environment, an image pinned by digest and a script that installs what it lacks.
+- `caches`: folders it finds again as the last job left them, so that dependencies are downloaded once.
+- `docker`: a Docker of its own, to start the containers its tests need, where the donor gives one.
+
+A donor keeps its machine from going to sleep while a job runs on it, and lets it sleep after.
+
 ### And then
 
 - `nectary queen` opens the page of your jobs; `nectary donor start`, `stop` and `status` are for a machine that lends itself. After a
@@ -126,8 +142,11 @@ Two recipes, with what to look out for: [a long build](docs/recipes/long-build.m
 A donor can lend its agent CLI too, with the login it already has: tick it when you make its line. Then:
 
 ```sh
-nectary jobs start --agent claude --instructions task.md --context AGENTS.md --file src --needs '{"sandbox":"host"}'
+nectary jobs start --agent claude --instructions task.md --context AGENTS.md --file src
 ```
+
+It works there as a subagent would here, on its own copy of the files, and what it leaves in `out/` comes back: a patch, say,
+which you read and apply. Several at once, one for each piece of a task, while your machine does something else.
 
 That agent loads no rules and no skills by itself: neither yours, which stay on your machine, nor those among the files. What it
 is to work by goes in `--context`, or `context` from your own agent, which has to say it, if only that there is none:
@@ -138,8 +157,9 @@ is to work by goes in `--context`, or `context` from your own agent, which has t
 `status` says what a job brought. A file imported by another (`@other.md`) goes only if you name it, and there are no MCP servers
 there. Pass only what you would follow yourself: the agent takes it as its own rules.
 
-`"sandbox":"host"` means what it says: that agent runs directly on the machine, as the user who started the donor. To keep it in a
-container: [docs/agent-image.md](docs/agent-image.md). Which models a donor offers: [docs/models.md](docs/models.md).
+It runs in a container where the donor has an image that carries the CLI: [docs/agent-image.md](docs/agent-image.md). Without
+one it needs `--needs '{"sandbox":"host"}'`, which means what it says: that agent runs directly on the machine, as the user who
+started the donor. Which models a donor offers: [docs/models.md](docs/models.md).
 What a login may be used for is between its owner and the provider.
 
 ## Documentation
@@ -155,6 +175,8 @@ trouble, questions and recipes.
 - A job in Docker sees its own folder and nothing else of your disk, with no capabilities, no network but the hosts that both
   the job and your policy name, and limits of CPU, memory and time. Docker is not a wall against someone who sets out to break it.
 - A job on `host` can do whatever your user can. It is off unless its line says so.
+- A job given a Docker of its own can too: the daemon that starts its containers is privileged. It is off unless your policy says
+  `docker` for that project, or `auto`, which gives it to every project you work for, with any image, host and setup besides.
 - An agent reads text that other people wrote, and may follow it.
 
 **What the node gives.** To be let in gives access to the node and nothing else. Who works for whom is between a donor and
@@ -195,6 +217,9 @@ adds: an empty job took about a second from start to result on the same network.
 - More than a handful of machines on one node.
 - A node reached through a tunnel service such as cloudflared or ngrok.
 - More people than one: every machine so far belonged to whoever wrote this.
+- A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Testcontainers, rootless Docker and
+  Podman on the donor.
+- The public line that installs with no node ([docs/install.md](docs/install.md#the-public-line)): it has no address yet.
 
 There is no telemetry, so the only way to know that you use it, or where you got stuck, is that you say so: open an issue. For a
 security hole, use "Report a vulnerability" in the Security tab, not an issue.

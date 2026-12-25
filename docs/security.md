@@ -88,7 +88,8 @@ Two things to take from it:
 **Somebody with a queen's key** (`project.key`).
 
 - Can: run, on every donor that names that project, whatever their policies allow. In Docker, a job within the limits below. On
-  `host`, anything the donor's user can do.
+  `host`, anything the donor's user can do, and the same on a donor that gives that project a Docker of its own, or that is on
+  `auto`.
 - Cannot: widen a donor's policy. Only its owner does, on that machine.
 - This is the key to look after. If it is lost: take the project out of each donor's `policy.json`, and block it at the node.
 
@@ -119,6 +120,12 @@ Two things to take from it:
 
 - **Docker is not a wall.** It is the only thing between a job and the donor's machine. Somebody who sets out to break it may.
 - **`host` is no sandbox at all.** A job there can do whatever the donor's user can.
+- **A Docker of its own is the machine.** A project whose entry says `docker`, and every project of a donor on `auto`, may ask
+  for a Docker daemon for its job. The job's own container stays as closed as any other, but the daemon beside it is privileged
+  and runs what the job tells it to: whoever is given it is given the machine the donor runs on. `auto` gives besides any image,
+  any host and any setup, with nobody reading them first. Both are off unless the donor's owner turns them on, and are for people
+  they would give `host` to. For anybody else, put the donor in a machine of its own:
+  [a job with a Docker of its own](policy.md#a-job-with-a-docker-of-its-own).
 - **An agent reads text that other people wrote, and may follow it.** That holds for the agent on a donor, which reads the files
   of a job, and for the agent of a queen, which reads results. Nectary marks what came from elsewhere; it cannot make a model
   ignore it.
