@@ -72,6 +72,20 @@ describe('a donor keeps its machine awake', () => {
     expect(awake.holding).toBe(false);
   });
 
+  it('says once that the system would not, when it says so after the hold began, and not again for the next job', () => {
+    const { run, children } = standIn();
+    const said: string[] = [];
+    const awake = new Awake(systemHold('linux', 41, run), (problem) => said.push(problem));
+    awake.look(true, true);
+    children[0]!.stderr.emit('data', Buffer.from('Failed to inhibit: Access denied\n'));
+    children[0]!.emit('exit', 1);
+    awake.look(false, true);
+    awake.look(true, true);
+    awake.look(false, true);
+    expect(children).toHaveLength(1);
+    expect(said).toEqual([expect.stringContaining('systemd-inhibit ended with 1: Failed to inhibit: Access denied')]);
+  });
+
   it('with what the system brings, for as long as the donor lives and not after', () => {
     expect(awakeCommand('darwin', 41)).toEqual(['caffeinate', '-i', '-w', '41']);
     const linux = awakeCommand('linux', 41)!;

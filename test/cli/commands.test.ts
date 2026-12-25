@@ -98,6 +98,8 @@ function policyFile(dir: string, project: string, sandbox: 'docker' | 'host' = '
       max_out_bytes: 100_000_000,
       slots: 1,
       keep_idle_ms: 60_000,
+      // A test keeps nobody's machine awake, and where the system would refuse, the donor would say so among its lines.
+      stay_awake: false,
     }),
   );
   return path;

@@ -67,7 +67,7 @@ export function systemHold(platform: NodeJS.Platform = process.platform, pid: nu
 
 /**
  * Keeps the machine awake while there is work, and lets it sleep when there is none. Told each time that may have
- * changed; a hold that could not begin is not tried again for every job, only said once.
+ * changed; a hold that could not begin, or that the system ended, is not tried again for every job, only said once.
  */
 export class Awake {
   private release: (() => void) | null = null;
@@ -77,7 +77,11 @@ export class Awake {
 
   constructor(hold: Hold, say: (problem: string) => void) {
     this.hold = hold;
-    this.say = say;
+    // Whatever went wrong will go wrong for the next job too: it is said once, and the donor goes on without.
+    this.say = (problem) => {
+      this.failed = true;
+      say(problem);
+    };
   }
 
   get holding(): boolean {
@@ -89,7 +93,6 @@ export class Awake {
     if (busy && wanted) {
       if (this.release !== null || this.failed) return;
       this.release = this.hold(this.say);
-      this.failed = this.release === null;
       return;
     }
     this.release?.();
