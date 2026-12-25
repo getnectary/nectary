@@ -7,7 +7,7 @@ something, which is said here when it does.
 A node, a donor and a machine that sends work may be of different versions. When two do not understand each other, the one that
 asks is told to update, and says so.
 
-## Not released
+## 0.1.0
 
 - Node 24 or newer, where it was 22.18: on Node 22 every command printed a warning of the SQLite that Node brings.
 - A job may ask for a Docker of its own, `needs.docker`, and then starts containers as on any machine: `docker compose up` for
