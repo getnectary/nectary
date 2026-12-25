@@ -551,7 +551,12 @@ export class DockerRunner implements Runner {
     for (;;) {
       const asked = await this.call(['exec', box, 'docker', `--host=unix://${DOCKER_SOCKET}`, 'version', '--format', '{{.Server.Version}}'], started, undefined, null, STUCK_MS);
       if (stopped()) return null;
-      if (asked.code === 0) return null;
+      if (asked.code === 0) {
+        // What the donor put there is for its own user alone, and a container the job starts often runs as another:
+        // it must read what the job mounts into it. On the machine the folder above still lets nobody else in.
+        await this.call(['exec', box, 'chmod', '-R', 'go+rX', '/job/work'], started, undefined, null, STUCK_MS).catch(() => undefined);
+        return null;
+      }
       const state = await this.state(box);
       if (stopped()) return null;
       const gone = state === null || state.Status !== 'running';

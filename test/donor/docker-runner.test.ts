@@ -314,6 +314,9 @@ if (args[0] === 'start') {
     const order = calls.map((call) => (call[0] === 'exec' ? `exec ${call[2]}` : call[0] === 'volume' ? `volume ${call[1]}` : call[0]));
     expect(order.indexOf('exec docker')).toBeGreaterThan(order.indexOf('volume create'));
     expect(order.indexOf('create')).toBeGreaterThan(order.indexOf('exec docker'));
+    const chmod = calls.find((call) => call[0] === 'exec' && call[2] === 'chmod')!;
+    expect(chmod.slice(1)).toEqual([`${name}-docker`, 'chmod', '-R', 'go+rX', '/job/work']);
+    expect(calls.indexOf(chmod)).toBeLessThan(calls.findIndex((call) => call[0] === 'create'));
     const chown = calls.find((call) => call[0] === 'exec' && call[2] === 'chown')!;
     expect(chown.slice(1)).toEqual([`${name}-docker`, 'chown', '-R', `${process.getuid!()}:${process.getgid!()}`, '/job/work', '/job/home', '/tmp']);
     expect(calls.indexOf(chown)).toBeLessThan(calls.findIndex((call) => call[0] === 'rm'));
