@@ -1,0 +1,46 @@
+⚠ SAFE MODE — all customizations disabled (hooks, extensions, skills, MCP servers, QWEN.md). Restart without --safe-mode to resume normal operation.
+Retrying in 3s (attempt 2/7): HTTP 429: Rate limit reached for requests
+Retrying in 7s (attempt 3/7): HTTP 429: Rate limit reached for requests
+Retrying in 11s (attempt 4/7): HTTP 429: Rate limit reached for requests
+Retrying in 20s (attempt 5/7): HTTP 429: Rate limit reached for requests
+Retrying in 30s (attempt 6/7): HTTP 429: Rate limit reached for requests
+Retrying in 13s (attempt 1/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 6s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 30s (attempt 2/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 8s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 59s (attempt 3/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 5s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 48s (attempt 4/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 6s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 60s (attempt 5/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 4s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 5s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 60s (attempt 6/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 5s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 60s (attempt 7/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 6s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 50s (attempt 8/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 4s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 7s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 60s (attempt 9/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 3s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 8s (attempt 3/4): HTTP 429: Rate limit reached for requests
+Retrying in 60s (attempt 10/10): HTTP 429: Rate limit reached for requests
+Retrying provider attempt (0 buffered tool call(s) discarded).
+Retrying in 4s (attempt 2/4): HTTP 429: Rate limit reached for requests
+Retrying in 8s (attempt 3/4): HTTP 429: Rate limit reached for requests

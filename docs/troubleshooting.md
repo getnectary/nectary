@@ -66,7 +66,7 @@ An agent CLI runs in Docker only from an image that carries it, with a key in an
 [An image for agent jobs](agent-image.md). With the login of the machine it runs on `host`, and you have to say so.
 
 **"kimi runs any command it wants and cannot be limited: add --any-command".**
-Codex and Kimi, once they work unattended, run any command. Lending them means allowing that.
+Every agent CLI but Claude Code, once it works unattended, runs any command. Lending one means allowing that.
 
 **"docker gives ... no digest".**
 Docker is not using the containerd image store. Turn it on in Docker's settings.

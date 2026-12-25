@@ -9,6 +9,9 @@ asks is told to update, and says so.
 
 ## 0.1.0
 
+- A donor can lend three more agent CLIs: Gemini CLI (`gemini`), OpenCode (`opencode`) and Qwen Code (`qwen`). Like Codex and Kimi
+  they run any command, so lending one takes `--any-command`. Gemini CLI has not run with a real account yet:
+  [docs/agent-clis.md](docs/agent-clis.md) says what each needs and what is untried.
 - Node 24 or newer, where it was 22.18: on Node 22 every command printed a warning of the SQLite that Node brings.
 - A job may ask for a Docker of its own, `needs.docker`, and then starts containers as on any machine: `docker compose up` for
   the database its tests need. A donor gives it only to the projects whose entry in its policy says `docker`, since the daemon

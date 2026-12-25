@@ -238,10 +238,10 @@ describe('the start commands', () => {
 
     const policy = join(dir, 'agents.json');
     const projectId = keyFile(dir, 'p.key', 1).id;
-    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile(dir, projectId, 'host'), 'utf8')), adapters: ['gemini'] }));
+    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile(dir, projectId, 'host'), 'utf8')), adapters: ['cursor'] }));
     const agents = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy]);
     expect(await agents.exit()).toBe(2);
-    expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex only, not gemini/);
+    expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex, gemini, opencode, qwen only, not cursor/);
   });
 
   it('donor: with no image in its policy, starts work in a small one and builds the general one behind, with nothing else to run', { timeout: 30_000 }, async () => {

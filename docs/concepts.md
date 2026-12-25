@@ -53,7 +53,7 @@ How to join machines, with a line or without: [Several machines](office.md).
 A job is one of two things, plus files:
 
 - **A command job** runs a command with its arguments, with no shell around it and no model.
-- **An agent job** gives instructions to an agent CLI on the donor (Claude Code, Codex, Kimi), with the login that the donor has.
+- **An agent job** gives instructions to an agent CLI on the donor (Claude Code, Codex, Kimi, Gemini CLI, OpenCode, Qwen Code), with the login that the donor has.
 
 What goes in and what comes back:
 

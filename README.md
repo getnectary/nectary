@@ -1,7 +1,7 @@
 # Nectary
 
 Hand the heavy work of your coding agent to machines you already have and trust, and get the result back: a task for another
-agent (Claude Code, Codex, Kimi) with the login that machine already has, or a command in a container. The project's own check
+agent (Claude Code, Codex, Kimi, Gemini CLI, OpenCode, Qwen Code) with the login that machine already has, or a command in a container. The project's own check
 runs there too, tests that need `docker compose` included, so nobody runs it again on the laptop.
 
 ![The page of the machine that sends work: which machines work for it, its jobs, and what the one that runs last printed](docs/images/jobs.png)
@@ -219,6 +219,8 @@ adds: an empty job took about a second from start to result on the same network.
 - More people than one: every machine so far belonged to whoever wrote this.
 - A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Testcontainers, rootless Docker and
   Podman on the donor.
+- Gemini CLI with a real account, and OpenCode and Qwen Code beyond one provider: what a provider says when a limit is hit is
+  from their source ([docs/agent-clis.md](docs/agent-clis.md)).
 - The public line that installs with no node ([docs/install.md](docs/install.md#the-public-line)): it has no address yet.
 
 There is no telemetry, so the only way to know that you use it, or where you got stuck, is that you say so: open an issue. For a

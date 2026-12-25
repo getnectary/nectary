@@ -56,7 +56,7 @@ from you, and goes on with your laptop closed. The owner of a machine can lend i
 own both machines and want a shell, SSH is simpler.
 
 **Which agents can run a job?**
-The CLIs of Claude Code, Codex and Kimi, driven as you would from a terminal. No vendor SDK is used. A command job needs no model
+The CLIs of Claude Code, Codex, Kimi, Gemini, OpenCode and Qwen Code ([which, and how each is set up](agent-clis.md)), driven as you would from a terminal. No vendor SDK is used. A command job needs no model
 at all.
 
 **May I lend the login of my agent CLI, or a subscription?**

@@ -1,7 +1,7 @@
 # An image for agent jobs in Docker
 
 An agent job runs in Docker only when the donor's policy names an image that carries the agent's CLI,
-and only when that CLI has its key in an env file (`--claude-env`, `--codex-env`, `--kimi-env`). A Claude
+and only when that CLI has its key in an env file (`--claude-env`, `--codex-env` and the like: [what each holds](agent-clis.md)). A Claude
 subscription works too, with the token of `claude setup-token` (see the end). Any other login runs on
 `host` only; the donor says so at start.
 
@@ -11,6 +11,8 @@ subscription works too, with the token of `claude setup-token` (see the end). An
    FROM node:24
    RUN npm install -g @anthropic-ai/claude-code@2.1.355 @openai/codex@0.179.0 @moonshot-ai/kimi-code@2.8.1
    ```
+
+   The others: `@google/gemini-cli@0.74.1`, `opencode-ai@1.19.6`, `@qwen-code/qwen-code@0.31.1`.
 
    Add the tools the jobs need (git, a compiler): the container's disk is read-only while a job runs.
 
@@ -33,7 +35,7 @@ subscription works too, with the token of `claude setup-token` (see the end). An
    }
    ```
 
-   The other fields are as for any policy. `"Bash"` lets the agent run any command, which kimi and codex require.
+   The other fields are as for any policy. `"Bash"` lets the agent run any command, which every CLI but claude requires.
 
 4. Check the image with no account and no cost, from a clone of the repository:
 

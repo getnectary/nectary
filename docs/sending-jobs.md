@@ -53,7 +53,7 @@ nectary jobs start --agent <cli>[,<cli>] --instructions <file|-> [flags]   # an 
 
 | flag | |
 | --- | --- |
-| `--agent <cli>[,<cli>]` | The agent CLIs the job accepts, the one to prefer first: `claude`, `codex`, `kimi`. |
+| `--agent <cli>[,<cli>]` | The agent CLIs the job accepts, the one to prefer first: `claude`, `codex`, `kimi`, `gemini`, `opencode`, `qwen`. |
 | `--instructions <file>` | What the agent is to do. `-` reads it from stdin. |
 | `--model <name>` | A model, by a name that `workers` shows. Without it, the first of the donor's list. One that no donor has is refused at once. |
 | `--context <from>[=<to>]` | What the agent is to work by, repeatable: a file of rules (`AGENTS.md`, `CLAUDE.md`), put whole before its instructions, or the folder of a skill (one with a `SKILL.md`), which it is told of and opens when the work comes to it. |

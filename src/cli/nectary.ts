@@ -105,7 +105,7 @@ good once.
             starts the donor the first time
               --host         jobs may run directly on this machine; needed
                              without Docker
-              --agent claude|kimi|codex
+              --agent claude|kimi|codex|gemini|opencode|qwen
                              lends that agent CLI, with your login;
                              repeatable
               --any-command  the agent may run any command
@@ -265,18 +265,18 @@ function folder(home: string, name: string): string {
 
 /** `alone`: started by `nectary donor start`, in no terminal. */
 async function donor(argv: string[], home: string, program: string, alone = false): Promise<void> {
-  const { main, OPTIONS } = await import('./donor.ts');
+  const { main, OPTIONS, HOST_ADAPTERS } = await import('./donor.ts');
   const dir = folder(home, 'donor');
   const { values, file } = settle(argv, join(dir, 'donor.json'), {
     options: OPTIONS,
     once: ['plain', 'runner', 'claim-every-ms', 'beat-every-ms'],
-    paths: ['key', 'policy', 'work', 'runner', 'claude-env', 'claude-config-dir', 'kimi-env', 'codex-env'],
+    paths: ['key', 'policy', 'work', 'runner', 'claude-env', 'claude-config-dir', 'kimi-env', 'codex-env', 'gemini-env', 'opencode-env', 'qwen-env'],
   });
   if (values.node === undefined) fail('--node <url> is required the first time: the node this donor works through. With the line of nectary invite donor there is nothing to say');
   const policy = String((values.policy ??= join(dir, 'policy.json')));
   const key = String((values.key ??= join(dir, 'donor.key')));
   values.work ??= join(dir, 'work');
-  for (const cli of ['claude', 'kimi', 'codex']) {
+  for (const cli of HOST_ADAPTERS) {
     // One that is there is meant: without it the CLI would work with its owner's own login.
     const env = join(dir, `${cli}.env`);
     if (values[`${cli}-env`] === undefined && existsSync(env)) {

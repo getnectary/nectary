@@ -13,8 +13,8 @@ that line, or after `nectary join <code>`:
 | --- | --- |
 | nothing | Command jobs, in Docker. |
 | `--host` | Also directly on the machine, as you. Needed without Docker. |
-| `--agent claude` | Also that agent CLI, with the login of the machine; `codex` and `kimi` too. Repeatable. Without an [image for it](agent-image.md) it needs `--host`. |
-| `--any-command` | Those agents may run any command. Codex and Kimi cannot be limited, so they need it. |
+| `--agent claude` | Also that agent CLI, with the login of the machine; `codex`, `kimi`, `gemini`, `opencode` and `qwen` too ([The agent CLIs](agent-clis.md)). Repeatable. Without an [image for it](agent-image.md) it needs `--host`. |
+| `--any-command` | Those agents may run any command. Only Claude Code can be limited, so the others need it. |
 | `--auto` | Every queen it works for gets what her jobs ask for: [below](#auto-for-people-you-trust). |
 | `--egress <host>` | Any job may reach that host. Repeatable. |
 | `--open-page` | Its page opens from other machines too, over HTTPS and behind a password: for a machine with no screen. |
@@ -51,8 +51,8 @@ nectary donor                   # runs it in this terminal: what a unit of a ser
 | `--key <file>` | `donor.key` | The donor's key, made if missing. |
 | `--policy <file>` | `policy.json` | What this donor takes, and from whom. |
 | `--work <dir>` | `work` | Where jobs work, one folder each, and where the cache of inputs is. |
-| `--claude <program>`, `--codex <program>`, `--kimi <program>` | `claude`, `codex`, `kimi` | The agent CLIs, by the command that starts each. |
-| `--claude-env <file>`, `--codex-env <file>`, `--kimi-env <file>` | none | A file of `NAME=value` lines that the CLI gets, readable by its owner only: an API key, in place of the login of the machine. A file called `claude.env` in the donor's folder is used with nothing said. |
+| `--claude <program>`, `--codex <program>`, `--kimi <program>`, `--gemini <program>`, `--opencode <program>`, `--qwen <program>` | the same word | The agent CLIs, by the command that starts each. |
+| `--claude-env <file>`, `--codex-env <file>`, and so for each CLI | none | A file of `NAME=value` lines that the CLI gets, readable by its owner only: an API key, in place of the login of the machine. A file called `claude.env` in the donor's folder is used with nothing said. |
 | `--claude-config-dir <dir>` | `~/.claude` | The Claude login to use. |
 | `--claude-permission-mode <mode>` | `acceptEdits` | `acceptEdits`, `bypassPermissions`, `default` or `plan`, as Claude Code takes them. Nobody is there to answer a prompt. |
 | `--page <address>` | `127.0.0.1:7078`, or the next free | Where its page is, on this machine only; `off` for none. |
@@ -124,7 +124,7 @@ Taking it out puts every queen back to what her entry says.
 
 | field | default | |
 | --- | --- | --- |
-| `adapters` | `[]` | The agent CLIs this donor drives: `"claude"`, `"codex"`, `"kimi"`. |
+| `adapters` | `[]` | The agent CLIs this donor drives: `"claude"`, `"codex"`, `"kimi"`, `"gemini"`, `"opencode"`, `"qwen"`. |
 | `resources.cpu`, `resources.memory_mb` | required | What one job gets, and the most it may ask for. |
 | `resources.arch`, `resources.os` | told to nobody | `"amd64"` or `"arm64"`; `"linux"`, `"macos"` or `"windows"`. What you choose to tell of the machine, so that a job can ask for it. |
 | `resources.gpu`, `resources.gpus` | none | `true`, or the cards lent, each `{"model": ..., "memory_mb": ...}`. A job that asks for a GPU gets the cards whole. With a list and more than one slot, `resources.share_gpus` must be `true`. |

@@ -49,7 +49,7 @@ const OTHER_WAYS = ['ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAU
 const PASSES = /^(ANTHROPIC_(MODEL|SMALL_FAST_MODEL|DEFAULT_[A-Z]+_MODEL)|API_TIMEOUT_MS|CLAUDE_CODE_(MAX_OUTPUT_TOKENS|SUBAGENT_MODEL|EFFORT_LEVEL|DISABLE_[A-Z_]+))$/;
 
 /** Set by the runner or tied to where the CLI keeps its login and sessions: not the donor's to change. */
-const RESERVED_ENV = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'KIMI_CODE_HOME', 'CODEX_HOME'];
+const RESERVED_ENV = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'KIMI_CODE_HOME', 'CODEX_HOME', 'QWEN_HOME', 'QWEN_RUNTIME_DIR'];
 
 /**
  * The donor's env file for an agent CLI, whichever it is: `NAME=value` lines; blank lines and `#` comments skipped;

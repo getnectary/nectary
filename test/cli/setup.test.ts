@@ -395,6 +395,10 @@ describe('join', () => {
     expect(nectary(home, ['join', code, '--no-start'])).toMatchObject({ code: 2, err: expect.stringContaining('add --host') });
     expect(nectary(home, ['join', code, '--no-start', '--agent', 'claude'], { docker: true })).toMatchObject({ code: 2, err: expect.stringContaining('add --host') });
     expect(nectary(home, ['join', code, '--no-start', '--host', '--agent', 'codex'])).toMatchObject({ code: 2, err: expect.stringContaining('--any-command') });
+    for (const cli of ['gemini', 'opencode', 'qwen']) {
+      expect(nectary(home, ['join', code, '--no-start', '--host', '--agent', cli])).toMatchObject({ code: 2, err: expect.stringContaining(`${cli} runs any command`) });
+    }
+    expect(nectary(home, ['join', code, '--no-start', '--host', '--agent', 'cursor'])).toMatchObject({ code: 2, err: expect.stringContaining('not cursor') });
     expect(existsSync(join(home, 'donor', 'policy.json'))).toBe(false);
     expect(nectary(home, ['join', code, '--no-start'], { docker: true }).code).toBe(0);
     expect(policyOf(home).projects).toEqual({ [PROJECT]: { kinds: ['command'], sandboxes: ['docker'] } });

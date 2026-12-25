@@ -189,6 +189,11 @@ describe('the page of a machine that sends work', () => {
     await page.at('add-lender').fire('click');
     expect(page.at('lender').hidden).toBe(false);
     page.at('lend-name').value = 'linux';
+    // Any of them but Claude runs any command: the box for that is ticked and cannot be cleared.
+    page.at('may-qwen').checked = true;
+    await page.at('may-qwen').fire('change');
+    expect([page.at('may-any').checked, page.at('may-any').disabled]).toEqual([true, true]);
+    page.at('may-qwen').checked = false;
     page.at('may-kimi').checked = true;
     await page.at('may-kimi').fire('change');
     await page.at('lend').fire('submit');

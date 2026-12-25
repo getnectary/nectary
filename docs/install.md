@@ -9,7 +9,7 @@ Every way to put Nectary on a machine, what it writes and where, how to take it 
   has none, and so does the public line.
 - **Docker**, on a machine that lends itself, for jobs in a container. Without it a donor can only run jobs directly on the machine
   (`--host`). On the machine of the node, Docker is one way to run it and not the only one.
-- **An agent CLI** (Claude Code, Codex or Kimi), installed and logged in, on a donor that is to lend one.
+- **An agent CLI** (Claude Code, Codex, Kimi, Gemini CLI, OpenCode or Qwen Code: [The agent CLIs](agent-clis.md)), installed and logged in, on a donor that is to lend one.
 
 A machine that sends work needs nothing else.
 

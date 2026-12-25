@@ -154,12 +154,12 @@ describe('kimi adapter: limits', () => {
   });
 });
 
-describe('a policy that lists kimi or codex', () => {
+describe('a policy that lists a CLI that runs any command', () => {
   const policy = (adapters: string[], agent_tools: string[], kinds = ['agent']) =>
     parsePolicy({ projects: { [project.id]: { kinds, sandboxes: ['host'], agent_tools } }, adapters, resources: { cpu: 1, memory_mb: 1 }, max_wall_s: 1, max_out_bytes: 1, slots: 1, keep_idle_ms: 0 });
 
   it('is accepted only when every project with agent jobs may run any command', () => {
-    for (const name of ['kimi', 'codex']) {
+    for (const name of ['kimi', 'codex', 'gemini', 'opencode', 'qwen']) {
       expect(hostPolicyProblem(policy([name], [ANY_COMMAND]))).toBeNull();
       expect(hostPolicyProblem(policy(['claude', name], ['Bash(make:*)']))).toMatch(new RegExp(`${name} runs any command.*agent_tools`));
       expect(hostPolicyProblem(policy([name], [], ['command']))).toBeNull();
@@ -261,7 +261,14 @@ describe('several providers behind one agent CLI', () => {
       [['sonnet'], '1', undefined],
       [['deepseek'], undefined, 'https://deepseek.example'],
     ]);
-    expect(hostAdapters({}, rules({ models: { claude: 'sonnet' } })).map(({ name, models }) => [name, models])).toEqual([['claude', ['sonnet']], ['kimi', undefined], ['codex', undefined]]);
+    expect(hostAdapters({}, rules({ models: { claude: 'sonnet' } })).map(({ name, models }) => [name, models])).toEqual([
+      ['claude', ['sonnet']],
+      ['kimi', undefined],
+      ['codex', undefined],
+      ['gemini', undefined],
+      ['opencode', undefined],
+      ['qwen', undefined],
+    ]);
 
     // In Docker only when every one of them can be kept outside.
     expect(containable(several, claudes({ ANTHROPIC_API_KEY: 'k' })).policy.agent_images).toHaveProperty('claude');

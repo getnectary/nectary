@@ -20,6 +20,7 @@ What Nectary is, and how to have it working in ten minutes: [the README](../READ
 
 - [The donor and its policy](policy.md): what a machine lends and to whom, field by field; saying yes to a job that asks for more.
 - [The general image](general-image.md): what a command job finds in Docker, images that a job names, and setups.
+- [The agent CLIs](agent-clis.md): which a donor can lend, what each needs in its env file, and what is untried.
 - [An image for agent jobs](agent-image.md): an agent CLI in a container, in place of directly on the machine.
 - [The models of a donor](models.md): which models it offers, and several providers behind one agent CLI.
 

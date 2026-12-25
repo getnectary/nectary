@@ -1,11 +1,12 @@
 // `node src/cli/donor.ts --node <url> [--key donor.key] [--policy policy.json] [--work nectary-work]
 //   [--claude claude] [--claude-permission-mode acceptEdits] [--claude-env claude.env]
-//   [--claude-config-dir ~/.claude] [--kimi kimi] [--kimi-env <file>] [--codex codex] [--codex-env <file>] [--plain]`
+//   [--claude-config-dir ~/.claude] [--kimi kimi] [--kimi-env <file>] [--codex codex] [--codex-env <file>]
+//   [--gemini gemini] [--gemini-env <file>] [--opencode opencode] [--opencode-env <file>] [--qwen qwen] [--qwen-env <file>] [--plain]`
 // Starts a donor: the real clock and random source, an HTTP link to the node, the owner's policy,
 // and a runner: jobs work in folders under --work, in a Docker container for the projects the policy
 // marks `docker` (`command` jobs only) and directly on this machine for those it marks `host`;
 // `command` jobs as given, `agent` jobs through the agent CLIs the policy
-// lists: `claude`, `kimi`, `codex` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
+// lists: `claude`, `kimi`, `codex`, `gemini`, `opencode`, `qwen` (`--claude-env` and the like: NAME=value lines the CLI gets, e.g. another provider
 // behind it; owner-only file; several of them behind one CLI go in the policy, under `providers`;
 // `--claude-config-dir`: the login to use, when it is not the one in ~/.claude). An edit to the policy file is taken up without a restart. `--runner <module>` puts another runner in (tests use a fake).
 // If a project may run `command` jobs in Docker and this machine lacks the general image or has an older one, it is
@@ -29,8 +30,14 @@ import {
   CodexAdapter,
   type CodexAdapterOptions,
   codexVersionProblem,
+  GeminiAdapter,
+  type GeminiAdapterOptions,
   KimiAdapter,
   type KimiAdapterOptions,
+  OpencodeAdapter,
+  type OpencodeAdapterOptions,
+  QwenAdapter,
+  type QwenAdapterOptions,
   parseClaudeEnv,
   type DonorEvent,
   DockerRunner,
@@ -73,14 +80,17 @@ import { launch, type Place } from './service.ts';
 export type RunnerFactory = (clock: Clock, link: NodeLink) => { runner: Runner; workspaces: Workspaces; ledger?: Ledger; earlierRunOver?: (sandbox: 'docker' | 'host' | undefined) => boolean };
 
 /** Agent CLIs the runner of this machine can drive. */
-export const HOST_ADAPTERS = ['claude', 'kimi', 'codex'];
+export const HOST_ADAPTERS = ['claude', 'kimi', 'codex', 'gemini', 'opencode', 'qwen'];
 /** Those that run any command once they work unattended: nothing narrower can be promised. */
-const RUN_ANY_COMMAND = ['kimi', 'codex'];
+export const RUN_ANY_COMMAND = ['kimi', 'codex', 'gemini', 'opencode', 'qwen'];
 
 export interface HostAgents {
   claude?: Omit<ClaudeAdapterOptions, 'home' | 'models'>;
   kimi?: Omit<KimiAdapterOptions, 'home' | 'models'>;
   codex?: Omit<CodexAdapterOptions, 'home' | 'models'>;
+  gemini?: Omit<GeminiAdapterOptions, 'home' | 'models'>;
+  opencode?: Omit<OpencodeAdapterOptions, 'home' | 'models'>;
+  qwen?: Omit<QwenAdapterOptions, 'home' | 'models'>;
 }
 
 /**
@@ -98,6 +108,9 @@ export function hostAdapters(agents: HostAgents, policy?: Policy, envOf: (path: 
     ...all('claude', (own) => new ClaudeAdapter({ ...agents.claude, ...own, home })),
     ...all('kimi', (own) => new KimiAdapter({ ...agents.kimi, ...own, home })),
     ...all('codex', (own) => new CodexAdapter({ ...agents.codex, ...own, home })),
+    ...all('gemini', (own) => new GeminiAdapter({ ...agents.gemini, ...own, home })),
+    ...all('opencode', (own) => new OpencodeAdapter({ ...agents.opencode, ...own, home })),
+    ...all('qwen', (own) => new QwenAdapter({ ...agents.qwen, ...own, home })),
   ];
 }
 
@@ -305,6 +318,12 @@ export const OPTIONS = {
   'kimi-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the kimi CLI gets' },
   codex: { type: 'string', default: 'codex', value: '<program>', help: 'the Codex CLI (default codex)' },
   'codex-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the codex CLI gets' },
+  gemini: { type: 'string', default: 'gemini', value: '<program>', help: 'the Gemini CLI (default gemini)' },
+  'gemini-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the gemini CLI gets' },
+  opencode: { type: 'string', default: 'opencode', value: '<program>', help: 'the OpenCode CLI (default opencode)' },
+  'opencode-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the opencode CLI gets' },
+  qwen: { type: 'string', default: 'qwen', value: '<program>', help: 'the Qwen Code CLI (default qwen)' },
+  'qwen-env': { type: 'string', value: '<file>', help: 'owner-only file of NAME=value lines the qwen CLI gets' },
   'open-page': { type: 'string', value: '<address>', help: 'has its page open to other machines too, over https and behind a password: 0.0.0.0:7444, or off (default off)' },
   page: { type: 'string', value: '<address>', help: 'where its page is, on this machine only: 127.0.0.1:<port> (default 7078, or the next that is free), or off' },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
@@ -394,6 +413,9 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
       },
       kimi: { bin: values.kimi, env: readEnvFile(values['kimi-env']) },
       codex: { bin: values.codex, env: readEnvFile(values['codex-env']) },
+      gemini: { bin: values.gemini, env: readEnvFile(values['gemini-env']) },
+      opencode: { bin: values.opencode, env: readEnvFile(values['opencode-env']) },
+      qwen: { bin: values.qwen, env: readEnvFile(values['qwen-env']) },
     };
   }
   // On the screen a line of stderr would be drawn over.

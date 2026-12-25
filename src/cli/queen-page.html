@@ -53,6 +53,9 @@
           <label><input type="checkbox" id="may-claude"><span>Claude Code<span class="small">On the machine itself, with the login it has there</span></span></label>
           <label><input type="checkbox" id="may-kimi"><span>Kimi<span class="small">The same; it runs any command it wants</span></span></label>
           <label><input type="checkbox" id="may-codex"><span>Codex<span class="small">The same; it runs any command it wants</span></span></label>
+          <label><input type="checkbox" id="may-gemini"><span>Gemini CLI<span class="small">The same; it runs any command it wants</span></span></label>
+          <label><input type="checkbox" id="may-opencode"><span>OpenCode<span class="small">The same; it runs any command it wants</span></span></label>
+          <label><input type="checkbox" id="may-qwen"><span>Qwen Code<span class="small">The same; it runs any command it wants</span></span></label>
           <label id="may-any-label"><input type="checkbox" id="may-any"><span>Those agents may run any command<span class="small">Else they read and write files, and run what the policy of that machine lists</span></span></label>
           <label><input type="checkbox" id="may-page"><span>Its page opens from other machines too<span class="small">For one with no screen: what jobs ask of its owner is said yes to there. Over https, with a password set on the first visit</span></span></label>
         </fieldset>
@@ -109,7 +112,7 @@ function drawDonors() {
 
 /** Those made here: a line is a secret, so it is shown where it was asked for and nowhere else. */
 const made = new Map();
-const AGENTS = ['claude', 'kimi', 'codex'];
+const AGENTS = ['claude', 'kimi', 'codex', 'gemini', 'opencode', 'qwen'];
 const ticked = (name) => at(`may-${name}`).checked;
 
 /** What was ticked, as the words that go after the code. */
@@ -118,10 +121,10 @@ function flags() {
   return [ticked('host') ? '--host' : '', ...agents.map((name) => `--agent ${name}`), agents.length > 0 && ticked('any') ? '--any-command' : '', ticked('page') ? '--open-page' : ''].filter(Boolean).join(' ');
 }
 
-/** An agent works with the login of its owner, so on the machine itself; and two of them cannot be held to some commands. */
+/** An agent works with the login of its owner, so on the machine itself; and only Claude can be held to some commands. */
 function drawMay() {
   const agents = AGENTS.filter(ticked);
-  const loose = ticked('kimi') || ticked('codex');
+  const loose = agents.some((name) => name !== 'claude');
   if (agents.length > 0) at('may-host').checked = true;
   at('may-host').disabled = agents.length > 0;
   at('may-any-label').hidden = agents.length === 0;
