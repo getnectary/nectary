@@ -98,6 +98,14 @@ describe('a node that made its own certificate', () => {
     // The same line again changes nothing, the tools Claude Code has included; on another machine it is used up.
     const again = nectary(laptop, ['join', code]);
     expect(again).toMatchObject({ code: 0, out: expect.stringContaining('they stay') });
+    // The skills that say how to send work well come with the tools, once; one its owner changed is theirs.
+    const skill = (name: string) => join(laptop, 'claude', 'skills', name, 'SKILL.md');
+    expect(connected.out).toContain('Claude Code has the skills nectary-agent and nectary-orchestrate');
+    expect(readFileSync(skill('nectary-agent'), 'utf8')).toMatch(/^---\nname: nectary-agent\n/);
+    expect(again.out).toContain('has the skills nectary-agent and nectary-orchestrate already');
+    writeFileSync(skill('nectary-agent'), 'mine\n');
+    expect(nectary(laptop, ['join', code]).out).toMatch(/nectary-agent in \S+ is your own, and stays/);
+    expect(readFileSync(skill('nectary-agent'), 'utf8')).toBe('mine\n');
     expect(keyIn(again.out)).toBe(keyIn(connected.out));
     expect(nectary(folder(), ['join', code])).toMatchObject({ code: 2, err: expect.stringContaining('used by another machine') });
 
@@ -230,6 +238,7 @@ describe('a node that made its own certificate', () => {
     const connected = nectary(laptop, ['join', codeIn(nectary(house, ['invite', 'queen']).out), '--no-claude']);
     expect(connected).toMatchObject({ code: 0, out: expect.stringContaining('claude mcp add') });
     expect(existsSync(join(laptop, 'claude.txt'))).toBe(false);
+    expect(existsSync(join(laptop, 'claude'))).toBe(false);
   }, 30_000);
 });
 

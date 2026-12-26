@@ -9,6 +9,8 @@ asks is told to update, and says so.
 
 ## 0.1.0
 
+- The line that sets a machine up to send work gives Claude Code two skills with the tools, `nectary-agent` and
+  `nectary-orchestrate`: how to prepare a job for an agent elsewhere, follow it and take back its work. One you change is kept.
 - A job's tests reach the containers they start: Java libraries that read the proxy's settings by themselves were sent through
   the proxy for `localhost`, and with a Docker of its own for the addresses of its containers, and were refused there.
 - A donor can lend three more agent CLIs: Gemini CLI (`gemini`), OpenCode (`opencode`) and Qwen Code (`qwen`). Like Codex and Kimi

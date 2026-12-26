@@ -36,6 +36,7 @@ import { OPEN_PAGE } from './donor-door.ts';
 import { asksIn, letWords, readable, wants, withLeave, type Ask } from './approvals.ts';
 import { fail, loadKey, writeJson } from './common.ts';
 import { HOST_ADAPTERS } from './donor.ts';
+import { claudeDir, putSkills, skillsLine } from './skills.ts';
 import { DEFAULT_VALID_MS, proofOf, readCode, urlProblem, validMs, writeCode, type Invitation } from './invitation.ts';
 import { nameDonor, newcomers, newDonorWords, take, takeBack } from './joined.ts';
 import { lendLine } from './lend-line.ts';
@@ -348,8 +349,20 @@ function toolsWords(home: string, { program, usual, command }: Program): { name:
 
 const toolsLine = (home: string, by: Program): string => ['claude', ...toolsWords(home, by).words].map(quoted).join(' ');
 
-/** Has Claude Code start the bridge. What it had under that name stays: it may be another project's. */
+/** Has Claude Code start the bridge, and gives it the skills that go with it. What it had under that name stays: it may be another project's. */
 function addTools(home: string, by: Program): string {
+  const tools = addServer(home, by);
+  if (tools.startsWith('no Claude Code here')) return tools;
+  try {
+    const dir = claudeDir();
+    return `${tools}\n  ${skillsLine(dir, putSkills(dir))}`;
+  } catch (thrown) {
+    // The tools work without them: a folder that cannot be written is said, and is no reason to stop.
+    return `${tools}\n  its skills could not be put (${printable(thrown instanceof Error ? thrown.message : String(thrown))})`;
+  }
+}
+
+function addServer(home: string, by: Program): string {
   const { name, words } = toolsWords(home, by);
   const { status, error, stdout, stderr } = spawnSync('claude', words, { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
   if (error !== undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') return `no Claude Code here; for its tools, or those of another agent: ${toolsLine(home, by)}`;

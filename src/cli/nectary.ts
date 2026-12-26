@@ -57,7 +57,7 @@ CONNECT A MACHINE
             a person at the node lets it in, on its page or with nectary node
             let-in. <node>: its address, such as 192.168.1.5
               --here         for this folder only
-              --no-claude    leaves Claude Code alone
+              --no-claude    leaves Claude Code alone: no tools, no skills
   connect <node> [name] --for <queen>
             this machine works for that queen, and starts the donor the first
             time. <queen>: the key that connect printed on her machine, or

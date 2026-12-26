@@ -57,7 +57,8 @@ export function env(home: string, docker = false) {
     mkdirSync(join(home, name), { mode: 0o700 });
     writeFileSync(join(home, name, `${name}.json`), '{"page":"127.0.0.1:0"}');
   }
-  return { ...process.env, NECTARY_HOME: home, PATH: `${bin}:${process.env.PATH}` };
+  // Its skills go where Claude Code keeps its user's things: here, not in those of whoever runs the tests.
+  return { ...process.env, NECTARY_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'), PATH: `${bin}:${process.env.PATH}` };
 }
 
 export function nectary(home: string, args: string[], { cwd = home, docker = false, program = NECTARY, more = {} as Record<string, string> } = {}) {

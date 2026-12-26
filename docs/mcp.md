@@ -18,6 +18,17 @@ Sessions started after that see the tools. Where the command `nectary` is not in
 `nectary join` with `--no-claude`. If Claude Code had tools called `nectary` already, they stay; take them out first with
 `claude mcp remove nectary -s user`.
 
+**The skills that go with them.** The tools say what can be done; two skills say how it goes well, and the same line puts them
+in Claude Code's folder of skills (`~/.claude/skills`, or where `CLAUDE_CONFIG_DIR` says):
+
+- `nectary-agent`: handing a task to an agent on another machine. What to send and what to leave out, how to write the
+  instructions for an agent that nobody can answer, how to follow it without waiting on it, and how to take back its work.
+- `nectary-orchestrate`: splitting a task into pieces for several agents at once, and putting the pieces together.
+
+A later version renews them. One you changed is yours and stays: delete it to get the one of the version you have. With
+`--no-claude` none is put. Another agent that reads rules from a file can be given the same words: they are in the repository,
+under `src/cli/skills`.
+
 **Any other MCP client.** The server speaks MCP over stdin and stdout. Tell the client to start it with the command `nectary` and
 the one argument `bridge`. In the usual JSON form:
 

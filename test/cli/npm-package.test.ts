@@ -58,6 +58,12 @@ describe('the npm package', () => {
     }
   });
 
+  it('carries the skills that the tools come with', () => {
+    for (const name of ['nectary-agent', 'nectary-orchestrate']) {
+      expect(readFileSync(join(made, 'lib', 'cli', 'skills', name, 'SKILL.md'), 'utf8'), name).toBe(readFileSync(join(ROOT, 'src', 'cli', 'skills', name, 'SKILL.md'), 'utf8'));
+    }
+  });
+
   it('runs a job from start to result', async () => {
     const home = folder();
     const node = await up(home, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/, program);
