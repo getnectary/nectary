@@ -114,6 +114,8 @@ describe('claude adapter: reading the stream', () => {
     expect(outcome).toMatchObject({ kind: 'crashed', reason: 'provider_rate_limited', error: expect.stringContaining('resets 9am') });
     expect(read('', 10, 1, "claude: You've hit your weekly limit · resets 9am (Europe/Madrid)\n").outcome)
       .toMatchObject({ kind: 'crashed', reason: 'provider_rate_limited' });
+    // The limit of a session is named with a hyphen (seen on a donor, 2026-12-26): read as a crash, the donor went on taking jobs.
+    expect(read('', 10, 1, "You've hit your 5-hour limit · resets 9:40pm (UTC)\n").outcome).toMatchObject({ kind: 'crashed', reason: 'provider_rate_limited' });
   });
 
   it('reports a turn that ran out of turns as a crash, naming why', () => {

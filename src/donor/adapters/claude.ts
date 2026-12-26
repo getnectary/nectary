@@ -211,7 +211,7 @@ const ERROR_TAIL = 4_000;
 
 /** Phrases the CLI and the API use. Checked against the error text, in this order. */
 const NOT_LOGGED_IN = /not logged in|please run \/login|invalid api key|authentication_error|oauth token (has )?expired/i;
-const RATE_LIMITED = /usage limit|rate[ _-]?limit|hit your (\w+ )?limit|limit reached|too many requests/i;
+const RATE_LIMITED = /usage limit|rate[ _-]?limit|hit your ([\w-]+ )?limit|limit reached|too many requests/i;
 
 export class ClaudeReader implements AgentReader {
   session: string | null = null;
