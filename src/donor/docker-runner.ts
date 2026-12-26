@@ -335,7 +335,7 @@ export class DockerRunner implements Runner {
         '--workdir', '/job/work',
         '--env', 'HOME=/job/home',
         '--env', 'TMPDIR=/tmp',
-        ...(relay === null ? [] : proxyEnv(relay.port).flatMap((variable) => ['--env', variable])),
+        ...(relay === null ? [] : proxyEnv(relay.port, ownDocker).flatMap((variable) => ['--env', variable])),
         ...Object.entries(plan.env).flatMap(([variable, value]) => ['--env', `${variable}=${value}`]),
         // By name: docker's arguments are in the process list, its environment is not.
         ...Object.keys(secrets).flatMap((variable) => ['--env', variable]),
@@ -736,11 +736,19 @@ function guarded(outcome: RunOutcome, guard: SecretGuard, workspace: Workspace, 
   };
 }
 
-/** How the usual tools are told of a proxy: curl, git and most others, Node, and the JVM. */
-function proxyEnv(port: number): string[] {
+/**
+ * How the usual tools are told of a proxy: curl, git and most others, Node, and the JVM. The JVM is told what is
+ * local too: its own rule covers its own client, and the libraries that read the proxy's properties by themselves
+ * (an S3 client, say) take what is not said as "everything through the proxy".
+ *
+ * With a Docker of its own, the addresses of that daemon's networks are local as well: its containers answer there,
+ * and a test asks for them by the gateway of the bridge. Nothing is opened by this: a job has no way out but the proxy.
+ */
+function proxyEnv(port: number, ownDocker = false): string[] {
   const url = `http://127.0.0.1:${port}`;
-  const local = 'localhost,127.0.0.1,::1';
-  const java = ['http', 'https'].map((scheme) => `-D${scheme}.proxyHost=127.0.0.1 -D${scheme}.proxyPort=${port}`).join(' ');
+  const local = ['localhost', '127.0.0.1', '::1', ...(ownDocker ? ['172.16.0.0/12', '192.168.0.0/16'] : [])].join(',');
+  const javaLocal = ['localhost', '127.*', '[::1]', ...(ownDocker ? ['172.*', '192.168.*'] : [])].join('|');
+  const java = [...['http', 'https'].map((scheme) => `-D${scheme}.proxyHost=127.0.0.1 -D${scheme}.proxyPort=${port}`), `-Dhttp.nonProxyHosts=${javaLocal}`].join(' ');
   return [
     ...['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY'].map((name) => `${name}=${url}`),
     ...['no_proxy', 'NO_PROXY'].map((name) => `${name}=${local}`),

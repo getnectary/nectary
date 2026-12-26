@@ -244,6 +244,9 @@ if (args[0] === 'start') {
     for (const { create, name, relay, removed } of [any, listed]) {
       expect(after(create, '--network')).toBe(`container:${name}-net`);
       expect(create.find((arg) => arg.startsWith('https_proxy='))).toMatch(/^https_proxy=http:\/\/127\.0\.0\.1:\d+$/);
+      // What is local is said to the JVM in so many words: a library that reads the proxy's properties itself knows no other rule.
+      expect(create.find((arg) => arg.startsWith('no_proxy='))).toBe('no_proxy=localhost,127.0.0.1,::1');
+      expect(create.find((arg) => arg.startsWith('JAVA_TOOL_OPTIONS='))).toMatch(/ -Dhttp\.nonProxyHosts=localhost\|127\.\*\|\[::1\]$/);
       expect(after(relay!, '--name')).toBe(`${name}-net`);
       expect(after(relay!, '--network')).toBe('none');
       expect(after(relay!, '--cap-drop')).toBe('ALL');
@@ -305,6 +308,9 @@ if (args[0] === 'start') {
     // The job's own container is as closed as any other, and only told where its daemon is.
     expect(mounts(create)).toContain(`type=volume,src=${name}-docker,dst=/run/nectary`);
     expect(create).toContain('DOCKER_HOST=unix:///run/nectary/docker.sock');
+    // Its daemon's containers answer on the addresses of its networks: those are not for the proxy, which would refuse them.
+    expect(create.find((arg) => arg.startsWith('no_proxy='))).toBe('no_proxy=localhost,127.0.0.1,::1,172.16.0.0/12,192.168.0.0/16');
+    expect(create.find((arg) => arg.startsWith('JAVA_TOOL_OPTIONS='))).toMatch(/ -Dhttp\.nonProxyHosts=localhost\|127\.\*\|\[::1\]\|172\.\*\|192\.168\.\*$/);
     expect(after(create, '--network')).toBe(`container:${name}-net`);
     expect(create).not.toContain('--privileged');
     expect(after(create, '--cap-drop')).toBe('ALL');
