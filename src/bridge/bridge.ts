@@ -37,7 +37,7 @@ import {
   isKeyId,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import { arriving, FileWriter, hashBody, type Body, type JobStatus, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
+import { arriving, FileWriter, hashBody, type Body, type JobStatus, type Kept, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
 import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
@@ -131,6 +131,8 @@ export interface JobView {
   attempts_used: number;
   timeline: TimelineEntry[];
   donor?: KeyId;
+  /** The donor that keeps the folder of an agent job that ended, for `send` to go on in, and until about when, by the node's clock; null: it has not said. */
+  kept?: Kept;
   /** How many other results the node holds for the job that did not verify: `result` says why each. */
   set_aside?: number;
   /** The job a `send` restarted this one as, when its donor was gone. */
@@ -288,6 +290,11 @@ interface Verified {
   refs: Map<string, BlobRef>;
   /** Why each other stored result of the job was left aside, in the bridge's words. */
   aside: string[];
+}
+
+/** Whether a follow-up can go on from the result: any but the refusal of a job that never ran. */
+function goesOn({ status, seq }: Pick<ClearResult, 'status' | 'seq'>): boolean {
+  return status !== 'refused' || seq > 0;
 }
 
 export class Bridge {
@@ -538,7 +545,7 @@ export class Bridge {
       if (thrown instanceof NectaryError && (thrown.code === 'bad_signature' || thrown.code === 'hash_mismatch')) return;
       throw thrown;
     }
-    if (latest === null || latest.payload.status !== 'done') return;
+    if (latest === null || !goesOn(latest.payload)) return;
     const seq = latest.payload.seq + 1;
     const pending = entry.followups.get(seq);
     if (pending === undefined) return;
@@ -693,7 +700,9 @@ export class Bridge {
         bad = thrown.code;
       }
     }
-    const opened = this.opened(status);
+    const opened = { ...this.opened(status) };
+    // Carried on in another job, which the view names: what became of the folder here no longer matters.
+    if (entry?.restartedAs !== undefined && opened.kept === null) delete opened.kept;
     const { summary, reason, donor_said, node_said } = explain(opened, last, bad, opened.unsigned, aside);
     const view: JobView = {
       job_id: status.job_id,
@@ -708,6 +717,7 @@ export class Bridge {
       timeline: status.timeline,
     };
     if (status.worker !== undefined) view.donor = status.worker.donor;
+    if (status.kept !== undefined && status.kept !== null) view.kept = status.kept;
     if (aside > 0) view.set_aside = aside;
     if (entry?.restartedAs !== undefined) view.restarted_as = entry.restartedAs;
     // Not of a closed one: the bridge forgets the job, and a second close answers as the first.
@@ -895,18 +905,18 @@ export class Bridge {
   // ---- send --------------------------------------------------------------------------------------
 
   /**
-   * More instructions for a done agent job, to the donor that keeps its workspace. When that donor
+   * More instructions for an agent job that ended, done or failed, to the donor that keeps its workspace. When that donor
    * is gone, a new job carries on with the same inputs, the last result's files under
    * `previous/`, and every instruction so far: the queen gets an answer either way.
    */
   async send(jobId: string, text: string): Promise<SendAnswer> {
     const entry = this.mustKnow(jobId);
+    if (entry.job.run.kind !== 'agent') throw new NectaryError('state_conflict', 'only an agent job takes a follow-up: start the command again');
     const latest = await this.latest(entry);
-    if (latest === null || latest.payload.status !== 'done') {
-      const status = await this.call('read the job status', () => this.link.status(jobId));
-      throw new NectaryError('state_conflict', `a follow-up continues a done result; the job is ${status.state}`, {
-        details: { state: status.state },
-      });
+    if (latest === null || !goesOn(latest.payload)) {
+      const { state } = await this.call('read the job status', () => this.link.status(jobId));
+      const why = state === 'failed' ? 'the job was refused before its work began, so there is nothing to go on from: start it again' : `a follow-up continues a job that ended; this one is ${state}`;
+      throw new NectaryError('state_conflict', why, { details: { state } });
     }
     // The same text as the follow-up sent last is a repeat of that call, even once its result
     // is in: a queen that lost the answer must not start a second turn by asking again.
@@ -920,6 +930,12 @@ export class Bridge {
     if (restarted !== undefined) return restarted;
 
     const earlier = entry.followups.get(seq);
+    if (latest.payload.status !== 'done' && earlier?.text !== text) {
+      // A failed result may be of a donor that gave the job back: another has it by now, or will. Asked before the
+      // follow-up is noted, or one that was refused here would be carried on later.
+      const { state } = await this.call('read the job status', () => this.link.status(jobId));
+      if (state !== 'failed') throw new NectaryError('state_conflict', `a follow-up continues a job that ended; this one is ${state}`, { details: { state } });
+    }
     const envelope =
       earlier !== undefined && earlier.text === text
         ? earlier.envelope

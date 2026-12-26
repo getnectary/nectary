@@ -45,6 +45,8 @@ export type RunOutcome = (
   fetch_ms?: number;
   /** Where the work ran, when the runner has a choice. */
   sandbox?: 'docker' | 'host';
+  /** The work never began: what it needs (an input, an image, its CLI) could not be had. Its folder holds nothing of its own. */
+  unbegun?: true;
   /** `out/` holds what must not leave this machine: nothing of it is sent. */
   withheld?: true;
 };

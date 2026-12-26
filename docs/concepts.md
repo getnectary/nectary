@@ -63,7 +63,8 @@ What goes in and what comes back:
   does. The result also has a **message**: for an agent its last words, for a command the end of what it printed.
 - **Context.** What an agent is to work by: the rules of a project (`AGENTS.md`, `CLAUDE.md`) and the folders of skills. An agent on
   a donor loads none by itself, so an agent job says its context, if only that there is none.
-- **Follow-up.** More instructions for an agent job that ended `done`. The same donor goes on in the same folder and session.
+- **Follow-up.** More instructions for an agent job that ended, `done` or `failed`. The same donor goes on in the same folder, and in
+  the same session if there is one.
 
 ## Needs
 
@@ -104,7 +105,7 @@ A job is always in exactly one of these, and `status` says which, why and since 
 | `leased` | A donor holds it and has not started the work: it fetches inputs or pulls an image. | The work starts; or the donor goes silent. |
 | `running` | The donor reported that the work started. `status` and `logs` show what it last printed. | It ends; or the donor goes silent; or you stop it. |
 | `done` | A result arrived, and the work ended well: a command with exit code 0. An agent job may still take a follow-up. | `close`, or `send`. |
-| `failed` | The work ended without success, or every donor that tried refused it. The result says why, and its files are there. | `close`. |
+| `failed` | The work ended without success, or every donor that tried refused it. The result says why, and its files are there. An agent job that had begun may still take a follow-up. | `close`, or `send`. |
 | `lost` | Its donor stopped answering and no attempts were left. A result that arrives late is still taken. | A late result; or `close`. |
 | `expired` | No donor took it in time: 24 hours in the queue. | `close`. |
 | `cancelled` | You stopped it. | `close`. |

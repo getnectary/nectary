@@ -80,7 +80,7 @@ class Folders implements Workspaces {
   }
 }
 
-function world(ledger: () => Ledger, script: FakeScript = SCRIPT, earlierRunOver: (sandbox: string | undefined) => boolean = () => true) {
+function world(ledger: () => Ledger, script: ConstructorParameters<typeof FakeRunner>[1] = SCRIPT, earlierRunOver: (sandbox: string | undefined) => boolean = () => true) {
   const store = new MemoryStore();
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(5));
@@ -315,6 +315,32 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     await w.clock.advanceAsync(2 * DEFAULT_LEASE_MS);
     expect(w.runs).toHaveLength(2);
     expect(w.stateOf(job.job_id)).toBe('done');
+  });
+
+  it('keeps the workspace of a failed agent job too, until the same moment, and a follow-up carries on in it and ends done', async () => {
+    const LIMITED: FakeScript = { end: { kind: 'crash', at_ms: 10_000, error: 'usage limit', reason: 'provider_rate_limited' } };
+    const w = world(make(), (_job, followup) => (followup === undefined ? LIMITED : SCRIPT));
+    const job = w.submit(agentJob(project, keys));
+    w.start();
+    await w.clock.advanceAsync(12_000);
+    expect(w.stateOf(job.job_id)).toBe('failed');
+    const kept = w.node.jobs.status(project.id, job.job_id).kept;
+    expect(kept).toEqual({ donor: donorKey.id, until_ms: T0 + 10_000 + POLICY.keep_idle_ms });
+    const space = w.folders.byJob.get(job.job_id);
+    expect(space).toBeDefined();
+    w.stop();
+    await w.clock.advanceAsync(30_000);
+    const donor = w.start();
+    await w.clock.advanceAsync(3 * DEFAULT_LEASE_MS);
+    expect(donor.holdings()).toMatchObject([{ job_id: job.job_id, phase: 'idle' }]);
+    expect(w.node.jobs.status(project.id, job.job_id).kept).toEqual(kept);
+
+    const prev = w.results(job.job_id)[0]!.sha256;
+    w.node.jobs.followup(sealed('followup', { job_id: job.job_id, project: project.id, seq: 1, prev_result: prev, instructions: 'more', expires_at_ms: w.clock.nowMs() + 600_000 }, project));
+    await w.clock.advanceAsync(60_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.runs.map((run) => run.seq)).toEqual([0, 1]);
+    expect(w.folders.byJob.get(job.job_id)).toBe(space);
   });
 
   it('drops a kept workspace whose lease ended, whose time is up, or whose project was withdrawn', async () => {

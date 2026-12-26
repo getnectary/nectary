@@ -103,6 +103,18 @@ describe('the page of a machine that sends work', () => {
     expect(done.result!.files.map((file) => file.name).sort()).toEqual(['big.txt', 'blob.bin', 'summary.md']);
   });
 
+  it('says that the folder of a failed agent job is kept, and stops saying so when it goes, however often it is asked', async () => {
+    const w = await paged({ script: { end: { kind: 'crash', at_ms: 1_000, error: 'out of memory' } } });
+    w.donor(donorA);
+    const { job_id } = await w.bridge.start({ run: SUMMARISE });
+    // The donor of this world keeps a folder for an hour.
+    await w.clock.advanceAsync(3_600_000 - 5_000);
+    expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is kept on donor /) });
+    expect((await w.detail(job_id)).view.summary).toMatch(/Its folder is kept on donor /);
+    await w.clock.advanceAsync(6_000);
+    expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is no longer kept/) });
+  });
+
   it('hands over a file of the result as bytes to save, never as something a browser would show', async () => {
     const w = await paged();
     w.donor(donorA);

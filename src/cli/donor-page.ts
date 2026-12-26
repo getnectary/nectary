@@ -52,7 +52,7 @@ export interface DonorState {
   /** Jobs that wait for more than this machine gives. `mark`: of all that is shown of one, which a leave for it names. */
   asks: Array<{ job_id: string; mark: string; of: string; /** Of who asks, whatever the node calls it. */ key: string; hosts: string[]; image?: string; /** Whole. */ setup?: string }>;
   works_for: Array<{ key: string; name?: string; kinds: string[]; sandboxes: string[]; any_command: boolean; egress: 'any' | string[]; any_image: boolean; setups: 'any' | number; /** Her jobs may have a Docker daemon of their own. */ docker: boolean }>;
-  jobs: Array<{ job_id: string; of: string; kind: string; phase: DonorSnapshot['jobs'][number]['phase']; seq: number; since_ms: number; output_at_ms: number | null; tail: string }>;
+  jobs: Array<{ job_id: string; of: string; kind: string; phase: DonorSnapshot['jobs'][number]['phase']; seq: number; since_ms: number; output_at_ms: number | null; tail: string; ended?: DonorSnapshot['jobs'][number]['ended']; kept_until_ms?: number }>;
   lately: Array<{ at_ms: number; text: string }>;
   /** Where all of it is written, for its owner to change. */
   policy_file: string;

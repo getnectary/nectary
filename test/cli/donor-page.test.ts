@@ -123,7 +123,7 @@ describe('the page of a machine that lends itself', () => {
     const w = await paged();
     w.begin();
     const base = { project: laptop.id, kind: 'command' as const, seq: 0, since_ms: T0 };
-    w.snapshot.jobs.push({ ...base, job_id: 'a'.repeat(32), phase: 'running', output_at_ms: T0 + 60_000, tail: 'compiling\n<b>half</b> way\n' }, { ...base, job_id: 'b'.repeat(32), phase: 'idle', output_at_ms: null, tail: 'old words' });
+    w.snapshot.jobs.push({ ...base, job_id: 'a'.repeat(32), phase: 'running', output_at_ms: T0 + 60_000, tail: 'compiling\n<b>half</b> way\n' }, { ...base, job_id: 'b'.repeat(32), phase: 'idle', output_at_ms: null, tail: 'old words' }, { ...base, job_id: 'c'.repeat(32), kind: 'agent', phase: 'idle', output_at_ms: null, tail: '', ended: 'failed', kept_until_ms: T0 + 1_865_000 });
     w.log.add(T0, 'connected to the node');
     w.log.add(T0, `job aaaaaaaa started, for project ${fingerprint(laptop.id)}`);
     w.clock.advance(65_000);
@@ -133,6 +133,8 @@ describe('the page of a machine that lends itself', () => {
     expect(page.at('jobs').textContent).toContain('last output 5s ago');
     expect(page.at('jobs').textContent).toContain('compiling\n<b>half</b> way');
     expect(page.at('jobs').textContent).toContain('✓ done, kept for a follow-up');
+    expect(page.at('jobs').textContent).toContain('✕ failed, kept for a follow-up for 1m 5s · agent of laptop · cccccccc');
+    expect(page.at('jobs').textContent).toContain('dropped in 30m 0s at most, or once its project closes it');
     expect(page.at('jobs').textContent).not.toContain('old words');
     expect(page.at('lately').textContent).toBe('job aaaaaaaa started, for laptop 1m 5s agoconnected to the node 1m 5s ago');
 

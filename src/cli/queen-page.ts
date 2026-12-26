@@ -10,7 +10,7 @@
 
 import { basename, dirname } from 'node:path';
 import { z } from 'zod';
-import { donorName, errorWords, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
+import { donorName, errorWords, keptFor, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
 import { LocalPage, NAME, pageJson, type Tickets } from '../node/index.ts';
 import type { Clock } from '../ports.ts';
 import { asNectaryError, isSettled, NectaryError, type Job, type JobState, type KeyId } from '../protocol/index.ts';
@@ -177,7 +177,9 @@ export class QueenView {
     if (kept === undefined) this.settled.set(bridge, (kept = new Map()));
     const now = this.clock.nowMs();
     const before = kept.get(id);
-    if (before !== undefined && now - before.at_ms < SETTLED_LASTS_MS) return { ...before.view, in_state_ms: before.view.in_state_ms + now - before.at_ms };
+    // One whose folder goes meanwhile is asked about again: it must not still read as kept.
+    const lasts = Math.min(SETTLED_LASTS_MS, (before === undefined ? null : keptFor(before.view)) ?? SETTLED_LASTS_MS);
+    if (before !== undefined && now - before.at_ms < lasts) return { ...before.view, in_state_ms: before.view.in_state_ms + now - before.at_ms };
     const view = await bridge.status(id);
     if (isSettled(view.state)) kept.set(id, { view, at_ms: now });
     else kept.delete(id);

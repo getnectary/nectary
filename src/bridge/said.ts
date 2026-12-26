@@ -154,6 +154,7 @@ const StatusReply = z.object({
       hold_until_ms: ms.nullable(),
     })
     .optional(),
+  kept: z.object({ donor: keyId, until_ms: ms.nullable() }).nullable().optional(),
 });
 
 // Each is checked by its signature where it is used: here only that it is an envelope.

@@ -69,12 +69,13 @@ export class HostRunner implements Runner {
     for (const { name } of followup === undefined ? job.needs.caches : []) onOutput(`nectary: cache ${name}: kept only for jobs in Docker, and this one runs without it\n`);
     let settle: (outcome: RunOutcome) => void = () => undefined;
     let settled = false;
+    let began = false;
     let fetchMs: number | null = null;
     const outcome = new Promise<RunOutcome>((resolve) => {
       settle = (value) => {
         if (settled) return;
         settled = true;
-        resolve(fetchMs === null ? value : { ...value, fetch_ms: fetchMs });
+        resolve({ ...value, ...(fetchMs === null ? {} : { fetch_ms: fetchMs }), ...(began ? {} : { unbegun: true as const }) });
       };
     });
     let child: ChildProcess | null = null;
@@ -153,6 +154,8 @@ export class HostRunner implements Runner {
         stdio: [plan.stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       });
       child = started;
+      // Not when the program was not there to start.
+      began = started.pid !== undefined;
       if (plan.stdin !== null) {
         // A CLI that exits before reading all of it closes the pipe: that is its business.
         started.stdin?.on('error', () => undefined);
@@ -195,7 +198,7 @@ export class HostRunner implements Runner {
     const run = job.run;
     if (run.kind === 'command') return { argv: run.argv, env: {}, stdin: null, agent: null };
     const { adapter, turn: asked } = turnFor(job, this.adapters(), space, 'host', tools, followup);
-    const turn = contextTurn(asked, job, space, followup);
+    const turn = contextTurn(asked, job, space);
     return { argv: adapter.command(turn), env: adapter.env(), stdin: adapter.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: adapter.reader() } };
   }
 

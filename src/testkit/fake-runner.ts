@@ -19,7 +19,7 @@ export interface FakeScript {
 export type FakeEnding =
   | { kind: 'finish'; at_ms: number; message: string }
   | { kind: 'exit'; at_ms: number; code: number; message?: string }
-  | { kind: 'crash'; at_ms: number; error: string; reason?: FailedReason; withheld?: true }
+  | { kind: 'crash'; at_ms: number; error: string; reason?: FailedReason; withheld?: true; unbegun?: true }
   | { kind: 'refuse'; at_ms: number; reason: RefusedReason; message: string }
   /** Never ends by itself: only `stop()` settles it. */
   | { kind: 'hang' };
@@ -96,7 +96,7 @@ function endingOutcome(end: Exclude<FakeEnding, { kind: 'hang' }>): RunOutcome {
     case 'refuse':
       return { kind: 'refused', reason: end.reason, message: end.message };
     case 'crash':
-      return { kind: 'crashed', error: end.error, ...(end.reason === undefined ? {} : { reason: end.reason }), ...(end.withheld === undefined ? {} : { withheld: end.withheld }) };
+      return { kind: 'crashed', error: end.error, ...(end.reason === undefined ? {} : { reason: end.reason }), ...(end.withheld === undefined ? {} : { withheld: end.withheld }), ...(end.unbegun === undefined ? {} : { unbegun: end.unbegun }) };
   }
 }
 

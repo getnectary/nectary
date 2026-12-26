@@ -380,11 +380,13 @@ if (args[0] === 'start') {
 
   it('pulls an image that is not there, and a pull that fails ends the job saying so', async () => {
     const pulls = standIn(`if (args[0] === 'image') process.exit(1);`);
-    expect(await setup(policy(), pulls.bin).run(command(['true'])).outcome).toMatchObject({ kind: 'exited', code: 0 });
+    const ran = await setup(policy(), pulls.bin).run(command(['true'])).outcome;
+    expect(ran).toMatchObject({ kind: 'exited', code: 0 });
+    expect(ran).not.toHaveProperty('unbegun');
     expect(pulls.calls().map((call) => call[0])).toEqual(['image', 'pull', 'create', 'start', 'inspect', 'rm']);
 
     const fails = standIn(`if (args[0] === 'image') process.exit(1); if (args[0] === 'pull') { console.error('manifest unknown'); process.exit(1); }`);
-    expect(await setup(policy(), fails.bin).run(command(['true'])).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/could not pull.*manifest unknown/) });
+    expect(await setup(policy(), fails.bin).run(command(['true'])).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/could not pull.*manifest unknown/), unbegun: true });
     expect(fails.calls().map((call) => call[0])).not.toContain('create');
   });
 

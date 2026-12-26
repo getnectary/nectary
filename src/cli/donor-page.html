@@ -81,10 +81,12 @@ function contact() {
 }
 
 function jobRow(job) {
-  const [mark, words] = PHASE[job.phase];
+  const failed = job.phase === 'idle' && (job.ended ?? 'done') !== 'done';
+  const [mark, words] = failed ? ['bad', `${job.ended}, kept for a follow-up`] : PHASE[job.phase];
+  const goes = job.kept_until_ms === undefined ? '' : `dropped in ${took(Math.max(0, job.kept_until_ms - state.now_ms))} at most, or once its project closes it`;
   const quiet = job.phase === 'running' && job.output_at_ms !== null ? ` · last output ${took(state.now_ms - job.output_at_ms)} ago` : '';
   const line = make('div', 'line', marked(mark, words), ` for ${took(state.now_ms - job.since_ms)} · ${job.kind} of ${job.of}${job.seq === 0 ? '' : `, follow-up ${job.seq}`} · ${job.job_id.slice(0, 8)}`);
-  const one = row(line, small(quiet.slice(3)));
+  const one = row(line, small(quiet.slice(3)), small(goes));
   if (job.phase !== 'idle' && job.tail.trim() !== '') one.append(make('pre', '', job.tail.trimEnd().split('\n').slice(-12).join('\n')));
   return one;
 }

@@ -293,78 +293,40 @@ describe('host runner with the claude adapter', () => {
     expect(fake.calls()[0]!.env.filter((name) => !name.startsWith('__CF_'))).toEqual(['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'HOME', 'PATH', 'TMPDIR']);
   });
 
-  it('a follow-up with no session from a first turn cannot reach the same agent, and says so', async () => {
-    const fake = fakeClaude({ first: { recording: join(RECORDINGS, 'not-logged-in.jsonl'), code: 1 } });
+  it('a follow-up with no session from the turns before starts one in the same folder, with all that was asked so far and what it is to work by', async () => {
+    const fake = fakeClaude(TURNS);
     const workspaces = new DiskWorkspaces({ root: tempDir(), blobs: async () => utf8('some notes\n'), random: systemRandom });
     const runner = new HostRunner({ clock: systemClock, adapters: [fake.adapter] });
-    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, inputs: [], needs: { sandbox: 'host' } });
+    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'Summarise notes.md', adapters: ['claude'], context: [NOTES.path] }, needs: { sandbox: 'host' } });
     const space = workspaces.create(job.job_id) as DiskWorkspace;
-    const followup = { job_id: job.job_id, project: project.id, seq: 1, prev_result: 'a'.repeat(64), instructions: 'y', expires_at_ms: job.expires_at_ms };
-    expect(await within(runner.run(job, space, () => undefined, followup).outcome)).toMatchObject({
-      kind: 'crashed',
-      error: expect.stringMatching(/no session of the first turn/),
-    });
-    expect(fake.calls()).toEqual([]);
-  });
-});
+    writeFileSync(join(space.work, NOTES.path), 'work by this\n');
+    writeFileSync(join(space.work, 'half.txt'), 'half done');
+    const followup = (seq: number, instructions: string) => ({ job_id: job.job_id, project: project.id, seq, prev_result: 'a'.repeat(64), instructions, expires_at_ms: job.expires_at_ms });
+    expect(await within(runner.run(job, space, () => undefined, followup(1, 'Go on.')).outcome)).toMatchObject({ kind: 'exited', code: 0 });
+    // As one that failed before it said its session leaves it.
+    rmSync(join(space.dir, 'agent.json'));
+    await within(runner.run(job, space, () => undefined, followup(2, 'And now?')).outcome);
+    const [one, two] = fake.calls();
+    expect(one!.argv).not.toContain('--resume');
+    expect(one!.stdin).toMatch(/work by this\n[^]*The work:\n\nSummarise notes\.md\n\nAn earlier run of this work ended[^\n]*\n\nGo on\.$/);
+    expect(two!.stdin).toMatch(/Summarise notes\.md\n\nAn earlier run[^\n]*\n\nGo on\.\n\nAnd now\?$/);
+    expect(readFileSync(join(space.work, 'half.txt'), 'utf8')).toBe('half done');
 
-describe('a donor with the claude adapter', () => {
-  it('runs an agent job and its follow-up for a queen, and its result names the CLI, the model and the usage', { timeout: 20_000 }, async () => {
-    const fake = fakeClaude(TURNS);
-    const store = new MemoryStore();
-    const node = new Node(store, systemClock, systemRandom);
-    const link = new DirectLink(node, store, donorKey.id);
-    const inputs = new SealedInputs();
-    const policy: Policy = {
-      projects: { [project.id]: { kinds: ['agent'], sandboxes: ['host'] } },
-      adapters: ['claude'],
-      images: [],
-      resources: { cpu: 4, memory_mb: 4096 },
-      egress: 'any',
-      max_wall_s: 7200,
-      max_out_bytes: 100_000_000,
-      slots: 1,
-      keep_idle_ms: 60_000,
+    // The session that turn left is the one the next goes on with.
+    await within(runner.run(job, space, () => undefined, followup(3, 'Last.')).outcome);
+    expect(fake.calls()[2]!.stdin).toBe('Last.');
+    expect(fake.calls()[2]!.argv).toContain('--resume');
+  });
+
+  it('says that a run whose inputs could not be had never began, and that one whose agent failed did', async () => {
+    const fake = fakeClaude({ first: { recording: join(RECORDINGS, 'not-logged-in.jsonl'), code: 1 } });
+    const runner = new HostRunner({ clock: systemClock, adapters: [fake.adapter] });
+    const job: Job = JobSchema.parse({ ...agentJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] }, needs: { sandbox: 'host' } });
+    const run = (blobs: () => Promise<Uint8Array>) => {
+      const workspaces = new DiskWorkspaces({ root: tempDir(), blobs, random: systemRandom });
+      return within(runner.run(job, workspaces.create(job.job_id), () => undefined).outcome);
     };
-    const donor = new Donor({
-      key: donorKey,
-      box: donorKey.box,
-      inputs,
-      link,
-      runner: new HostRunner({ clock: systemClock, adapters: [fake.adapter] }),
-      workspaces: new DiskWorkspaces({ root: tempDir(), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom }),
-      policy,
-      clock: systemClock,
-      random: systemRandom,
-      claimEveryMs: 50,
-      beatEveryMs: 100,
-    });
-    const bridge = new Bridge({ key: project, secrets: project.secrets, link: new DirectProjectLink(node, project.id), donors: [donorKey.id], clock: systemClock, random: systemRandom });
-    donor.start();
-    try {
-      const { job_id } = await bridge.start({
-        run: { kind: 'agent', instructions: 'Summarise notes.md into out/summary.md', adapters: ['claude'] },
-        files: [{ path: 'notes.md', bytes: utf8('some notes\n') }],
-        needs: { sandbox: 'host' },
-      });
-      const settled = async () => {
-        let view = await bridge.wait(job_id, 5_000);
-        for (let tries = 0; !view.settled && tries < 3; tries += 1) view = await bridge.wait(job_id, 5_000);
-        return view;
-      };
-      expect((await settled()).state).toBe('done');
-      expect(await bridge.result(job_id)).toMatchObject({
-        message: 'Summary written to out/summary.md.',
-        claimed: { adapter: 'claude', cli_version: '2.1.354', model: 'claude-sonnet-5-5', usage: { output_tokens: 512 } },
-      });
-      expect(await bridge.send(job_id, 'Add a title.')).toEqual({ job_id, seq: 1, restarted: false });
-      for (let tries = 0; tries < 50 && (await bridge.result(job_id).catch(() => null))?.seq !== 1; tries += 1) {
-        await new Promise<void>((resolve) => systemClock.after(100, resolve));
-      }
-      expect(await bridge.result(job_id)).toMatchObject({ seq: 1, status: 'done', message: 'Added a title.' });
-      expect((await bridge.getFile(job_id, 'summary.md')).bytes).toEqual(utf8('# Notes\n\nthe summary\n'));
-    } finally {
-      donor.stop();
-    }
+    expect(await run(async () => Promise.reject(new Error('gone')))).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', unbegun: true });
+    expect(await run(async () => NOTES.bytes)).not.toHaveProperty('unbegun');
   });
 });

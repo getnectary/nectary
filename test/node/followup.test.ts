@@ -200,7 +200,7 @@ describe('follow-up refusals, each leaving no trace', () => {
     expect(error.details).toMatchObject({ state: 'done' });
   });
 
-  it('5. refuses a follow-up to a job that is not done, with the state', () => {
+  it('5. refuses a follow-up to a job that is held, with the state, and donor_lost to one that failed before its work began', () => {
     const world = setup();
     const { node, store } = world;
     const draft = agentJob(project, keys);
@@ -211,7 +211,8 @@ describe('follow-up refusals, each leaving no trace', () => {
     expect(whileHeld.details).toMatchObject({ state: 'leased' });
     store.putBlob(project.id, outFile.sha256, outBytes);
     node.leases.result(lease_id, resultEnvelope(job, { status: 'failed', reason: 'agent_crashed' }));
-    const afterFailure = expectRefused(world, job.job_id, () => node.jobs.followup(followupEnvelope(job)), 'state_conflict');
+    const last = store.listResults(project.id, job.job_id)[0]!.sha256;
+    const afterFailure = expectRefused(world, job.job_id, () => node.jobs.followup(followupEnvelope({ ...job, last })), 'donor_lost');
     expect(afterFailure.details).toMatchObject({ state: 'failed' });
   });
 
@@ -230,6 +231,130 @@ describe('follow-up refusals, each leaving no trace', () => {
     expect(world.store.getLease(job.lease_id)?.status).toBe('ended');
     expect(stateOf(world, job.job_id)).toBe('done');
     expectRefused(world, job.job_id, () => world.node.jobs.followup(followupEnvelope(job)), 'donor_lost');
+  });
+});
+
+describe('an agent job that failed', () => {
+  const RAN = { files: [], timings: { run_ms: 40_000 } };
+  const CRASHED = { ...RAN, status: 'failed', reason: 'agent_crashed' } as const;
+
+  /** A job taken by the donor and answered with that result at seq 0. */
+  function ended(world: World, result: Partial<ResultDraft>, draft: JobDraft = agentJob(project, keys)): DoneJob {
+    const { node } = world;
+    const { sha256 } = node.jobs.submit(sealed('job', draft, project));
+    const { lease_id } = node.leases.claim(donor.id, `claim-${draft.job_id}`, offer).lease!;
+    const envelope = resultEnvelope({ job_id: draft.job_id, sha256 }, result);
+    const answer = node.leases.result(lease_id, envelope);
+    expect(node.leases.result(lease_id, envelope)).toEqual(answer);
+    return { job_id: draft.job_id, sha256, lease_id, last: answer.sha256 };
+  }
+  const leaseOf = (world: World, job: DoneJob) => world.store.getLease(job.lease_id)?.status;
+  const keptOf = ({ node }: World, job: DoneJob) => node.jobs.status(project.id, job.job_id).kept;
+
+  it.each([
+    ['crashed', CRASHED],
+    ['hit a usage limit with no attempts left', { ...RAN, status: 'failed', reason: 'provider_rate_limited' }],
+    ['ran out of time', { ...RAN, status: 'timeout', reason: 'wall_time' }],
+  ] as const)('keeps its donor on the lease when it %s, takes a follow-up once however often it is sent, and may end done', (_, result) => {
+    const world = setup();
+    const job = ended(world, result);
+    expect(stateOf(world, job.job_id)).toBe('failed');
+    expect(leaseOf(world, job)).toBe('idle');
+
+    const envelope = followupEnvelope(job);
+    const first = world.node.jobs.followup(envelope);
+    const before = trace(world, job.job_id);
+    expect(world.node.jobs.followup(envelope)).toEqual(first);
+    expect(trace(world, job.job_id)).toEqual(before);
+    expect(stateOf(world, job.job_id)).toBe('leased');
+    expect(keptOf(world, job)).toBeUndefined();
+    expect(beater(world, job.lease_id)().deliveries).toEqual([envelope]);
+
+    // It fails once more, and goes on once more.
+    const second = world.node.leases.result(job.lease_id, resultEnvelope(job, { ...CRASHED, seq: 1 }));
+    expect(leaseOf(world, job)).toBe('idle');
+    world.node.jobs.followup(followupEnvelope({ ...job, last: second.sha256 }, 2));
+    world.node.leases.result(job.lease_id, resultEnvelope(job, { ...RAN, seq: 2 }));
+    expect(stateOf(world, job.job_id)).toBe('done');
+  });
+
+  it.each([
+    ['a command job', { ...RAN, status: 'failed', reason: 'command_exit_nonzero' }, commandJob(project, keys)],
+    ['a job that failed before its work began', { ...RAN, timings: {}, status: 'failed', reason: 'donor_error' }, agentJob(project, keys)],
+    ['a job refused', { ...RAN, status: 'refused', reason: 'policy_image' }, agentJob(project, keys)],
+    ['a job whose donor took its project out', { ...RAN, status: 'failed', reason: 'cancelled' }, agentJob(project, keys)],
+  ] as const)('ends the lease at once for %s: there is no folder to go on in', (_, result, draft) => {
+    const world = setup();
+    const job = ended(world, result, draft);
+    expect(stateOf(world, job.job_id)).toBe('failed');
+    expect(leaseOf(world, job)).toBe('ended');
+    expect(keptOf(world, job)).toBeUndefined();
+    expect(world.clock.pending).toBe(0);
+  });
+
+  it('that goes back to the queue is kept nowhere, and the follow-up goes on from the result of the donor that had it last', () => {
+    const world = setup();
+    const job = ended(world, { ...RAN, status: 'failed', reason: 'provider_rate_limited' }, agentJob(project, keys, { attempts: 2 }));
+    expect(stateOf(world, job.job_id)).toBe('queued');
+    expect(leaseOf(world, job)).toBe('ended');
+    const { lease_id } = world.node.leases.claim(donor.id, 'once more', offer).lease!;
+    const { sha256: last } = world.node.leases.result(lease_id, resultEnvelope(job, { ...CRASHED, message: 'the second try' }));
+    expect(() => world.node.jobs.followup(followupEnvelope(job))).toThrow(expect.objectContaining({ code: 'state_conflict' }));
+    expect(world.node.jobs.followup(followupEnvelope({ ...job, last })).seq).toBe(1);
+  });
+
+  it('says who keeps the folder and until when, as its donor said, and that it is gone once that has passed or the donor went silent', () => {
+    const world = setup();
+    const { node, clock } = world;
+    const job = ended(world, CRASHED);
+    expect(keptOf(world, job)).toEqual({ donor: donor.id, until_ms: null });
+    const beat = (counter: number, keep_ms: number) => node.leases.heartbeat(donor.id, job.lease_id, { counter, progress: { phase: 'idle', keep_ms } });
+    beat(1, 90_000);
+    beat(1, 90_000);
+    expect(keptOf(world, job)).toEqual({ donor: donor.id, until_ms: T0 + 90_000 });
+    clock.advance(50_000);
+    beat(2, 40_000);
+    clock.advance(39_999);
+    expect(keptOf(world, job)).toEqual({ donor: donor.id, until_ms: T0 + 90_000 });
+    clock.advance(1);
+    expect(leaseOf(world, job)).toBe('idle');
+    expect(keptOf(world, job)).toBeNull();
+    // Not taken for a donor that has nothing to go on in, only to be lost a lease later.
+    expectRefused(world, job.job_id, () => node.jobs.followup(followupEnvelope(job)), 'donor_lost');
+
+    const silent = setup();
+    const other = ended(silent, CRASHED);
+    silent.clock.advance(DEFAULT_LEASE_MS);
+    expect(keptOf(silent, other)).toBeNull();
+  });
+
+  it('a time said before the result counts from the result', () => {
+    const world = setup();
+    const draft = agentJob(project, keys);
+    const { sha256 } = world.node.jobs.submit(sealed('job', draft, project));
+    const { lease_id } = world.node.leases.claim(donor.id, 'c', offer).lease!;
+    world.node.leases.heartbeat(donor.id, lease_id, { counter: 1, progress: { phase: 'collecting', keep_ms: 600_000 } });
+    world.clock.advance(5_000);
+    world.node.leases.result(lease_id, resultEnvelope({ job_id: draft.job_id, sha256 }, CRASHED));
+    expect(world.node.jobs.status(project.id, draft.job_id).kept).toEqual({ donor: donor.id, until_ms: T0 + 605_000 });
+  });
+
+  it('is let go by a close, sent once or twice, and a restarted node still takes its follow-up', () => {
+    const world = setup();
+    const job = ended(world, CRASHED);
+    expect(world.node.jobs.close(project.id, job.job_id)).toEqual(world.node.jobs.close(project.id, job.job_id));
+    expect(leaseOf(world, job)).toBe('ended');
+    expect(errorOf(() => beater(world, job.lease_id)()).code).toBe('lease_expired');
+
+    const store = new MemoryStore();
+    const kept = ended(setup(store), CRASHED);
+    const after = setup(store, new VirtualClock(T0 + 600_000));
+    after.node.recover();
+    const envelope = followupEnvelope(kept);
+    after.node.jobs.followup(envelope);
+    expect(beater(after, kept.lease_id)().deliveries).toEqual([envelope]);
+    expect(after.node.leases.result(kept.lease_id, resultEnvelope(kept, { ...RAN, seq: 1 })).late).toBe(false);
+    expect(stateOf(after, kept.job_id)).toBe('done');
   });
 });
 

@@ -32,6 +32,8 @@ export interface ResultView {
   status: ResultStatus;
   /** Why it did not end `done`. */
   reason?: SealedReason;
+  /** The work itself began, by the time the donor says it ran: a job refused, or that failed before that, left nothing. */
+  ran: boolean;
   /** Hashes of the blobs the result's files are in, as the node stores them. */
   blobs: string[];
 }
@@ -71,6 +73,16 @@ export function readFollowup(raw: unknown): Read<FollowupView> {
 export function readResult(raw: unknown): Read<ResultView> {
   const opened = open(raw);
   if (opened.kind !== 'sealed_result') throw wrongKind('result', opened);
-  const { job_id, job_sha256, seq, status, reason, blobs } = opened.payload;
-  return { view: { job_id, job_sha256, seq, status, reason, blobs: blobs.map((blob) => blob.sha256) }, sha256: opened.sha256, key: opened.key };
+  const { job_id, job_sha256, seq, status, reason, timings, blobs } = opened.payload;
+  return { view: { job_id, job_sha256, seq, status, reason, ran: timings.run_ms !== undefined, blobs: blobs.map((blob) => blob.sha256) }, sha256: opened.sha256, key: opened.key };
+}
+
+/**
+ * Whether an agent job that ended so leaves a folder worth going on in. An error alone never costs what the agent had
+ * written: only work that never began has nothing there, and a follow-up always has what the turns before it left.
+ * `cancelled`: the donor stopped working for the project, and dropped the folder itself.
+ */
+export function leavesFolder({ status, reason, seq, ran }: Pick<ResultView, 'status' | 'seq' | 'ran'> & { reason?: string | undefined }): boolean {
+  if (reason === 'cancelled') return false;
+  return status === 'done' || seq > 0 || (ran && status !== 'refused');
 }

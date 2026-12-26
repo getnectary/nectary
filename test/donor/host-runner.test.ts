@@ -155,7 +155,7 @@ describe('host runner: a command on the donor\'s machine', () => {
   it('answers a command it cannot find as a shell would, with 127', async () => {
     const s = setup();
     const r = s.run(job('', { run: { kind: 'command', argv: ['no-such-command-here'] } }));
-    expect(await r.outcome).toEqual({ kind: 'exited', code: NOT_FOUND_CODE, message: 'command not found: no-such-command-here', fetch_ms: expect.any(Number) });
+    expect(await r.outcome).toEqual({ kind: 'exited', code: NOT_FOUND_CODE, message: 'command not found: no-such-command-here', fetch_ms: expect.any(Number), unbegun: true });
   });
 
   it('stop ends a hanging command and everything it started, killing what ignores the polite signal', async () => {

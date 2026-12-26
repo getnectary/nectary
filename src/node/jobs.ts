@@ -16,8 +16,8 @@ import { applyEvent, Deadlines, holdUntil, jobPayload, stallMs } from './lifecyc
 import { reachOf, setupsOf, waiting, type Waiting } from './matching.ts';
 import { DEFAULT_MAX_KEPT_JOBS, DEFAULT_MAX_OPEN_JOBS, DEFAULT_MAX_PROJECT_BYTES, projectBytes, projectIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
-import type { JobRecord, LeaseRecord, Store, TimelineEntry } from './store.ts';
-import { readFollowup, readJob, readResult } from './view.ts';
+import type { JobRecord, LeaseRecord, ResultRecord, Store, TimelineEntry } from './store.ts';
+import { leavesFolder, readFollowup, readJob, readResult } from './view.ts';
 import type { CheckedOffer } from './wire.ts';
 import type { Progress } from './wire.ts';
 
@@ -49,6 +49,16 @@ export interface JobStatus {
   waiting?: Waiting;
   /** Leased or running: who has it and what it last said. Ended and not closed: who had it last, and what that one last said. */
   worker?: Worker;
+  /**
+   * An agent job that ended with something in its folder: which donor keeps it for a follow-up, and until about when, by
+   * the node's clock. `until_ms` null: the donor has not said. Null: no donor keeps it any more.
+   */
+  kept?: Kept | null;
+}
+
+export interface Kept {
+  donor: KeyId;
+  until_ms: number | null;
 }
 
 export interface Worker {
@@ -232,11 +242,39 @@ export class Jobs {
       const last = this.store.listLeases(project, jobId).findLast((candidate) => candidate.progress !== null);
       if (last !== undefined) status.worker = this.worker(job, last);
     }
+    if (this.leftFolder(job)) {
+      const lease = this.keeper(job);
+      status.kept = lease === undefined ? null : { donor: lease.donor, until_ms: keptUntil(job, lease) };
+    }
     return status;
   }
 
+  /** Whether the job ended with a folder a follow-up could go on in, kept or not by now. */
+  private leftFolder(job: JobRecord): boolean {
+    if ((job.state !== 'done' && job.state !== 'failed') || jobPayload(job).run.kind !== 'agent') return false;
+    const last = this.latestResult(job);
+    return last !== null && leavesFolder(readResult(last.envelope).view);
+  }
+
+  /** The lease of the donor that still keeps the job's folder. One past the time it said has dropped it, though its lease has not run out yet. */
+  private keeper(job: JobRecord): LeaseRecord | undefined {
+    const lease = this.store.listLeases(job.project, job.job_id).find((candidate) => candidate.status === 'idle');
+    if (lease === undefined) return undefined;
+    const until = keptUntil(job, lease);
+    return until !== null && until <= this.clock.nowMs() ? undefined : lease;
+  }
+
+  /** The one of the highest seq, and among those of the latest lease: a job that went back to the queue has one of each donor that tried. */
+  private latestResult(job: JobRecord): ResultRecord | null {
+    const attempts = new Map(this.store.listLeases(job.project, job.job_id).map((lease) => [lease.lease_id, lease.attempt]));
+    const attemptOf = (result: ResultRecord): number => attempts.get(result.lease_id) ?? 0;
+    return this.store
+      .listResults(job.project, job.job_id)
+      .reduce<ResultRecord | null>((best, result) => (best === null || result.seq > best.seq || (result.seq === best.seq && attemptOf(result) > attemptOf(best)) ? result : best), null);
+  }
+
   /**
-   * More instructions for a done agent job, for the donor that still keeps its workspace. The
+   * More instructions for an agent job that ended, done or failed, for the donor that still keeps its workspace. The
    * checks run in a fixed order and none of them writes, so a refused follow-up leaves no trace.
    */
   followup(raw: unknown): FollowupAnswer {
@@ -263,17 +301,14 @@ export class Jobs {
       });
     }
 
-    const last = this.store
-      .listResults(job.project, job.job_id)
-      .filter((result) => result.status === 'done')
-      .reduce<{ seq: number; sha256: string } | null>((best, result) => (best === null || result.seq > best.seq ? result : best), null);
+    const last = this.latestResult(job);
     if (last === null || payload.seq !== last.seq + 1 || payload.prev_result !== last.sha256) {
       throw new NectaryError('state_conflict', 'the follow-up does not continue from the latest result', {
         details: { state: job.state, seq: last === null ? null : last.seq + 1, prev_result: last?.sha256 ?? null },
       });
     }
 
-    const lease = this.store.listLeases(job.project, job.job_id).find((candidate) => candidate.status === 'idle');
+    const lease = this.keeper(job);
     if (lease === undefined) {
       throw new NectaryError('donor_lost', 'no donor keeps this job\'s workspace any more; start a new job', {
         details: { state: job.state },
@@ -455,4 +490,13 @@ export class Jobs {
     if (job === null) throw new NectaryError('not_found', 'no such job', { details: { job_id: jobId } });
     return job;
   }
+}
+
+/** Until when the donor of an idle lease keeps the folder, by what it last said of it; null when it said nothing. */
+function keptUntil(job: JobRecord, lease: LeaseRecord): number | null {
+  const { progress } = lease;
+  if (progress?.keep_ms === undefined) return null;
+  // Said before the result: it counts from when the job ended.
+  const from = progress.phase === 'idle' ? lease.beat_at_ms : (job.timeline.at(-1)?.at_ms ?? null);
+  return from === null ? null : from + progress.keep_ms;
 }

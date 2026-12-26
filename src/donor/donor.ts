@@ -35,7 +35,7 @@ import {
   type RetryPolicy,
 } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
-import { CLI_OUT_REASONS, joined, piecesOf, type Body, type ClaimAnswer, type ClaimReply, type Progress } from '../node/index.ts';
+import { CLI_OUT_REASONS, joined, leavesFolder, piecesOf, type Body, type ClaimAnswer, type ClaimReply, type Progress } from '../node/index.ts';
 import { MemoryLedger, type Ledger, type SeenJob, type StoredWork } from './ledger.ts';
 import { NoReply, type NodeLink } from './link.ts';
 import { AdapterPauses, pausedName, type Pause } from './pauses.ts';
@@ -79,6 +79,9 @@ export interface DonorSnapshot {
     /** When it last printed; null before it did. */
     output_at_ms: number | null;
     tail: string;
+    /** Once its result is taken and its folder kept: how it ended, and until when the folder stays. */
+    ended?: ResultStatus;
+    kept_until_ms?: number;
   }>;
 }
 
@@ -146,6 +149,8 @@ interface KeptResult {
   status: ResultStatus;
   reason: AnyReason | undefined;
   seq: number;
+  /** The work itself began: see `leavesFolder`. */
+  ran: boolean;
   hasFiles: boolean;
   /** Files the ledger could not take (a full disk): held here instead, until the node has them. */
   unsaved: Map<string, Uint8Array>;
@@ -159,8 +164,8 @@ interface Lease {
 
 /**
  * One job this donor has the work of. `running`: the runner has it. `sending`: the result is
- * built and not yet accepted. `idle`: an agent job's result is accepted and the workspace is kept
- * for a follow-up.
+ * built and not yet accepted. `idle`: an agent job's result is accepted, done or failed, and the
+ * workspace is kept for a follow-up.
  */
 interface Work {
   job: Job;
@@ -327,6 +332,7 @@ export class Donor {
         since_ms: work.sinceMs,
         output_at_ms: work.outputAtMs,
         tail: work.tail,
+        ...(work.phase !== 'idle' || work.result === null ? {} : { ended: work.result.status, kept_until_ms: work.sinceMs + this.policy.keep_idle_ms }),
       })),
     };
   }
@@ -470,6 +476,15 @@ export class Donor {
   private mayTryAgain(job: Job): boolean {
     const record = this.begun.get(job.job_id);
     return record?.cli_out === true && record.over === true && (record.starts ?? 0) < job.attempts;
+  }
+
+  /** The job goes on here from a run that ended with its CLI out: from now on there is something to be kept from. */
+  private goesOn(jobId: string): void {
+    const record = this.begun.get(jobId);
+    if (record?.cli_out !== true) return;
+    const { cli_out: _, ...rest } = record;
+    this.begun.set(jobId, rest);
+    this.inLedger(() => this.ledger.see(rest));
   }
 
   /** Checks a job envelope and opens it, keeping what its result will be sealed with. */
@@ -695,15 +710,19 @@ export class Donor {
     if (work !== undefined) {
       // Delivered and kept for a follow-up: its own lease is the good one. The new one gets the
       // stored result, as any job offered again after its result does.
-      if (work.phase === 'idle' && work.result !== null) {
+      if (work.phase !== 'idle' || work.result === null) {
+        work.lease = lease;
+        work.lastLeaseId = lease.id;
+        this.store(work);
+        if (work.phase === 'sending' && !work.delivering) this.sendResult(work);
+        return;
+      }
+      if (!this.mayTryAgain(job)) {
         this.sendAside(lease.id, job.project, work.result);
         return;
       }
-      work.lease = lease;
-      work.lastLeaseId = lease.id;
-      this.store(work);
-      if (work.phase === 'sending' && !work.delivering) this.sendResult(work);
-      return;
+      // Given back with its CLI out, and here again before this donor heard that its lease was over: it starts anew.
+      this.drop(work);
     }
     if (this.answers.has(job.job_id) && !this.mayTryAgain(job)) {
       const earlier = this.answers.get(job.job_id) ?? null;
@@ -939,7 +958,7 @@ export class Donor {
       }, followup);
     } catch (thrown) {
       work.handle = null;
-      this.finish(work, { kind: 'crashed', error: messageOf(thrown) }, startedAt);
+      this.finish(work, { kind: 'crashed', error: messageOf(thrown), unbegun: true }, startedAt);
       return;
     }
     work.handle = handle;
@@ -958,15 +977,16 @@ export class Donor {
   /**
    * The job as the runner gets it: with only the agent CLIs the policy lists, and of those the ones
    * not paused, so a job that accepts two never runs on the one that is out. A follow-up goes back
-   * to the CLI that has its session, paused or not.
+   * to the CLI that has its session, paused or not; with no session it takes the first, so those not paused come first.
    */
   private runnable(job: Job, followup: boolean): Job {
     if (job.run.kind !== 'agent') return job;
     const { model } = job.run;
     const listed = adaptersFor(job, this.policy);
-    const paused = followup ? [] : this.paused();
+    const paused = this.paused();
     const ready = listed.filter((name) => pauseOn(this.policy, name, model, paused) === undefined);
-    return { ...job, run: { ...job.run, adapters: ready.length > 0 ? ready : listed } };
+    const rest = followup || ready.length === 0 ? listed.filter((name) => !ready.includes(name)) : [];
+    return { ...job, run: { ...job.run, adapters: [...ready, ...rest] } };
   }
 
   /**
@@ -985,6 +1005,7 @@ export class Donor {
           status: 'failed',
           reason: 'donor_error',
           message: messageOf(thrown).slice(-SHORT_MESSAGE_CHARS),
+          ...(outcome.unbegun === true ? {} : { timings: { run_ms: now - startedAt } }),
           finished_at_ms: now,
         };
         work.result = this.keep(work.job, signResult(draft, this.sealingOf(work.job.job_id), this.key, this.random));
@@ -1006,7 +1027,10 @@ export class Donor {
     const out = outcome.withheld === true ? { files: [], refs: [], unsaved: new Map() } : this.collect(work);
     // The runner says how long the inputs took; the rest, up to collecting out/, is the work.
     const fetchMs = Math.min(Math.max(0, outcome.fetch_ms ?? 0), collectAt - startedAt);
-    const timings = { fetch_ms: fetchMs, start_ms: 0, run_ms: collectAt - startedAt - fetchMs, collect_ms: this.clock.nowMs() - collectAt };
+    const rest = collectAt - startedAt - fetchMs;
+    // No time of running for work that never began: that is how the node knows there is nothing to go on in.
+    const spent = outcome.unbegun === true ? { start_ms: rest } : { start_ms: 0, run_ms: rest };
+    const timings = { fetch_ms: fetchMs, ...spent, collect_ms: this.clock.nowMs() - collectAt };
     let final: ResultDraft = { ...draft, timings, finished_at_ms: this.clock.nowMs() };
     // The limits hold whatever the status: a failed or stopped run ships out/ too, within them.
     final = out === null ? withoutFiles(final) : { ...final, files: out.files, refs: out.refs };
@@ -1223,24 +1247,35 @@ export class Donor {
     if (work.saidEndOf === kept) return;
     work.saidEndOf = kept;
     // With nothing printed here (a result carried over a restart), a beat would put nothing over what the node has.
-    if (work.lease === null || work.tail === '' || work.phase !== 'sending') return;
+    // One whose folder will be kept has that to say all the same: whoever waits for the job asks as soon as it ends.
+    if (work.lease === null || (work.tail === '' && !this.willKeep(work)) || work.phase !== 'sending') return;
     await this.beat(work, work.lease);
   }
 
   private accepted(work: Work, kept: KeptResult): void {
     kept.unsaved.clear();
-    const keepsWorkspace =
-      work.result?.status === 'done' &&
-      work.job.run.kind === 'agent' &&
-      work.lease !== null &&
-      work.workspace !== null &&
-      !work.cancelled &&
-      misfitReason(work.job, this.policy) === null;
-    if (!keepsWorkspace) return this.drop(work, true);
+    if (!this.willKeep(work)) return this.drop(work, true);
     this.setPhase(work, 'idle');
     this.store(work);
     this.startWaiting();
     this.dropWhenIdleFor(work, this.policy.keep_idle_ms);
+    // Not a period later: a job that went back to the queue has its folder dropped at once, and any other is known to be kept.
+    if (this.works.get(work.job.job_id) === work && work.lease !== null && !work.beating) {
+      this.inBackground(this.beat(work, work.lease), `heartbeat of job ${work.job.job_id}`);
+    }
+  }
+
+  /** Whether the folder stays for a follow-up once the node has the result. Only the queen's close or cancel, or this donor's own limits, end it: never an error. */
+  private willKeep(work: Work): boolean {
+    return (
+      work.result !== null &&
+      leavesFolder(work.result) &&
+      work.job.run.kind === 'agent' &&
+      work.lease !== null &&
+      work.workspace !== null &&
+      !work.cancelled &&
+      misfitReason(work.job, this.policy) === null
+    );
   }
 
   private dropWhenIdleFor(work: Work, ms: number): void {
@@ -1344,9 +1379,9 @@ export class Donor {
       case 'running':
         return { phase: 'running', ...this.tailOf(work) };
       case 'sending':
-        return { phase: 'collecting', ...this.tailOf(work) };
+        return { phase: 'collecting', ...(work.tail === '' ? {} : this.tailOf(work)), ...(this.willKeep(work) ? { keep_ms: this.policy.keep_idle_ms } : {}) };
       case 'idle':
-        return { phase: 'idle' };
+        return { phase: 'idle', keep_ms: Math.max(0, work.sinceMs + this.policy.keep_idle_ms - this.clock.nowMs()) };
     }
   }
 
@@ -1400,6 +1435,7 @@ export class Donor {
       work.acks.add(sha);
       work.seq = followup.seq;
       sealing.followup = sha;
+      this.goesOn(work.job.job_id);
       work.result = null;
       // From here the workspace is no longer the one that result left: a restart cannot carry on from it.
       this.inLedger(() => this.ledger.dropWork(work.job.job_id));
@@ -1456,8 +1492,8 @@ export class Donor {
   }
 
   private keep(job: Job, envelope: Envelope, unsaved = new Map<string, Uint8Array>()): KeptResult {
-    const { sha256, status, reason, seq, hasFiles } = resultInfo(envelope);
-    const kept: KeptResult = { job_id: job.job_id, envelope, sha256, status, reason, seq, hasFiles, unsaved };
+    const { sha256, status, reason, seq, ran, hasFiles } = resultInfo(envelope);
+    const kept: KeptResult = { job_id: job.job_id, envelope, sha256, status, reason, seq, ran, hasFiles, unsaved };
     this.answers.delete(job.job_id);
     this.answers.set(job.job_id, kept);
     // The oldest results are forgotten first; their job_ids stay, so they are never run again.

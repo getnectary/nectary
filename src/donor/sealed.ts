@@ -232,6 +232,8 @@ export interface ResultInfo {
   status: ResultStatus;
   reason?: AnyReason;
   seq: number;
+  /** The work itself began: see `leavesFolder`. */
+  ran: boolean;
   hasFiles: boolean;
 }
 
@@ -240,9 +242,9 @@ export function resultInfo(envelope: unknown): ResultInfo {
   if (opened.kind !== 'sealed_result') {
     throw new NectaryError('bad_request', `expected a result envelope, got ${opened.kind}`);
   }
-  const { status, reason, seq } = opened.payload;
+  const { status, reason, seq, timings } = opened.payload;
   const hasFiles = opened.payload.blobs.length > 0;
-  return { sha256: opened.sha256, key: opened.key, status, seq, hasFiles, ...(reason === undefined ? {} : { reason }) };
+  return { sha256: opened.sha256, key: opened.key, status, seq, ran: timings.run_ms !== undefined, hasFiles, ...(reason === undefined ? {} : { reason }) };
 }
 
 /** Most characters of a sealed tail a heartbeat carries. */

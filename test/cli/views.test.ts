@@ -49,6 +49,13 @@ describe('donor view', () => {
     expect(shown).toMatch(/\| one\n.*\| two/);
   });
 
+  it('says of a kept job how it ended and when its folder goes', () => {
+    const idle = { ...running(''), phase: 'idle' as const, since_ms: T0 + 5_000, kept_until_ms: T0 + 1_805_000 };
+    const [failed, done] = (['failed', 'done'] as const).map((ended) => donorScreen(snapshot({ jobs: [{ ...idle, ended }] })).find((line) => line.text.includes('abababab')));
+    expect(failed).toMatchObject({ mark: 'bad', text: expect.stringMatching(/: failed, kept for a follow-up for 1m, dropped in 29m at most$/) });
+    expect(done).toMatchObject({ mark: 'good', text: expect.stringMatching(/: done, kept for a follow-up for 1m/) });
+  });
+
   it('says when the node does not answer and when an agent CLI is paused, and until when', () => {
     const paused = snapshot({ paused: [{ adapter: 'claude', why: 'rate_limited', until_ms: T0 + 125_000 }, { adapter: 'kimi', why: 'not_logged_in', until_ms: null }] });
     const shown = text(donorScreen(paused, undefined, false));

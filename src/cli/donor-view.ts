@@ -86,7 +86,7 @@ export interface DonorScreen {
 }
 
 const MARK = { waiting: 'wait', running: 'run', sending: 'run', idle: 'good' } as const;
-const PHASES = { waiting: 'waiting to start', running: 'running', sending: 'sending its result', idle: 'done, kept for a follow-up' } as const;
+const PHASES = { waiting: 'waiting to start', running: 'running', sending: 'sending its result', idle: 'kept for a follow-up' } as const;
 
 export function donorLines(view: DonorScreen, size: Size): Line[] {
   const { snapshot, contact, now_ms: now } = view;
@@ -122,7 +122,9 @@ export function donorLines(view: DonorScreen, size: Size): Line[] {
   for (const job of jobs) {
     const quiet = job.phase === 'running' && job.output_at_ms !== null ? `, last output ${ago(now - job.output_at_ms)} ago` : '';
     const turn = job.seq === 0 ? '' : `, follow-up ${job.seq}`;
-    lines.push({ text: `  ${short(job.job_id)}  ${job.kind} for ${fingerprint(job.project)}${turn}: ${PHASES[job.phase]} for ${ago(now - job.since_ms)}${quiet}`, mark: MARK[job.phase] });
+    const ended = job.phase === 'idle' ? `${job.ended ?? 'done'}, ` : '';
+    const goes = job.phase === 'idle' && job.kept_until_ms !== undefined ? `, dropped in ${ago(Math.max(0, job.kept_until_ms - now))} at most` : '';
+    lines.push({ text: `  ${short(job.job_id)}  ${job.kind} for ${fingerprint(job.project)}${turn}: ${ended}${PHASES[job.phase]} for ${ago(now - job.since_ms)}${quiet}${goes}`, mark: job.phase === 'idle' && (job.ended ?? 'done') !== 'done' ? 'bad' : MARK[job.phase] });
     if (job.phase === 'idle') continue;
     const tail = job.tail.split('\n').filter((line) => line.trim() !== '').slice(-Math.min(room, 10));
     for (const line of tail) lines.push({ text: `    | ${line}`, style: 'dim' });

@@ -131,6 +131,7 @@ Limits and rules of inputs are those of [`nectary jobs start`](sending-jobs.md#i
 | `donor` | Who holds or ran it. |
 | `context` | For an agent job, what it brought to work by. |
 | `restarted_as` | The job that carries this one on, when its donor was gone. |
+| `kept` | For an agent job that ended: the `donor` that keeps its folder for `send` to go on in, and `until_ms`, by the node's clock (`null`: it has not said). Not there once the folder is gone. |
 | `donor_said`, `node_said` | Their words about the job. |
 
 ### wait
@@ -170,7 +171,7 @@ Either way the bytes are checked against the hash that the donor signed.
 
 ### send
 
-`job_id` and `text`: more instructions for an agent job that ended `done`. Answers `job_id`, `seq` and `restarted`. When the
+`job_id` and `text`: more instructions for an agent job that ended, `done` or `failed`. Answers `job_id`, `seq` and `restarted`. When the
 donor no longer has the job's folder, a new job carries on with everything said so far, and `job_id` is the new one.
 
 ### stop
@@ -179,7 +180,7 @@ donor no longer has the job's folder, a new job carries on with everything said 
 
 ### close
 
-`job_id`. Done with the job: the node may delete its results and files. Fetch what you need first.
+`job_id`. Done with the job: the node may delete its results and files, and the donor drops its folder. Fetch what you need first.
 
 ## What the agent does with a result
 

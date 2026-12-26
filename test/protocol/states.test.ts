@@ -92,7 +92,7 @@ describe('job state table', () => {
         result_refused_final   ! state_conflict
         lease_expired_retry    ! state_conflict
         lease_expired_final    ! state_conflict
-        followup               ! state_conflict
+        followup               leased
         cancel                 ! state_conflict
         queue_expired          ! state_conflict
         close                  closed
@@ -214,6 +214,10 @@ describe('life stories', () => {
 
   it('a follow-up reopens a done job on the same donor', () => {
     expect(walk('queued', ['claim', 'started', 'result_done', 'followup', 'started', 'result_done'])).toBe('done');
+  });
+
+  it('a follow-up reopens a failed job on the same donor, as often as it fails', () => {
+    expect(walk('queued', ['claim', 'started', 'result_failed', 'followup', 'started', 'result_failed', 'followup', 'result_done'])).toBe('done');
   });
 
   it('a lost donor sends the job to the next one', () => {

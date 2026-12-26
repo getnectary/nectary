@@ -9,6 +9,9 @@ asks is told to update, and says so.
 
 ## 0.1.0
 
+- An agent job that fails (its provider's usage limit, its memory, its time) keeps its folder on the donor, as one that ends well does:
+  `nectary jobs send` goes on in it, and `status` says where it is kept and until about when. The folder goes when the job is closed
+  or stopped, or after the donor's `keep_idle_ms`. The node, the donor and the machine that sends work must all be of this version.
 - The line that sets a machine up to send work gives Claude Code two skills with the tools, `nectary-agent` and
   `nectary-orchestrate`: how to prepare a job for an agent elsewhere, follow it and take back its work. One you change is kept.
 - A job's tests reach the containers they start: Java libraries that read the proxy's settings by themselves were sent through

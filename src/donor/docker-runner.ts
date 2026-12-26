@@ -185,7 +185,7 @@ export class DockerRunner implements Runner {
       if (!created) {
         // Fetching, pulling or creating: nothing of the job runs yet, and nothing will.
         current?.kill('SIGTERM');
-        endEarly({ kind: 'stopped' });
+        endEarly({ kind: 'stopped', unbegun: true });
         return;
       }
       const seconds = Math.ceil(this.graceMs / 1000);
@@ -392,7 +392,8 @@ export class DockerRunner implements Runner {
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
         // Not waited for: to measure a large one takes a while, and the job is over.
         if (kept.length > 0) void this.caches.release(job.project, kept);
-        return guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
+        const said = guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
+        return created ? said : { ...said, unbegun: true as const };
       });
     return { outcome: Promise.race([ended, early]), stop };
   }
@@ -441,7 +442,7 @@ export class DockerRunner implements Runner {
     const ready = (at: InsideContainer | null): Plan => {
       if (at === null) throw new Error('no way to the provider');
       const inside = contained.inside(at);
-      const turn = contextTurn(asked, job, space, followup);
+      const turn = contextTurn(asked, job, space);
       return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: inside.reader() } };
     };
     return { image, contained, ready };

@@ -16,7 +16,7 @@
     "src/protocol/messages.ts": "bcbee868175f5c1583799d7bc637ffd8e2787410d94cc1989689e46692d29bf0",
     "src/protocol/retry.ts": "e41e19b6380a4002550adaed3da53c0855f2d7fd8da19b2a2afdeb612e9af231",
     "src/protocol/sealing.ts": "adcc9574b7cc3eb1850f34a3ba5272fdd20776d47f131e10b893ec306cb9aaa3",
-    "src/protocol/states.ts": "231737caf5b5a792e6db274db9d51c7434432d2990033bd916243b43a197fc48",
+    "src/protocol/states.ts": "c58d1ad5d6ce9270a69de5247d80a5ca9f20d151cfbe2df4d04c2a91376ef27e",
     "src/runtime/index.ts": "2393195f369409cf71536269cacd23fc01cb048c183b71c6887699b057b203ea",
     "src/runtime/system.ts": "c0e38a4c580bc2de0cf2afa3cde345dff124fde000a0f8bed07ef6c317748915",
     "test/architecture.test.ts": "753957476594ff22a3cf43a828c2f1f829194220d5a395597144d20ec5fe672b",
@@ -30,7 +30,7 @@
     "test/protocol/retry.test.ts": "a9cc3b71b696447e9275f6ca1cbaa718a5ef1e9da3cb31a53a2e9c7c348c15d5",
     "test/protocol/sealed-messages.test.ts": "c48ab3478b00d8d23ae40f8b5ed4984adbc5d7ac167e02bb3d0318914d40fcfa",
     "test/protocol/sealing.test.ts": "34a188adff964c1b246cac0ae57cbae331187da45b6b6608147ab5216c37e05a",
-    "test/protocol/states.test.ts": "8b0687a3bd8693ce3b0b43d77cf24245fcaa46699d84f53d487a8c87e4c484a6",
+    "test/protocol/states.test.ts": "d17cd6f1f7c90d3436dadb1d664607843b8f2d462dc63fcc5d6d6d89db56fcd7",
     "tsconfig.json": "7af0bbcf2b826b7dbb22c126ab9814e496e4e3db7af9c9953242bdad94183d77",
     "vitest.config.ts": "7188ae4acb6a02f5cbdb2474e8201c732b05919632870f860bd8624833bac468"
   }

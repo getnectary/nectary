@@ -9,6 +9,10 @@ import type { DiskWorkspace } from './disk-workspace.ts';
 
 /** Where the agent's session is kept in the job's folder, for its follow-ups. */
 const SESSION_FILE = 'agent.json';
+/** The follow-ups given with no session to hold them, for the next one if that fails too. */
+const ASKED_FILE = 'asked.json';
+const NO_SESSION_NOTE =
+  'An earlier run of this work ended before it was finished, and you do not have its session. What it had done is in this folder: look at it first, and go on from there.';
 
 type Where = 'docker' | 'host';
 
@@ -27,7 +31,8 @@ export interface Turn {
 
 /**
  * The first adapter the job accepts, or for a follow-up the one that has its session, set up for the provider
- * of the model the job asks for: its first when it names none. Throws when there is none.
+ * of the model the job asks for: its first when it names none. Throws when there is none. A run that failed early may
+ * have left no session: its follow-up starts one, in the same folder, with all that was asked so far.
  */
 export function turnFor(job: Job, adapters: AgentAdapter[], space: DiskWorkspace, where: Where, tools: string[], followup?: Followup): Turn {
   const { run } = job;
@@ -39,25 +44,41 @@ export function turnFor(job: Job, adapters: AgentAdapter[], space: DiskWorkspace
   let adapter = accepted[0]!;
   let model = run.model ?? adapter.models?.[0];
   let session: string | null = null;
-  if (followup !== undefined) {
-    const saved = savedSession(space.dir);
-    const same = serving(saved?.model ?? run.model).find((candidate) => candidate.name === saved?.adapter);
+  const saved = followup === undefined ? null : savedSession(space.dir);
+  if (saved !== null) {
+    const same = serving(saved.model ?? run.model).find((candidate) => candidate.name === saved.adapter);
     // A session lives in the HOME the CLI had: another place does not have it.
-    if (saved === null || same === undefined || saved.where !== where) {
+    if (same === undefined || saved.where !== where) {
       throw new Error('no session of the first turn to continue: the follow-up cannot reach the same agent');
     }
     [adapter, session, model] = [same, saved.session, saved.model ?? run.model];
   }
-  const instructions = followup === undefined ? run.instructions : followup.instructions;
+  const instructions =
+    followup === undefined ? run.instructions : session !== null ? followup.instructions : [run.instructions, NO_SESSION_NOTE, ...askedSoFar(space.dir, followup)].join('\n\n');
   return { adapter, turn: { instructions, session, tools, ...(model === undefined ? {} : { model }) } };
 }
 
+/** The follow-ups no session holds, this one last. By seq, so one that comes twice is said once. */
+function askedSoFar(dir: string, { seq, instructions }: Followup): string[] {
+  const path = join(dir, ASKED_FILE);
+  let before: Array<{ seq: number; text: string }> = [];
+  try {
+    const read = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    if (Array.isArray(read)) before = read.filter((one) => typeof one?.seq === 'number' && typeof one?.text === 'string' && one.seq < seq);
+  } catch {
+    // None yet.
+  }
+  const asked = [...before, { seq, text: instructions }];
+  writeFileSync(path, JSON.stringify(asked));
+  return asked.map(({ text }) => text);
+}
+
 /**
- * The turn with what the job brings to work by. Only once its inputs are in place, and only the first: a follow-up
- * goes on in a session that has it, and by then the agent may have put anything in that folder.
+ * The turn with what the job brings to work by. Only once its inputs are in place, and only where a session starts: a
+ * follow-up that goes on in one has it already, and by then the agent may have put anything in that folder.
  */
-export function contextTurn(turn: AgentTurn, job: Job, space: DiskWorkspace, followup?: Followup): AgentTurn {
-  if (job.run.kind !== 'agent' || followup !== undefined) return turn;
+export function contextTurn(turn: AgentTurn, job: Job, space: DiskWorkspace): AgentTurn {
+  if (job.run.kind !== 'agent' || turn.session !== null) return turn;
   return { ...turn, instructions: withContext(turn.instructions, job.run.context, space.work) };
 }
 

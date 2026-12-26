@@ -12,7 +12,7 @@ export const JOB_STATES = [
   'leased', // a donor holds it and has not started the work
   'running', // the donor reported that the work started
   'done', // a result with status done arrived; a follow-up may still come
-  'failed', // the work ended without success
+  'failed', // the work ended without success; an agent job may still take a follow-up
   'lost', // the donor went silent and no attempts remain
   'expired', // nobody took it before its expiry
   'cancelled', // the project cancelled it
@@ -29,7 +29,7 @@ export const JOB_EVENTS = [
   'result_refused_final', // the donor refused and nobody else may try
   'lease_expired_retry', // the donor went silent and another donor may try
   'lease_expired_final', // the donor went silent and nobody else may try
-  'followup', // the project sent more instructions for a done job
+  'followup', // the project sent more instructions for a job that ended done or failed
   'cancel',
   'queue_expired', // the job's own expiry passed while queued
   'close',
@@ -71,7 +71,7 @@ const MOVES: Record<JobState, Moves> = {
   leased: { ...whileHeld, started: 'running' },
   running: { ...whileHeld, started: 'running' },
   done: { followup: 'leased', close: 'closed' },
-  failed: { close: 'closed' },
+  failed: { followup: 'leased', close: 'closed' },
   // A result that arrives after the lease ran out is still worth having.
   lost: { result_done: 'done', result_failed: 'failed', result_refused_final: 'failed', close: 'closed' },
   expired: { queue_expired: 'expired', close: 'closed' },

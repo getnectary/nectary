@@ -16,7 +16,7 @@ import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
 import { askOf, keptFor, misfit, refusedBefore, stillOut, type Ask } from './matching.ts';
-import { readResult, type ResultView } from './view.ts';
+import { leavesFolder, readResult, type ResultView } from './view.ts';
 import type { JobRecord, LeaseRecord, ResultRecord, Store } from './store.ts';
 import { BeatSchema, ClaimIdSchema, OfferSchema, parseWire, type Beat, type CheckedOffer, type Offer, type Progress } from './wire.ts';
 
@@ -298,16 +298,17 @@ export class Leases {
       late,
     };
     // Only an agent job can get a follow-up, and only its donor can answer one: that donor stays
-    // on the lease, heartbeating, for as long as it keeps the workspace.
-    const keeps = !late && payload.status === 'done' && jobPayload(job).run.kind === 'agent';
+    // on the lease, heartbeating, for as long as it keeps the workspace. One that goes back to the queue
+    // starts again from nothing, wherever it goes.
+    const event = eventFor(payload, !late && mayRetry(this.store, job));
+    const keeps = !late && event !== 'result_refused_retry' && jobPayload(job).run.kind === 'agent' && leavesFolder(payload);
     // The work is over either way, so is any silence: a follow-up counts its own from its start.
     const quiet = { output_at_ms: null, stalled: false, hold_until_ms: null };
     const after: LeaseRecord = keeps
       ? { ...lease, ...quiet, status: 'idle', deadline_ms: this.clock.nowMs() + this.leaseMs }
       : { ...lease, ...quiet, status: 'ended' };
     const next = this.store.transaction(() => {
-      const retry = !late && mayRetry(this.store, job);
-      const moved = applyEvent(this.store, this.clock, job, eventFor(payload, retry));
+      const moved = applyEvent(this.store, this.clock, job, event);
       this.store.putLease(after);
       this.store.putResult(record);
       this.store.settleBlobs(lease.project, payload.blobs);

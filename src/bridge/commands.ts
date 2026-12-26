@@ -43,9 +43,10 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
   get <job> <file> [--to <path>]      a file of the result; without --to, to stdout
         --to is any path you can write, but in --dir or the key's file; never through a link
         --force                replace the file at --to; without it, one that is there is kept
-  send <job> --instructions <file|->  more instructions for a finished agent job
+  send <job> --instructions <file|->  more instructions for an agent job that ended, done or failed: it goes on in
+                               the folder it left, while its donor keeps it (status says until when), else in a new job
   stop <job> [--reason <text>]        cancel it
-  close <job>                         done with it: the node may delete its results
+  close <job>                         done with it: the node may delete its results, and its donor drops its folder
   workers                             the donors and what they offer
   open                                every job that waits or runs, and its last line
   aside                               entries of the journal the bridge could not check, and why

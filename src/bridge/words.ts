@@ -150,7 +150,7 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
       };
     }
     case 'failed':
-      return failed(last, badResult, since);
+      return failed(status, last, badResult, since);
     case 'lost':
       return {
         summary:
@@ -224,14 +224,39 @@ function running(status: JobStatus, since: string): Explained {
   return { summary: `${parts.join(', ')}.`, reason: 'running', ...said };
 }
 
-function failed(last: ReadResult | null, badResult: string | null, since: string): Explained {
+/** An instant as the hour of the day in UTC: the same words on whatever machine they are read. */
+function hourOf(ms: number): string {
+  const minutes = Math.floor(ms / 60_000) % (24 * 60);
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')} UTC`;
+}
+
+/** How much longer the folder is kept, by the node's own clock on both sides; null when its donor has not said. */
+export function keptFor({ kept, since_ms, in_state_ms }: Pick<JobStatus, 'kept' | 'since_ms' | 'in_state_ms'>): number | null {
+  return kept === undefined || kept === null || kept.until_ms === null ? null : Math.max(0, kept.until_ms - since_ms - in_state_ms);
+}
+
+/** What became of the folder of an agent job that failed, and what the queen can do about it; '' when there never was one to go on in. */
+function folderWords(status: JobStatus, last: ReadResult | null): string {
+  const { kept } = status;
+  if (kept === undefined) return '';
+  if (kept === null) return ' Its folder is no longer kept: send carries on in a new job, with the files of this result under previous/.';
+  const left = keptFor(status);
+  // A donor of before says nothing, and drops it.
+  if (left === null) return ` Whether its folder is kept, ${donorName(kept.donor)} has not said: ask again in a moment. send goes on in it if it is, else in a new job.`;
+  const until = `for another ${duration(Math.ceil(left / 1000) * 1000)}, until about ${hourOf(kept.until_ms!)}`;
+  const again = last !== null && last.seq > 0 ? ' in new words (the same text again is taken as a repeat)' : '';
+  return ` Its folder is kept on ${donorName(kept.donor)} ${until}: send${again} goes on in it, in the same session if there is one; close drops it.`;
+}
+
+function failed(status: JobStatus, last: ReadResult | null, badResult: string | null, since: string): Explained {
   if (badResult !== null) {
     return { summary: `Failed ${since} ago; its result does not verify (${badResult}), so it is not shown.`, reason: badResult };
   }
-  if (last === null || last.reason === undefined) return { summary: `Failed ${since} ago.`, reason: 'failed' };
+  const folder = folderWords(status, last);
+  if (last === null || last.reason === undefined) return { summary: `Failed ${since} ago.${folder}`, reason: 'failed' };
   const message = other(last.message.trim().split('\n').at(-1) ?? '');
   const verb = last.status === 'refused' ? 'Refused by every donor that tried' : 'Failed';
   const summary = `${verb} ${since} ago on ${donorName(last.donor)}: ${reasonWords(last.reason)}.`;
-  if (message === '') return { summary, reason: last.reason };
-  return { summary: `${summary} Its last words are under donor_said.`, reason: last.reason, donor_said: message };
+  if (message === '') return { summary: `${summary}${folder}`, reason: last.reason };
+  return { summary: `${summary} Its last words are under donor_said.${folder}`, reason: last.reason, donor_said: message };
 }

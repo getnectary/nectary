@@ -120,6 +120,11 @@ export const ProgressSchema = z.object({
    * hands them on unread. A donor sends the same text again while the work prints nothing new.
    */
   sealed_tail: z.string().max(2 * MAX_TAIL_CHARS).regex(/^[A-Za-z0-9_-]*$/).optional(),
+  /**
+   * How much longer the donor keeps the job's folder for a follow-up: in phase `idle` from now, in `collecting` from
+   * when its result is taken. A length and not an instant: two machines' clocks differ. A donor of before says nothing.
+   */
+  keep_ms: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 export type Progress = z.infer<typeof ProgressSchema>;
 

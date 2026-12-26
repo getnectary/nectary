@@ -207,7 +207,8 @@ hash. That says who did the work, not that the work is good: look at it before y
 `--to` is any path you can write, but never inside the project's own folder, and never through a link. A file that is already
 there is kept, and the command refused, unless you say `--force`.
 
-A job that ended `failed` has a result too: the reason, the last lines, and whatever it left in `out/`.
+A job that ended `failed` has a result too: the reason, the last lines, and whatever it left in `out/`. If it was an agent's, the rest
+of what it wrote is still on its donor for a while: go on with it with [`send`](#send), and close it only once you want nothing more of it.
 
 ## send
 
@@ -215,16 +216,24 @@ A job that ended `failed` has a result too: the reason, the last lines, and what
 nectary jobs send <job> --instructions <file|->
 ```
 
-More instructions for an agent job that ended `done`. The same donor goes on in the same folder and with the same session. A donor
-keeps that folder for a while after the job ends: half an hour, unless its policy says otherwise. If it is gone, a new job carries
-on with everything said so far and the last result under `previous/`; `send` then prints the new job's id, and `wait` follows it by
-itself. Sending the same text again is a repeat, not a second turn.
+More instructions for an agent job that ended, `done` or `failed`. The same donor goes on in the same folder, and with the same
+session. A donor keeps that folder for a while after the job ends: half an hour, unless its policy says otherwise. If it is gone, a
+new job carries on with everything said so far and the last result under `previous/`; `send` then prints the new job's id, and
+`wait` follows it by itself.
+
+An agent that hits its provider's usage limit, its memory or its time half way has not lost what it wrote: `status` says that the
+folder is kept, on which donor and until about when. An error never deletes it: `close` does, `stop` while a turn runs in it, and the donor's own limit.
+One that failed too early to have a session starts one in that folder, with everything said so far. A job that was refused, or that
+failed before its work began, has no folder, and neither does a command job. One that goes back to the queue for another donor
+(a usage limit, with attempts left) begins there from nothing: with `--attempts 1` it ends `failed` instead, its folder kept.
+
+Sending the same text again is a repeat, not a second turn, also when that turn failed: to try once more, say it in other words.
 
 ## stop and close
 
 ```sh
 nectary jobs stop <job> [--reason <text>]      # cancel it: its donor stops, and keeps nothing running
-nectary jobs close <job>                       # done with it: the node may delete its results and files
+nectary jobs close <job>                       # done with it: the node may delete its results and files, and its donor drops its folder
 ```
 
 Close a job once you have what you need of it. Until then its inputs and results count against what the node keeps for you.

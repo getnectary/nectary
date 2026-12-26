@@ -94,7 +94,7 @@ class TamperStore extends MemoryStore {
 
 interface DonorSetup {
   key: TestKey;
-  script?: FakeScript | ((job: Parameters<FakeRunner['run']>[0]) => FakeScript);
+  script?: ConstructorParameters<typeof FakeRunner>[1];
   policy?: Partial<Policy>;
 }
 
@@ -710,6 +710,137 @@ describe('bridge: send', () => {
     expect(view.state).toBe('lost');
     expect(view.restarted_as).toBeUndefined();
     expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  const LIMITED: FakeScript = { files: [{ name: 'half.md', content: 'half\n' }], end: { kind: 'crash', at_ms: 50_000, error: 'usage limit reached', reason: 'provider_rate_limited' } };
+  const failsFirst = (_job: unknown, followup?: unknown): FakeScript => (followup === undefined ? LIMITED : SUMMARY);
+
+  /** An agent job that ended failed on donor A, which keeps its folder as long as `keep_idle_ms` says. */
+  async function failedJob(keep_idle_ms = 1_800_000, script: DonorSetup['script'] = failsFirst) {
+    const w = world();
+    const a = w.donor({ key: donorA, script, policy: { keep_idle_ms } });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
+    const view = await w.during(w.bridge.wait(job_id, 60_000), 60_000);
+    expect(view.state).toBe('failed');
+    return { w, a, job_id, view };
+  }
+
+  it('goes on in the folder of a failed job, which status names with its donor and its time; a repeat changes nothing, and it ends done', async () => {
+    const { w, a, job_id, view } = await failedJob();
+    // Already in the answer of the wait that saw it end.
+    expect(view.kept).toEqual({ donor: donorA.id, until_ms: T0 + 50_000 + 1_800_000 });
+    expect(view.summary).toMatch(new RegExp(`^Failed .* on donor ${fingerprint(donorA.id)}: the model provider rate-limited the donor\\. .*Its folder is kept on donor ${fingerprint(donorA.id)} for another (30m|29m \\d+s), until about \\d\\d:\\d\\d UTC: send goes on in it, in the same session if there is one; close drops it\\.$`));
+    const first = await w.bridge.send(job_id, 'Go on.');
+    expect(first).toEqual({ job_id, seq: 1, restarted: false });
+    expect(await w.bridge.send(job_id, 'Go on.')).toEqual(first);
+    expect(w.store.listFollowups(project.id, job_id)).toHaveLength(1);
+    expect((await w.during(w.bridge.wait(job_id, 120_000), 120_000)).state).toBe('done');
+    expect(await w.bridge.result(job_id)).toMatchObject({ seq: 1, status: 'done' });
+    expect(a.runner.runs.map((run) => run.seq)).toEqual([0, 1]);
+    expect(await w.bridge.send(job_id, 'Go on.')).toEqual(first);
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+  });
+
+  it('a turn that fails again keeps the folder too, and status says that the same words would be a repeat', async () => {
+    const { w, a, job_id } = await failedJob(1_800_000, LIMITED);
+    await w.bridge.send(job_id, 'Go on.');
+    const view = await w.during(w.bridge.wait(job_id, 120_000), 120_000);
+    expect(view.state).toBe('failed');
+    expect(view.summary).toMatch(/send in new words \(the same text again is taken as a repeat\) goes on in it/);
+    expect(await w.bridge.send(job_id, 'Go on.')).toMatchObject({ seq: 1 });
+    expect(await w.bridge.send(job_id, 'Go on, the limit is over.')).toEqual({ job_id, seq: 2, restarted: false });
+    await w.clock.advanceAsync(80_000);
+    expect(a.runner.runs.map((run) => run.seq)).toEqual([0, 1, 2]);
+  });
+
+  it('once its donor no longer keeps it, status says that it is gone, and send carries on in a new job, the same one for a repeat', async () => {
+    const { w, job_id } = await failedJob(120_000);
+    await w.clock.advanceAsync(120_000);
+    const gone = await w.bridge.status(job_id);
+    expect(gone).not.toHaveProperty('kept');
+    expect(gone.summary).toMatch(/Its folder is no longer kept: send carries on in a new job, with the files of this result under previous\/\.$/);
+
+    const answer = await w.bridge.send(job_id, 'Go on.');
+    expect(answer).toMatchObject({ seq: 0, restarted: true });
+    expect(await w.bridge.send(job_id, 'Go on.')).toEqual(answer);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+    const next = w.jobOf(answer.job_id);
+    expect(next.run).toMatchObject({ instructions: `${SUMMARISE.instructions}\n\nGo on.` });
+    expect(next.inputs.map((input) => input.path)).toEqual([NOTES.path, `${PREVIOUS_DIR}/half.md`]);
+    const after = await w.bridge.status(job_id);
+    expect(after.restarted_as).toBe(answer.job_id);
+    expect(after.summary).not.toContain('folder');
+  });
+
+  it('a follow-up to a failed job lost with its donor is carried on in one new job', async () => {
+    const { w, a, job_id } = await failedJob();
+    a.donor.stop();
+    a.link.reachable = false;
+    expect(await w.bridge.send(job_id, 'Go on.')).toEqual({ job_id, seq: 1, restarted: false });
+    await w.clock.advanceAsync(120_000);
+    const { state, restarted_as } = await w.bridge.status(job_id);
+    expect(state).toBe('lost');
+    expect(restarted_as).toBeDefined();
+    expect((await w.bridge.status(job_id)).restarted_as).toBe(restarted_as);
+    expect(w.store.listJobs(project.id)).toHaveLength(2);
+  });
+
+  it('does not say that the folder is kept while its donor has not said so, as one of before never does', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA, script: failsFirst });
+    const beat = a.link.heartbeat.bind(a.link);
+    a.link.heartbeat = (leaseId, { progress: { keep_ms: _, ...progress }, ...rest }) => beat(leaseId, { ...rest, progress });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
+    const view = await w.during(w.bridge.wait(job_id, 60_000), 60_000);
+    expect(view.kept).toEqual({ donor: donorA.id, until_ms: null });
+    expect(view.summary).toMatch(/Whether its folder is kept, donor [0-9a-f]+ has not said/);
+  });
+
+  it('a close lets the folder of a failed job go, and nothing speaks of it after', async () => {
+    const { w, a, job_id } = await failedJob();
+    expect(a.donor.holdings()).toHaveLength(1);
+    const closed = await w.bridge.close(job_id);
+    expect(closed).toMatchObject({ state: 'closed' });
+    expect(closed).not.toHaveProperty('kept');
+    await w.clock.advanceAsync(20_000);
+    expect(a.donor.holdings()).toEqual([]);
+  });
+
+  it('refuses, and notes nothing of, a follow-up to a job given back to the queue, to one refused, and to a failed command', async () => {
+    const w = world();
+    const a = w.donor({ key: donorA, script: LIMITED });
+    const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 2 });
+    await w.clock.advanceAsync(60_000);
+    // It has a failed result, of a donor that has nothing more to do with it.
+    expect((await w.bridge.result(job_id)).status).toBe('failed');
+    expect((await w.bridge.status(job_id)).state).toBe('queued');
+    expect(await codeOf(w.bridge.send(job_id, 'Go on.'))).toBe('state_conflict');
+    a.donor.stop();
+    const b = w.donor({ key: donorB, script: { end: { kind: 'hang' } } });
+    await w.clock.advanceAsync(5_000);
+    expect(await codeOf(w.bridge.send(job_id, 'Go on.'))).toBe('state_conflict');
+    // Lost after that, it is not carried on with words the queen was told were not taken.
+    b.donor.stop();
+    b.link.reachable = false;
+    await w.clock.advanceAsync(120_000);
+    const lost = await w.bridge.status(job_id);
+    expect(lost.state).toBe('lost');
+    expect(lost).not.toHaveProperty('restarted_as');
+    expect(w.store.listJobs(project.id)).toHaveLength(1);
+
+    for (const [run, end] of [
+      [SUMMARISE, { kind: 'refuse', at_ms: 1_000, reason: 'policy_image', message: 'no' }],
+      [BUILD, { kind: 'exit', at_ms: 1_000, code: 2 }],
+    ] as Array<[Run, FakeScript['end']]>) {
+      const other = world();
+      other.donor({ key: donorA, script: { end } });
+      const started = await other.bridge.start({ run, attempts: 1 });
+      await other.clock.advanceAsync(5_000);
+      const view = await other.bridge.status(started.job_id);
+      expect(view.state).toBe('failed');
+      expect(view.summary).not.toContain('folder');
+      expect(await codeOf(other.bridge.send(started.job_id, 'Go on.'))).toBe('state_conflict');
+    }
   });
 
   it('a send to a job that is not done yet is a state_conflict', async () => {

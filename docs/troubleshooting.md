@@ -144,7 +144,8 @@ of what matters belongs in a file in `out/`.
 
 ## A job failed
 
-`nectary jobs result <job>` has the reason, the last lines it printed, and whatever it left in `out/`.
+`nectary jobs result <job>` has the reason, the last lines it printed, and whatever it left in `out/`. What an agent had written
+elsewhere is still on its donor for a while, as `status` says: [`send`](sending-jobs.md#send) goes on from there.
 
 | reason | why, and what to do |
 | --- | --- |
@@ -217,7 +218,7 @@ Every error that a command or a tool answers has one code of this list, and a se
 | `unauthenticated` | A session with the node ended. The programs open a new one by themselves. |
 | `forbidden` | The node does not let this key in, or a path may not be written. |
 | `not_found` | No such job, file or invitation. |
-| `state_conflict` | The job is not in a state that allows it: `send` to a job that is not `done`; a file that is already there. |
+| `state_conflict` | The job is not in a state that allows it: `send` to a job that has not ended, that was refused, or that is a command; a file that is already there. |
 | `lease_expired` | A donor reported on a job it no longer holds. |
 | `donor_lost` | The job's donor went silent. |
 | `hash_mismatch` | Bytes did not arrive whole. Sending again can succeed. |

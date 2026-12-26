@@ -614,7 +614,7 @@ describe('after a done result', () => {
   it.each([
     ['failed', { status: 'failed', reason: 'agent_crashed' }],
     ['refused', { status: 'refused', reason: 'policy_kind' }],
-  ] as const)('ends the lease at once on a %s result', (_, overrides) => {
+  ] as const)('ends the lease at once on a %s result of work that never began', (_, overrides) => {
     const { store, node } = setup();
     const job = submit(node);
     const { lease_id } = node.leases.claim(donorA.id, 'c1', offer()).lease!;

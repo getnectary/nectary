@@ -147,7 +147,7 @@ export interface Policy {
   max_out_bytes: number;
   /** Jobs that may run at once. */
   slots: number;
-  /** How long the workspace of a done agent job is kept for a follow-up. */
+  /** How long the workspace of an agent job that ended, done or failed, is kept for a follow-up. */
   keep_idle_ms: number;
   /** `false`: the machine may go to sleep with a job running, which then stops with it. Default: it is kept awake until the job ends. */
   stay_awake?: boolean;

@@ -570,6 +570,161 @@ describe('donor loop: after a done agent job', () => {
   });
 });
 
+describe('donor loop: after a failed agent job', () => {
+  const FAILS: FakeScript = { output: [{ at_ms: 1_000, chunk: 'half way\n' }], end: { kind: 'crash', at_ms: 30_000, error: 'usage limit reached', reason: 'provider_rate_limited' } };
+  const MENDED: FakeScript = { files: [{ name: 'summary.md', content: 'whole\n' }], end: { kind: 'finish', at_ms: 10_000, message: 'Finished.' } };
+  const failing = (options: Parameters<typeof world>[0] = {}) => world({ script: (_job, followup) => (followup === undefined ? FAILS : MENDED), ...options });
+  const more = (w: ReturnType<typeof world>, jobId: string, seq = 1) =>
+    sealed('followup', { job_id: jobId, project: project.id, seq, prev_result: w.results(jobId).at(-1)!.sha256, instructions: 'Go on.', expires_at_ms: w.clock.nowMs() + 3_600_000 }, project);
+  const keptOf = (w: ReturnType<typeof world>, jobId: string) => w.node.jobs.status(project.id, jobId).kept;
+
+  it('keeps the folder, tells the node until when as the job ends, and a follow-up sent twice goes on in it once and ends done', async () => {
+    const w = failing({ policy: { keep_idle_ms: 1_800_000 } });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(30_000);
+    expect(w.stateOf(job.job_id)).toBe('failed');
+    expect(w.donor.holdings()).toMatchObject([{ job_id: job.job_id, phase: 'idle' }]);
+    expect(w.donor.snapshot().jobs).toMatchObject([{ phase: 'idle', ended: 'failed', kept_until_ms: T0 + 1_830_000 }]);
+    expect(keptOf(w, job.job_id)).toEqual({ donor: donorKey.id, until_ms: T0 + 1_830_000 });
+    await w.clock.advanceAsync(5 * BEAT_MS);
+    expect(w.spaces.dropped).toEqual([]);
+
+    const followup = more(w, job.job_id);
+    expect(w.node.jobs.followup(followup)).toEqual(w.node.jobs.followup(followup));
+    await w.clock.advanceAsync(3 * BEAT_MS);
+    expect(w.runner.runs.map((run) => run.seq)).toEqual([0, 1]);
+    expect(w.spaces.created).toEqual([job.job_id]);
+    expect(w.spaces.dropped).toEqual([]);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.results(job.job_id).map(({ payload }) => payload.status)).toEqual(['failed', 'done']);
+  });
+
+  it.each([
+    ['ran past its time', { end: { kind: 'hang' } }, { status: 'timeout', reason: 'wall_time' }],
+    ['left more in out/ than it may', { files: [{ name: 'big', content: 'x'.repeat(2_000) }], end: { kind: 'finish', at_ms: 1_000, message: '' } }, { status: 'failed', reason: 'out_too_large' }],
+    ['said nothing', { end: { kind: 'finish', at_ms: 1_000, message: '' } }, { status: 'failed', reason: 'agent_no_output' }],
+  ] as Array<[string, FakeScript, object]>)('keeps the folder of one that %s', async (_, script, result) => {
+    const w = world({ script });
+    const job = w.submit(agentJob(project, keys, { needs: { max_wall_s: 60, max_out_bytes: 1_000 } }));
+    w.donor.start();
+    await w.clock.advanceAsync(2 * 60_000);
+    expect(w.results(job.job_id).map(({ payload }) => payload)).toMatchObject([result]);
+    expect(w.donor.holdings()).toMatchObject([{ phase: 'idle' }]);
+    expect(w.spaces.dropped).toEqual([]);
+  });
+
+  it('drops the folder at its own keep_idle_ms, and at once when the project closes the job', async () => {
+    const w = failing({ policy: { keep_idle_ms: 120_000 } });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(30_000 + 119_000);
+    expect(w.spaces.dropped).toEqual([]);
+    expect(keptOf(w, job.job_id)).not.toBeNull();
+    await w.clock.advanceAsync(2_000);
+    expect(w.spaces.dropped).toEqual([job.job_id]);
+    expect(keptOf(w, job.job_id)).toBeNull();
+
+    const closed = failing();
+    const other = closed.submit(agentJob(project, keys));
+    closed.donor.start();
+    await closed.clock.advanceAsync(40_000);
+    closed.node.jobs.close(project.id, other.job_id);
+    closed.node.jobs.close(project.id, other.job_id);
+    // The donor hears of it at its next beat.
+    await closed.clock.advanceAsync(BEAT_MS);
+    expect(closed.spaces.dropped).toEqual([other.job_id]);
+  });
+
+  it('drops the folder when the follow-up in it is cancelled', async () => {
+    const w = world({ script: (_job, followup) => (followup === undefined ? FAILS : { end: { kind: 'hang' } }) });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(40_000);
+    w.node.jobs.followup(more(w, job.job_id));
+    await w.clock.advanceAsync(2 * BEAT_MS);
+    expect(w.stateOf(job.job_id)).toBe('running');
+    const cancel = seal('cancel', { job_id: job.job_id, project: project.id }, project);
+    w.node.jobs.cancel(cancel);
+    w.node.jobs.cancel(cancel);
+    await w.clock.advanceAsync(BEAT_MS);
+    expect(w.spaces.dropped).toEqual([job.job_id]);
+    expect(w.donor.holdings()).toEqual([]);
+  });
+
+  it.each([
+    ['a command job', { end: { kind: 'exit', at_ms: 1_000, code: 2 } }, commandJob(project, keys)],
+    ['a job whose inputs could not be had', { end: { kind: 'crash', at_ms: 1_000, error: 'no such host', reason: 'input_fetch_failed', unbegun: true } }, agentJob(project, keys)],
+    ['a job stopped by its time before it began', { end: { kind: 'crash', at_ms: 1_000, error: 'could not pull', unbegun: true } }, agentJob(project, keys)],
+    ['a job its runner refused', { end: { kind: 'refuse', at_ms: 1_000, reason: 'policy_image', message: 'too large' } }, agentJob(project, keys)],
+  ] as Array<[string, FakeScript, JobDraft]>)('keeps nothing of %s, and says nothing of a folder', async (_, script, draft) => {
+    const w = world({ script });
+    const job = w.submit(draft);
+    w.donor.start();
+    await w.clock.advanceAsync(2_000);
+    expect(w.stateOf(job.job_id)).toBe('failed');
+    expect(w.spaces.dropped).toEqual([job.job_id]);
+    expect(w.donor.holdings()).toEqual([]);
+    expect(keptOf(w, job.job_id)).toBeUndefined();
+  });
+
+  it('a follow-up that could not even begin leaves the folder as the turns before it did', async () => {
+    const w = world({ script: (_job, followup) => (followup === undefined ? FAILS : { end: { kind: 'crash', at_ms: 1_000, error: 'could not pull', unbegun: true } }) });
+    const job = w.submit(agentJob(project, keys));
+    w.donor.start();
+    await w.clock.advanceAsync(40_000);
+    w.node.jobs.followup(more(w, job.job_id));
+    await w.clock.advanceAsync(2 * BEAT_MS);
+    expect(w.results(job.job_id)).toHaveLength(2);
+    expect(w.spaces.dropped).toEqual([]);
+    expect(w.donor.holdings()).toMatchObject([{ phase: 'idle' }]);
+  });
+
+  it('drops the folder at once when the job went back to the queue, and starts anew when it is handed the job again', async () => {
+    const w = world({ script: scriptedOnce(FAILS, MENDED) });
+    const job = w.submit(agentJob(project, keys, { attempts: 2, expires_at_ms: T0 + 24 * 3_600_000 }));
+    w.donor.start();
+    await w.clock.advanceAsync(30_000);
+    expect(w.stateOf(job.job_id)).toBe('queued');
+    expect(w.spaces.dropped).toEqual([job.job_id]);
+    await w.clock.advanceAsync(3_600_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.spaces.created).toHaveLength(2);
+  });
+
+  it('starts anew also when it is handed the job before it heard that its lease was over', async () => {
+    let tap!: TapLink;
+    class Deaf extends TapLink {
+      deaf = false;
+      override heartbeat(...args: Parameters<NodeLink['heartbeat']>) {
+        return this.deaf ? Promise.reject(new NoReply('no answer')) : super.heartbeat(...args);
+      }
+    }
+    const w = world({ script: scriptedOnce(FAILS, MENDED), link: (inner) => (tap = new Deaf(inner)) });
+    const job = w.submit(agentJob(project, keys, { attempts: 2, expires_at_ms: T0 + 24 * 3_600_000 }));
+    w.donor.start();
+    await w.clock.advanceAsync(29_000);
+    (tap as Deaf).deaf = true;
+    await w.clock.advanceAsync(1_500);
+    expect(w.donor.holdings()).toMatchObject([{ phase: 'idle' }]);
+    const offer = { kinds: ['agent' as const], adapters: ['fake'], sandboxes: ['docker' as const], images: [], resources: {}, projects: [project.id], free_slots: 1 };
+    tap.offered.push(w.node.leases.claim(donorKey.id, 'again', offer).lease!);
+    await w.clock.advanceAsync(CLAIM_MS);
+    (tap as Deaf).deaf = false;
+    await w.clock.advanceAsync(10 * 60_000);
+    expect(w.stateOf(job.job_id)).toBe('done');
+    expect(w.results(job.job_id).map(({ payload }) => payload.status)).toEqual(['failed', 'done']);
+    expect(w.runner.runs).toHaveLength(2);
+    expect(w.spaces.created).toHaveLength(2);
+  });
+});
+
+/** The first run follows `first`, any other `then`. */
+function scriptedOnce(first: FakeScript, then: FakeScript): () => FakeScript {
+  let runs = 0;
+  return () => ((runs += 1) === 1 ? first : then);
+}
+
 describe('donor loop: cancel', () => {
   it('stops the work on a verified cancel, acknowledges it, drops the workspace and sends no result', async () => {
     const w = world();
@@ -963,7 +1118,8 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     const late = lateLease(w, tap);
     await w.clock.advanceAsync(20_000);
     expect(w.runner.runs).toHaveLength(1);
-    expect(w.donor.holdings()).toEqual([{ job_id: late.job_id, phase: 'waiting', lease_id: expect.any(String) }]);
+    // The one that hit the limit had its last attempt: it is failed, and its folder kept.
+    expect(w.donor.holdings()).toEqual([expect.objectContaining({ phase: 'idle' }), { job_id: late.job_id, phase: 'waiting', lease_id: expect.any(String) }]);
     const status = openStatus(w.node.jobs.status(project.id, late.job_id), project.secrets);
     expect(status.state).toBe('leased');
     expect(status.worker?.progress).toMatchObject({ phase: 'starting', tail: expect.stringMatching(/waiting for fake: rate limited by its provider/) });
@@ -1001,7 +1157,7 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     await w.clock.advanceAsync(20_000);
     w.node.jobs.cancel(seal('cancel', { job_id: late.job_id, project: project.id, reason: '' }, project));
     await w.clock.advanceAsync(400_000);
-    expect(w.donor.holdings()).toEqual([]);
+    expect(w.donor.holdings().map(({ job_id }) => job_id)).not.toContain(late.job_id);
     expect(w.runner.runs).toHaveLength(1);
   });
 
