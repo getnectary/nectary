@@ -32,7 +32,8 @@ A piece that needs something only this machine has (MCP, a device, a login) stay
   package registry, say)? Name them in `needs.egress`, and a folder in `needs.caches` so that they are fetched once. A host
   the donor does not give: say so to the person before sending, send what is needed as files, or ask the agent only to
   edit and run the tests here or in a command job. Tests that start containers: `needs.docker` and the registry's
-  hosts, as `nectary-agent` says. An agent that came back without testing for lack of a host is an entry
+  hosts, all of them: Docker Hub is `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` and
+  `production.cloudfront.docker.com`, and with one missing no image is pulled (`nectary-agent` says the rest). An agent that came back without testing for lack of a host is an entry
   for section 6.
 
 As many pieces at once as there are free slots. The rest wait in the queue; that is fine.

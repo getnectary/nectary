@@ -95,7 +95,10 @@ Where it may not run commands, or has no git, ask instead for each changed file 
     `auth.docker.io`, `production.cloudflare.docker.com`, `production.cloudfront.docker.com`. Another registry (`ghcr.io`,
     `quay.io`, a private one) by its own name.
   - In the instructions, one line: "You have a Docker of your own: `docker` and `docker compose` work, and a container's
-    published port is on localhost. Pull the images; do not build stand-ins for them."
+    published port is on localhost. Pull the images; do not build stand-ins for them. If a pull fails, stop and say which
+    host was refused."
+  - A pull that fails there is a host that is missing, and `logs` names it: `connection refused: <host> is not among the
+    hosts this job may reach`. Start the job again with that host; do not take stand-in images as done.
 - Read `sent` and `skipped` in the answer: is all that it needs there?
 - Tell the person the job id, and follow it without holding the turn: call `wait`, once. Where the client keeps MCP tasks (Claude
   Code in a terminal does) it comes back at once as a task, and you are told when the job ends: that is enough. If it answers
