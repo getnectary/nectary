@@ -9,9 +9,26 @@ import { depthOn, folded, helpWords, refused } from './look.ts';
 /** A command's flags as parseArgs takes them, each with what `--help` says of it. */
 export type Options = Record<string, NonNullable<ParseArgsConfig['options']>[string] & { help: string; value?: string }>;
 
+/**
+ * A flag that names workers is `donor` in the code and in what it keeps. A person types `--worker`, and `--donor` is the
+ * same: whoever has it in a script or a service goes on.
+ */
+export function withWorker<T extends Record<string, object>>(options: T): T {
+  return 'donor' in options ? { ...options, worker: options.donor } : options;
+}
+
+/** What was given as `--worker` with what was given as `--donor`, under the one name. */
+export function asDonor<T extends object>(values: T): T {
+  const { worker, ...rest } = values as T & { worker?: string[]; donor?: string[] };
+  return (worker === undefined ? rest : { ...rest, donor: [...(rest.donor ?? []), ...worker] }) as T;
+}
+
 /** `width`: folds what each flag is said to do; without it, a flag is one line, for a program that looks for it. */
 export function flagRows(options: Options, width?: number): string[] {
-  const rows: Array<[string, string]> = Object.entries(options).map(([name, { value, help }]) => [value === undefined ? `--${name}` : `--${name} ${value}`, help]);
+  const rows: Array<[string, string]> = Object.entries(options).map(([name, { value, help }]) => {
+    const [said, more] = name === 'donor' ? ['worker', `${help}. --donor, the word before, is the same`] : [name, help];
+    return [value === undefined ? `--${said}` : `--${said} ${value}`, more];
+  });
   rows.push(['--help', 'print this and exit']);
   const wide = Math.max(...rows.map(([flag]) => flag.length));
   if (width === undefined) return rows.map(([flag, help]) => `  ${flag.padEnd(wide)}  ${help}`);
@@ -29,7 +46,7 @@ export function flags<T extends Options>(argv: string[], options: T, command: st
     process.exit(0);
   }
   try {
-    return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
+    return asDonor(parseArgs({ args: argv, options: withWorker(options), strict: true, allowPositionals: false }).values);
   } catch (error) {
     // Some of parseArgs' messages run over several lines.
     fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));

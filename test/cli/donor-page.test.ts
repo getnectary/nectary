@@ -13,7 +13,8 @@ import { parsePolicy, type DonorSnapshot } from '../../src/donor/index.ts';
 import { browserCertificate, Door, FrontServer, setupId, Tickets, type KeptPassword } from '../../src/node/index.ts';
 import { fingerprint } from '../../src/protocol/index.ts';
 import { newKeyPair, SeededRandom, T0, VirtualClock } from '../../src/testkit/index.ts';
-import { Browser, openPage, pastTheWarning } from './page-dom.ts';
+import { Browser, openPage, pastTheWarning, seenIn } from './page-dom.ts';
+import { englishIn } from './page-texts.ts';
 
 const keys = new SeededRandom(9701);
 const donor = newKeyPair(keys);
@@ -82,7 +83,7 @@ async function paged(names: () => Promise<unknown> = async () => [{ key: laptop.
     asked: () => asked,
     begin: () => view.begin({ snapshot: () => snapshot, contact: () => contact }),
     state: async () => (await (await ask('state')).json()) as DonorState,
-    browser: () => openPage(HTML, `${at}/#${tickets.give()}`),
+    browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser),
   };
 }
 
@@ -93,7 +94,7 @@ describe('the page of a machine that lends itself', () => {
     expect((await w.ask('state', 'wrong')).status).toBe(401);
     for (const path of ['state', 'job', 'policy']) expect((await w.ask(path, TOKEN, 'POST')).status, path).toBe(404);
     const page = await openPage(HTML, `${w.at}/`);
-    expect(page.at('notice').textContent).toContain('nectary donor page');
+    expect(page.at('notice').textContent).toContain('nectary worker page');
     expect(page.at('content').hidden).toBe(true);
   });
 
@@ -125,7 +126,7 @@ describe('the page of a machine that lends itself', () => {
     const base = { project: laptop.id, kind: 'command' as const, seq: 0, since_ms: T0 };
     w.snapshot.jobs.push({ ...base, job_id: 'a'.repeat(32), phase: 'running', output_at_ms: T0 + 60_000, tail: 'compiling\n<b>half</b> way\n' }, { ...base, job_id: 'b'.repeat(32), phase: 'idle', output_at_ms: null, tail: 'old words' }, { ...base, job_id: 'c'.repeat(32), kind: 'agent', phase: 'idle', output_at_ms: null, tail: '', ended: 'failed', kept_until_ms: T0 + 1_865_000 });
     w.log.add(T0, 'connected to the node');
-    w.log.add(T0, `job aaaaaaaa started, for project ${fingerprint(laptop.id)}`);
+    w.log.add(T0, `job aaaaaaaa started, for queen ${fingerprint(laptop.id)}`);
     w.clock.advance(65_000);
     const page = await w.browser();
     expect(page.at('jobs-count').textContent).toBe('1');
@@ -134,7 +135,7 @@ describe('the page of a machine that lends itself', () => {
     expect(page.at('jobs').textContent).toContain('compiling\n<b>half</b> way');
     expect(page.at('jobs').textContent).toContain('✓ done, kept for a follow-up');
     expect(page.at('jobs').textContent).toContain('✕ failed, kept for a follow-up for 1m 5s · agent of laptop · cccccccc');
-    expect(page.at('jobs').textContent).toContain('dropped in 30m 0s at most, or once its project closes it');
+    expect(page.at('jobs').textContent).toContain('dropped in 30m 0s at most, or once its queen closes it');
     expect(page.at('jobs').textContent).not.toContain('old words');
     expect(page.at('lately').textContent).toBe('job aaaaaaaa started, for laptop 1m 5s agoconnected to the node 1m 5s ago');
 
@@ -288,7 +289,7 @@ describe('the page of a machine with no screen, from another one', () => {
     page.at('first-password').value = 'a good long one';
     await page.at('first-form').fire('submit');
     expect(page.at('notice').textContent).toBe('');
-    expect(page.at('title').textContent).toBe('box lends itself');
+    expect(page.at('title').textContent).toBe('worker: box runs jobs');
     await page.at(`once ${JOB}`).fire('click');
     expect(w.policy().grants).toHaveProperty(JOB);
 
@@ -313,5 +314,43 @@ describe('the page of a machine with no screen, from another one', () => {
     expect((await send('allow', { job_id: JOB, mark: '0'.repeat(64), how: 'once' }, { 'sec-fetch-site': 'cross-site' })).status).toBe(403);
     expect((await send('allow', { job_id: JOB, mark: '0'.repeat(64), how: 'once' })).status).toBe(404);
     expect((await browser.fetch(`${w.url}/`)).headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+  });
+});
+
+describe('the page of a worker in Spanish', () => {
+  it('says all of it in Spanish, with what runs, what waits for a yes and its queens, but for what others wrote', async () => {
+    const w = await paged();
+    w.view.doing = 'getting a small image to begin with, some 55 MB';
+    const browser = new Browser(fetch, 'es-ES');
+    const page = await w.browser(browser);
+    expect(page.whole.lang).toBe('es');
+    expect(page.at('doing').textContent).toBe('Ahora: descargando una imagen pequeña para empezar, de unos 55 MB');
+    expect(page.at('node').textContent).toBe('node.example:7443 ◌ preparándose');
+    expect(englishIn(seenIn(page.whole).filter((text) => text !== 'English'))).toEqual([]);
+
+    w.begin();
+    const base = { project: laptop.id, kind: 'command' as const, seq: 0, since_ms: T0 };
+    w.snapshot.jobs.push({ ...base, job_id: 'a'.repeat(32), phase: 'running', output_at_ms: T0 + 60_000, tail: 'xyzzy' }, { ...base, job_id: 'b'.repeat(32), phase: 'waiting', output_at_ms: null, tail: '' }, { ...base, job_id: 'd'.repeat(32), seq: 2, phase: 'sending', output_at_ms: null, tail: '' }, { ...base, job_id: 'c'.repeat(32), kind: 'agent', phase: 'idle', output_at_ms: null, tail: '', ended: 'failed', kept_until_ms: T0 + 1_865_000 });
+    w.snapshot.paused.push({ adapter: 'claude', why: 'not_logged_in', until_ms: null }, { adapter: 'kimi', why: 'rate_limited', until_ms: T0 + 100_000 });
+    w.log.add(T0, 'connected to the node');
+    w.log.add(T0, `job aaaaaaaa started, for queen ${fingerprint(laptop.id)}`);
+    w.asks.push({ ...ASK, image: GCC, setup: 'xyzzy' });
+    await w.look();
+    w.clock.advance(65_000);
+    await page.refresh();
+    expect(page.at('title').textContent).toBe('worker: box ejecuta jobs');
+    const jobs = page.at('jobs').textContent;
+    expect(jobs).toContain('● en marcha desde hace 1 min 5 s · comando de laptop · aaaaaaaaúltima salida hace 5 s');
+    expect(jobs).toContain('✕ fallido, guardado por si continúa desde hace 1 min 5 s · agente de laptop · cccccccc');
+    expect(jobs).toContain('se borra dentro de 30 min 0 s como mucho, o cuando su queen lo cierre');
+    expect(page.at('lately').textContent).toBe('job aaaaaaaa empezó, para laptop hace 1 min 5 sconectado al nodo hace 1 min 5 s');
+    expect(page.at('works').textContent).toContain('comandos y agentes, en Docker, aparte de lo demás o directamente en esta máquina, con tu usuario');
+    expect(page.at('asks').textContent).toContain('De ahora en adelante, cualquier job de laptop podrá llegar a repo.example y files.example, ejecutarse en cualquier imagen pública que indique y ejecutar este setup, y ningún otro.');
+    expect(page.at('lends').textContent).toContain('4 CPU, 8,0 GB');
+    expect(englishIn(seenIn(page.whole).filter((text) => text !== 'English'))).toEqual([]);
+
+    await page.at('language').fire('click');
+    expect(page.at('title').textContent).toBe('worker: box runs jobs');
+    expect((await w.browser(browser)).at('lately').textContent).toContain('connected to the node 1m 5s ago');
   });
 });

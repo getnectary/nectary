@@ -89,7 +89,7 @@ export class SealedInputs {
 }
 
 async function* opened(from: Arriving, ref: BlobRef, sha256: string): AsyncGenerator<Uint8Array> {
-  const wrong = () => new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project sealed`, { details: { sha256 } });
+  const wrong = () => new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the queen sealed`, { details: { sha256 } });
   const key = fromBase64Url(ref.key);
   if (key === null) throw wrong();
   const opener = new BlobOpener(key);
@@ -105,7 +105,7 @@ async function* opened(from: Arriving, ref: BlobRef, sha256: string): AsyncGener
   if (last.length > 0) yield last;
 }
 
-const UNREADABLE = '(sealed: this donor could not open it)';
+const UNREADABLE = '(sealed: this worker could not open it)';
 
 /** What a job says in clear, as a job the rest of the donor can name and refuse. */
 function clearOnly(job: SealedJob): Job {
@@ -127,9 +127,9 @@ export function takeJob(envelope: unknown, box: DonorBox | null, inputs: SealedI
   const unreadable = (why: string): TakenJob => ({ job: clearOnly(sealed), sha256: opened.sha256, sealing, unreadable: why });
 
   const wrap = sealed.keys.find((entry) => entry.donor === box?.id);
-  if (box === null || wrap === undefined) return unreadable('the job is not sealed for this donor');
+  if (box === null || wrap === undefined) return unreadable('the job is not sealed for this worker');
   const jobKey = box.unwrap(wrap, { job_id: sealed.job_id, project: sealed.project });
-  if (jobKey === null) return unreadable('the key the job brings for this donor does not open');
+  if (jobKey === null) return unreadable('the key the job brings for this worker does not open');
   let secret;
   try {
     secret = openSecret('job', sealed.sealed, jobKey, PART.job(sealed.job_id));
@@ -209,7 +209,7 @@ export function signResult(draft: AnyResultDraft, sealing: Sealing, key: KeyPair
   if (platform !== undefined) clear.platform = platform;
   if (timings !== undefined) clear.timings = timings;
   if (seq > 0) {
-    if (sealing.followup === null) throw new NectaryError('internal', 'a result for a follow-up this donor never got');
+    if (sealing.followup === null) throw new NectaryError('internal', 'a result for a follow-up this worker never got');
     clear.followup_sha256 = sealing.followup;
   }
   if (sealing.jobKey !== null) {

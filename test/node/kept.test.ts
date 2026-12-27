@@ -103,7 +103,7 @@ describe('a job whose donor went silent is kept for it for a while', () => {
     expect(status.waiting!.kept_for).toEqual({ donor: donorA.id, until_ms: T0 + DEFAULT_LEASE_MS + MIN });
     const told = explain(status, null, null);
     expect(told.reason).toBe('kept_for_donor');
-    expect(told.summary).toMatch(/^Queued for 20s\. donor [0-9a-f]+ had it and went silent, and may still hold the work: the job is kept for it for another 1m 40s, then any donor may take it\. The others: donor [0-9a-f]+ is ready to take it then\.$/);
+    expect(told.summary).toMatch(/^Queued for 20s\. worker [0-9a-f]+ had it and went silent, and may still hold the work: the job is kept for it for another 1m 40s, then any worker may take it\. The others: worker [0-9a-f]+ is ready to take it then\.$/);
     clock.advance(MIN);
     expect(node.jobs.status(project.id, jobId).waiting).not.toHaveProperty('kept_for');
   });

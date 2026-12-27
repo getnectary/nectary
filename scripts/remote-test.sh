@@ -1,15 +1,15 @@
 #!/bin/sh
-# Types and the whole test suite on a Linux donor, sent from this machine. For working on this
+# Types and the whole test suite on a Linux worker, sent from this machine. For working on this
 # repository; nothing in Nectary knows of it. Why each step: docs/recipes/project-tests.md
 #
 #   sh scripts/remote-test.sh        exits 0 when all passed; the reports stay in $CACHE/last
 #
-# It goes to a donor of this machine's project (docs/office.md) that is Linux on amd64.
-# NECTARY_JOBS: a program to use in place of `nectary jobs`, for a project kept somewhere else.
+# It goes to a worker of this machine's queen (docs/office.md) that is Linux on amd64.
+# NECTARY_JOBS: a program to use in place of `nectary jobs`, for a queen whose key is kept somewhere else.
 set -eu
 
 if [ "${1:-}" = --inside ]; then
-  # On the donor, in the job's folder.
+  # On the worker, in the job's folder.
   code=0
   mv deps tree/node_modules
   cd tree
@@ -27,7 +27,7 @@ nectary_jobs() {
   if [ -n "${NECTARY_JOBS:-}" ]; then "$NECTARY_JOBS" "$@"; else node "$root/src/cli/nectary.ts" jobs "$@"; fi
 }
 
-# The dependencies for the donor's system, made again only when what they come from changes.
+# The dependencies for the worker's system, made again only when what they come from changes.
 key=$(cat package.json pnpm-lock.yaml pnpm-workspace.yaml | shasum -a 256 | cut -c1-16)
 deps=$CACHE/deps-$key
 if [ ! -d "$deps" ]; then

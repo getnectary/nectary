@@ -13,6 +13,8 @@ export interface JobView {
   attempts: number;
   /** Hashes of the blobs the job's inputs are in, as the node stores them. */
   blobs: string[];
+  /** Of those together, by the sizes the job says. */
+  blob_bytes: number;
   /** The donors the job is sealed for: no other can open it. */
   sealed_for: KeyId[];
 }
@@ -36,6 +38,8 @@ export interface ResultView {
   ran: boolean;
   /** Hashes of the blobs the result's files are in, as the node stores them. */
   blobs: string[];
+  /** Of those together, by the sizes the result says. */
+  blob_bytes: number;
 }
 
 type Read<V> = { view: V; sha256: string; key: KeyId };
@@ -43,6 +47,8 @@ type Read<V> = { view: V; sha256: string; key: KeyId };
 function wrongKind(what: string, opened: Opened): NectaryError {
   return new NectaryError('bad_request', `expected a ${what} envelope, got ${opened.kind}`);
 }
+
+const sizeOf = (blobs: ReadonlyArray<{ size: number }>): number => blobs.reduce((sum, { size }) => sum + size, 0);
 
 /** Checks the envelope as `open` does. Throws `bad_request` if it is not a job. */
 export function readJob(raw: unknown): Read<JobView> {
@@ -58,6 +64,7 @@ export function readJob(raw: unknown): Read<JobView> {
     donors,
     attempts,
     blobs: blobs.map((blob) => blob.sha256),
+    blob_bytes: sizeOf(blobs),
     sealed_for: keys.map((wrap) => wrap.donor),
   };
   return { view, sha256: opened.sha256, key: opened.key };
@@ -74,7 +81,7 @@ export function readResult(raw: unknown): Read<ResultView> {
   const opened = open(raw);
   if (opened.kind !== 'sealed_result') throw wrongKind('result', opened);
   const { job_id, job_sha256, seq, status, reason, timings, blobs } = opened.payload;
-  return { view: { job_id, job_sha256, seq, status, reason, ran: timings.run_ms !== undefined, blobs: blobs.map((blob) => blob.sha256) }, sha256: opened.sha256, key: opened.key };
+  return { view: { job_id, job_sha256, seq, status, reason, ran: timings.run_ms !== undefined, blobs: blobs.map((blob) => blob.sha256), blob_bytes: sizeOf(blobs) }, sha256: opened.sha256, key: opened.key };
 }
 
 /**

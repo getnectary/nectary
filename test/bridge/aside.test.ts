@@ -40,7 +40,7 @@ describe('one bad result does not hide a good one', () => {
     const result = await w.bridge.result(job_id);
     expect(result).toMatchObject({ status: 'done', donor: donorA.id, message: 'Summary written.' });
     expect(result.set_aside).toHaveLength(1);
-    expect(result.set_aside![0]).toMatch(/^bad_signature: a result is signed by donor [0-9a-f]+, which this project does not accept$/);
+    expect(result.set_aside![0]).toMatch(/^bad_signature: a result is signed by worker [0-9a-f]+, which is no worker of this queen$/);
     expect(result.summary).toMatch(/1 other stored result\(s\) of the job did not verify and were left aside: result names them under set_aside\.$/);
     const view = await w.bridge.status(job_id);
     expect(view.set_aside).toBe(1);
@@ -75,7 +75,7 @@ describe('one bad result does not hide a good one', () => {
 
     const result = await w.bridge.result(job_id);
     expect(result).toMatchObject({ seq: 0, message: 'Summary written.' });
-    expect(result.set_aside).toEqual(['hash_mismatch: a result answers follow-up 1 of the job, which this project never sent']);
+    expect(result.set_aside).toEqual(['hash_mismatch: a result answers follow-up 1 of the job, which this queen never sent']);
   });
 
   it('a result for a follow-up that was sent is read, also by another bridge on the same journal', async () => {

@@ -224,7 +224,7 @@ describe.each(LEDGERS)('a donor that starts again (%s ledger)', (_name, make) =>
     w.start();
     await w.clock.advanceAsync(30_000);
     expect(w.runs).toHaveLength(1);
-    expect(sent).toEqual([expect.stringMatching(/^e failed donor_error: this donor began the job before/)]);
+    expect(sent).toEqual([expect.stringMatching(/^e failed donor_error: this worker began the job before/)]);
   });
 
   it('begins again a job its own restart cut short while the project left attempts, and it ends done once', async () => {
@@ -487,7 +487,7 @@ describe('the ledger on disk', () => {
     w.start();
     await w.clock.advanceAsync(30_000);
     expect(w.runs).toHaveLength(1);
-    expect(sent).toEqual([expect.stringMatching(/^e failed donor_error: this donor began the job before/)]);
+    expect(sent).toEqual([expect.stringMatching(/^e failed donor_error: this worker began the job before/)]);
     expect(unread).toEqual([expect.stringContaining('could not read')]);
     expect(new DiskLedger(dir).seen()).toEqual([{ job_id: job.job_id, sha256: job.sha256, until_ms: expect.any(Number) }]);
   });

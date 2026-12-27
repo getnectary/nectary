@@ -1,13 +1,16 @@
 # Trouble
 
-What you see, why, and what to do. Nectary is made to say what is wrong in words: read the whole line first. The three commands
+What you see, why, and what to do. The queen is the machine that sends work, a worker is a machine that runs jobs, and the node hands
+the jobs on. Nectary is made to say what is wrong in words: read the whole line first. The three commands
 that answer most questions:
 
 ```sh
-nectary jobs status <job>     # on the machine that sent it: what the job is doing, why, since when
-nectary donor status          # on a machine that lends itself: whether it runs, and what waits for its owner
+nectary jobs status <job>     # on the queen that sent it: what the job is doing, why, since when
+nectary worker status          # on a worker: whether it runs, and what waits for its owner
 nectary node show             # on the machine of the node: who is let in, who asks, what the jobs do
 ```
+
+`nectary top`, on a queen, shows her node, workers and jobs all at once, kept up to date.
 
 ## Setting up
 
@@ -32,7 +35,7 @@ Ten wrong passwords from one place stop that place for up to ten minutes. On the
 Docker: `docker exec nectary nectary node page`) lets one browser in now. A forgotten password: `nectary node reset-password`.
 
 **"that address was good once, and for two minutes".**
-The addresses that `nectary queen`, `nectary donor page` and `nectary node page` print let one browser in, once. Run the command
+The addresses that `nectary queen`, `nectary worker page` and `nectary node page` print let one browser in, once. Run the command
 again for another.
 
 **The pasted line stops.**
@@ -54,7 +57,7 @@ The command is `~/.nectary/bin/nectary`. It is linked from `~/.local/bin` or `~/
 already. Add `~/.nectary/bin` to your `PATH`, or call it whole.
 
 **Lending a machine: "cannot run docker", "docker does not answer".**
-A donor runs jobs in Docker unless told otherwise. Install Docker, or start it (on a Mac, Docker Desktop has to be open), and paste
+A worker runs jobs in Docker unless told otherwise. Install Docker, or start it (on a Mac, Docker Desktop has to be open), and paste
 the line again. With no Docker, the line needs `--host` at its end: jobs then run directly on the machine, as you. Read
 [what that means](policy.md#what-a-job-on-host-can-do) first.
 
@@ -71,58 +74,58 @@ Every agent CLI but Claude Code, once it works unattended, runs any command. Len
 **"docker gives ... no digest".**
 Docker is not using the containerd image store. Turn it on in Docker's settings.
 
-## A donor is not there
+## A worker is not there
 
-**It is not in `nectary jobs workers`, nor on the page.**
+**It is not in `nectary jobs workers`, nor in `nectary top`.**
 - It joined by a line of this queen: it shows within seconds. If not, the line did not finish on that machine: read what it printed.
 - It asked with `nectary connect ... --for`: `workers` says "asks to work for you", with the command to take it,
   `nectary accept <key>`. Compare the key with what that machine printed.
 - It was accepted at a queen and the node never let it in: `nectary node show`, on the machine of the node, lists who asks.
 
 **It is listed as offline.**
-On that machine, `nectary donor status`.
-- "it does not run": the machine was restarted, or the donor stopped. A donor does not come back by itself: `nectary donor start`.
+On that machine, `nectary worker status`.
+- "it does not run": the machine was restarted, or the worker stopped. A worker does not come back by itself: `nectary worker start`.
 - It runs, and the node does not hear it: the machine sleeps, or lost the network. On a Mac, `caffeinate -s` keeps it awake while it
   is plugged in.
-- It died when you logged out of that Linux machine: `nectary donor start` says once what keeps it up, `loginctl enable-linger`.
+- It died when you logged out of that Linux machine: `nectary worker start` says once what keeps it up, `loginctl enable-linger`.
 
-**"the donor did not start".**
+**"the worker did not start".**
 What it said is the next line, and all of it is in `~/.nectary/donor/donor.log`. Most often: Docker does not answer, or the policy
 has a field that is not good. The message names the field.
 
 **"policy.json: ...; still using the previous policy".**
-An edit of the policy that is not good changes nothing. The line names the field and what is wrong with it. Fix it, and the donor
+An edit of the policy that is not good changes nothing. The line names the field and what is wrong with it. Fix it, and the worker
 takes it up by itself.
 
 ## A job stays queued
 
-`nectary jobs status <job>` says why, for each donor. A job that no donor can take is not refused: it waits, for up to 24 hours,
+`nectary jobs status <job>` says why, for each worker. A job that no worker can take is not refused: it waits, for up to 24 hours,
 and then ends `expired`.
 
 | status says | why, and what to do |
 | --- | --- |
-| "No donor that accepts this project has been seen yet." | No donor of this project has ever reached the node. See [A donor is not there](#a-donor-is-not-there). |
-| "... is ready and takes it at its next claim" | Nothing is wrong. A donor asks for work again within some fifteen seconds. |
-| "... is busy with other work" | Its slots are taken. The job starts when one ends. More at once: `slots` in the donor's policy. |
-| "... is offline" | See [above](#a-donor-is-not-there). |
-| "... does not let a job reach the hosts this one needs" | The job names in `egress` a host that the donor's policy does not open. Its owner can let it: `nectary donor page` or `nectary allow`, there. Or send what it would download as files. |
-| "... does not have the image the job needs" | The job names an image the donor does not list, and may not name any. Its owner can let it, the same way. |
-| "... has not said yes to the setup the job brings" | The donor's owner reads a new setup before it runs. The same way. Or that donor runs no setup at all: `workers` says which. |
-| "... does not offer the sandbox the job needs" | The job asks for `host` and the donor gives Docker only, or the other way round. Leave `sandbox` out to take what the donor gives. |
-| "... has not the hardware the job needs" | More CPU or memory than the donor gives one job, another architecture or system, or a GPU. What it lacks is under `node_said`. Ask for less, or have its owner raise `resources`. |
-| "... lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h" | The job asks for more time, or to send back more, than the donor allows a job. `workers` says each donor's limits before any job is started. Start it again asking for less, or have its owner raise `max_wall_s` or `max_out_bytes` in its policy. |
-| "... already refused this job: ..." | The donor was handed the job and refused it, for the reason that follows. It is not offered to that donor again: start it again with that mended. |
-| "... does not run this kind of job" | An agent job for a donor that lends commands only, or the other way round. |
-| "... has none of the agent CLIs the job asks for" | `--agent` names a CLI that the donor does not lend. `workers` says which it has. |
-| "... has the agent CLI, or the model, the job asks for paused for now" | The CLI on the donor was rate limited or is not logged in. `workers` says until when. Log in there, or wait. |
-| "... does not accept this project" | The donor's policy does not name this queen. It has to join by a line of hers, or its owner adds her key under `projects`. |
+| "No worker of this queen has been seen yet." | None of her workers has ever reached the node. See [A worker is not there](#a-worker-is-not-there). |
+| "... is ready and takes it at its next claim" | Nothing is wrong. A worker asks for work again within some fifteen seconds. |
+| "... is busy with other work" | Its slots are taken. The job starts when one ends. More at once: `slots` in the worker's policy. |
+| "... is offline" | See [above](#a-worker-is-not-there). |
+| "... does not let a job reach the hosts this one needs" | The job names in `egress` a host that the worker's policy does not open. Its owner can let it: `nectary worker page` or `nectary allow`, there. Or send what it would download as files. |
+| "... does not have the image the job needs" | The job names an image the worker does not list, and may not name any. Its owner can let it, the same way. |
+| "... has not said yes to the setup the job brings" | The worker's owner reads a new setup before it runs. The same way. Or that worker runs no setup at all: `workers` says which. |
+| "... does not offer the sandbox the job needs" | The job asks for `host` and the worker gives Docker only, or the other way round. Leave `sandbox` out to take what the worker gives. |
+| "... has not the hardware the job needs" | More CPU or memory than the worker gives one job, another architecture or system, or a GPU. What it lacks is under `node_said`. Ask for less, or have its owner raise `resources`. |
+| "... lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h" | The job asks for more time, or to send back more, than the worker allows a job. `workers` says each worker's limits before any job is started. Start it again asking for less, or have its owner raise `max_wall_s` or `max_out_bytes` in its policy. |
+| "... already refused this job: ..." | The worker was handed the job and refused it, for the reason that follows. It is not offered to that worker again: start it again with that mended. |
+| "... does not run this kind of job" | An agent job for a worker that lends commands only, or the other way round. |
+| "... has none of the agent CLIs the job asks for" | `--agent` names a CLI that the worker does not lend. `workers` says which it has. |
+| "... has the agent CLI, or the model, the job asks for paused for now" | The CLI on the worker was rate limited or is not logged in. `workers` says until when. Log in there, or wait. |
+| "... does not work for this queen" | The worker's policy does not name this queen. It has to join by a line of hers, or its owner adds her key under `projects`. |
 | "... is not one the job may go to" | It lacks the model the job asked for, or the job left it out. |
-| "... already refused this job" | It took the job and its policy said no. Why is in the result, once every donor has refused. |
-| "... had it and went silent, and may still hold the work: the job is kept for it for another ..." | Its donor stopped answering in the middle. The node waits before handing the job to another, so that it does not run twice. Nothing to do. |
-| "no known donor can ever run it as things stand" | Every donor lacks something. Read what each lacks; stop the job and start it with other needs, or have a donor's owner allow them. |
+| "... already refused this job" | It took the job and its policy said no. Why is in the result, once every worker has refused. |
+| "... had it and went silent, and may still hold the work: the job is kept for it for another ..." | Its worker stopped answering in the middle. The node waits before handing the job to another, so that it does not run twice. Nothing to do. |
+| "no known worker can ever run it as things stand" | Every worker lacks something. Read what each lacks; stop the job and start it with other needs, or have a worker's owner allow them. |
 
-**A job waits for the owner of a donor to say yes.** Tell them which job, on which machine and for what. There,
-`nectary donor status` shows "a job waits for more than this machine gives", and the page or `nectary allow` shows what it asks:
+**A job waits for the owner of a worker to say yes.** Tell them which job, on which machine and for what. There,
+`nectary worker status` shows "a job waits for more than this machine gives", and the page or `nectary allow` shows what it asks:
 [When a job asks for more](policy.md#when-a-job-asks-for-more).
 
 ## A job runs and something is off
@@ -132,52 +135,52 @@ The job has been silent for longer than its `stall_s`, five minutes if not given
 be quiet for that long; then give it a longer `stall_s`. If it hangs, `nectary jobs stop <job>`.
 
 **"Getting ready ...: pulling an image", for long.**
-The first use of an image on a donor pays for its download. The next job in it starts at once.
+The first use of an image on a worker pays for its download. The next job in it starts at once.
 
 **"the node does not answer; still trying", in `wait`.**
 The node is away or the network is. The job goes on without it, and `wait` goes on asking. When the node is back, so is the job.
 
 **`logs` is behind.**
-It is what the donor last told the node, up to twenty seconds ago.
+It is what the worker last told the node, up to twenty seconds ago.
 
 **"(some output was not shown)".**
-`wait` joins the ends of the output that the donor reports. The job printed more between two of them than one carries. The whole
+`wait` joins the ends of the output that the worker reports. The job printed more between two of them than one carries. The whole
 of what matters belongs in a file in `out/`.
 
 ## A job failed
 
 `nectary jobs result <job>` has the reason, the last lines it printed, and whatever it left in `out/`. What an agent had written
-elsewhere is still on its donor for a while, as `status` says: [`send`](sending-jobs.md#send) goes on from there.
+elsewhere is still on its worker for a while, as `status` says: [`send`](sending-jobs.md#send) goes on from there.
 
 | reason | why, and what to do |
 | --- | --- |
 | `command_exit_nonzero` | The command, or its setup, ended with an error. The last lines say which; `logs` has more. A script without `set -e` may hide the step that failed. |
-| `wall_time` | It ran past `max_wall_s`, an hour if not given. Start it with more, up to what the donor's policy allows. |
-| `input_fetch_failed` | An input could not be fetched. Most often a `--ref` whose host, or a host it redirects to, is not in `egress` or not in the donor's policy. Also a commit or a URL that is not there, or a download over 2 GiB or ten minutes. |
+| `wall_time` | It ran past `max_wall_s`, an hour if not given. Start it with more, up to what the worker's policy allows. |
+| `input_fetch_failed` | An input could not be fetched. Most often a `--ref` whose host, or a host it redirects to, is not in `egress` or not in the worker's policy. Also a commit or a URL that is not there, or a download over 2 GiB or ten minutes. |
 | `input_hash_mismatch` | A `url` input did not have the SHA-256 the job gave. Check the hash against the vendor's. |
 | `out_too_large` | `out/` was over `max_out_bytes`, 50 MiB if not given, so no file came back. Leave only the product there, or ask for more. |
 | `agent_crashed` | The agent CLI ended with an error. Its last words are in the result. |
 | `agent_no_output` | The agent ended with no message and no files. |
-| `cli_not_logged_in` | The agent CLI on the donor is not logged in. Its owner logs in there. |
-| `provider_rate_limited` | The model's provider limited the donor. `workers` says until when that CLI is out. |
-| `secret_in_output` | What the job produced held a secret of the donor, so nothing was sent. The job, or the agent, has to keep away from it. |
+| `cli_not_logged_in` | The agent CLI on the worker is not logged in. Its owner logs in there. |
+| `provider_rate_limited` | The model's provider limited the worker. `workers` says until when that CLI is out. |
+| `secret_in_output` | What the job produced held a secret of the worker, so nothing was sent. The job, or the agent, has to keep away from it. |
 | `cancelled` | It was stopped while it ran. |
-| `donor_error` | The donor failed on its side: its disk, its Docker. Its owner finds why in `~/.nectary/donor/donor.log`. Start the job again. |
-| `policy_...` | "Refused by every donor that tried": the donor's policy said no, to the project, the kind, the agent CLI or model, the image or setup, the sandbox, the hosts, the hardware, or the limits of time and output. `workers` shows what each donor gives. |
-| `sealed_unreadable` | The donor was handed a job that it has no key to open. Start the job again: a new job is sealed for the donors accepted now. |
+| `donor_error` | The worker failed on its side: its disk, its Docker. Its owner finds why in `~/.nectary/donor/donor.log`. Start the job again. |
+| `policy_...` | "Refused by every worker that tried": the worker's policy said no, to the queen, the kind, the agent CLI or model, the image or setup, the sandbox, the hosts, the hardware, or the limits of time and output. `workers` shows what each worker gives. |
+| `sealed_unreadable` | The worker was handed a job that it has no key to open. Start the job again: a new job is sealed for the workers accepted now. |
 
 **A job ended `lost`.**
-Its donor stopped answering, and no attempts were left. The work may or may not have been done; a result that arrives late is
-still taken. Start it again. With more `--attempts`, the next donor, or the same one once it is back, begins it again by itself.
+Its worker stopped answering, and no attempts were left. The work may or may not have been done; a result that arrives late is
+still taken. Start it again. With more `--attempts`, the next worker, or the same one once it is back, begins it again by itself.
 
 **A job ended `done` and the product is wrong.**
 `done` says only that the command ended with 0, or that the agent finished. Look at the result, and run it.
 
 **"its result does not verify, so it is not shown".**
-What the node holds for the job does not carry a good signature of a donor this project accepts. `nectary jobs aside` lists such
+What the node holds for the job does not carry a good signature of a worker this queen accepts. `nectary jobs aside` lists such
 entries. Start the job again. If it happens more than once, look at who runs the node.
 
-## The service of a machine that sends work
+## The service of a queen
 
 **"its service did not start: ..."**
 The reason follows, and the log is `~/.nectary/queen/queen.log`. `nectary queen status` says whether one runs.
@@ -198,15 +201,15 @@ there; if not, [add it](mcp.md#give-the-tools-to-an-agent).
 Claude Code remembers for 7 days that a server did not speak MCP `2026-07-28`: after an update of Nectary, start it once with
 `MCP_PROTOCOL_NEGOTIATION=auto` in its environment, and it asks again.
 
-**"--node <url> is required, or a project made with nectary join or nectary init".**
-This machine was never set up to send work, or `NECTARY_HOME` names another place than the one that was.
+**"--node <url> is required, or a queen made with nectary join or nectary init".**
+This machine was never made a queen, or `NECTARY_HOME` names another place than the one that was.
 
 ## Versions
 
-Keep the node, the queens and the donors of one node on the same version. Signs that they are not:
+Keep the node, the queens and the workers of one node on the same version. Signs that they are not:
 
 - "is no node, or one of a version that knows no codes", from `nectary join`;
-- "no donor this project accepts says that its agents get the context a job brings", from `start`;
+- "no worker of this queen says that its agents get the context a job brings", from `start`;
 - an error with the code `unsupported_version`, or `internal` with "unknown error code from peer".
 
 What to do: [A newer version](install.md#a-newer-version).
@@ -225,13 +228,13 @@ Every error that a command or a tool answers has one code of this list, and a se
 | `forbidden` | The node does not let this key in, or a path may not be written. |
 | `not_found` | No such job, file or invitation. |
 | `state_conflict` | The job is not in a state that allows it: `send` to a job that has not ended, that was refused, or that is a command; a file that is already there. |
-| `lease_expired` | A donor reported on a job it no longer holds. |
-| `donor_lost` | The job's donor went silent. |
+| `lease_expired` | A worker reported on a job it no longer holds. |
+| `donor_lost` | The job's worker went silent. |
 | `hash_mismatch` | Bytes did not arrive whole. Sending again can succeed. |
 | `missing_blobs` | A job names files the node does not have yet. The bridge uploads them and sends again. |
 | `too_large` | Over a limit: a file over 2 GiB, a folder with too much in it, a message too long. |
 | `rate_limited` | Too many calls, or too many wrong passwords. It says when to try again. |
-| `quota_exceeded` | The node has no room left for this project: close the jobs you are done with. |
+| `quota_exceeded` | The node has no room left for this queen: close the jobs you are done with. |
 | `unavailable` | The node, or the service, does not answer now. Sending again can succeed. |
 | `internal` | Something failed that should not. If it repeats, it is a bug: open an issue with the whole line. |
 

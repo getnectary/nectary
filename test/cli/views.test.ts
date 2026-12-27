@@ -78,9 +78,9 @@ describe('donor view', () => {
 
   it('words each event', () => {
     const about = { at_ms: T0, job_id: JOB, project: project.id };
-    expect(donorEventText({ ...about, kind: 'started', seq: 0 })).toBe(`job abababab started, for project ${fingerprint(project.id)}`);
+    expect(donorEventText({ ...about, kind: 'started', seq: 0 })).toBe(`job abababab started, for queen ${fingerprint(project.id)}`);
     expect(donorEventText({ ...about, kind: 'ended', seq: 1, status: 'failed', reason: 'agent_crashed', ran_ms: 2_500 })).toMatch(/follow-up 1\) failed in 2s: the agent crashed/);
-    expect(donorEventText({ ...about, kind: 'refused', reason: 'policy_kind' })).toMatch(/refused: the donor does not run/);
+    expect(donorEventText({ ...about, kind: 'refused', reason: 'policy_kind' })).toMatch(/refused: the worker does not run/);
   });
 });
 
@@ -131,7 +131,7 @@ describe('node view', () => {
     const shown = screen();
     expect(shown).toMatch(new RegExp(`${fingerprint(donorA.id)}  online, .* 0 free slot.*on [0-9a-f]{8}`));
     expect(shown).toContain(`${fingerprint(donorB.id)}  never seen`);
-    expect(shown).toContain('Running on donor');
+    expect(shown).toContain('Running on worker');
     expect(shown).toContain('has none of the agent CLIs');
     expect(shown).toMatch(/queued -> leased/);
     expect(shown).not.toMatch(/Summarise|reading notes|summary\.md/);

@@ -225,7 +225,7 @@ describe.each([
       expect(JSON.stringify(said.outcome) + said.output).not.toContain(TOKEN);
       const printed = await go('print base64');
       expect(printed.outcome).toMatchObject({ kind: 'exited', code: 0 });
-      expect(printed.output).toContain('my login: [secret of the donor]');
+      expect(printed.output).toContain('my login: [secret of the worker]');
       for (const text of forms) expect(printed.output).not.toContain(text);
     });
 

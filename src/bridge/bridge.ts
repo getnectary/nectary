@@ -42,7 +42,7 @@ import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, ty
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
 import { checkedLink, isMisshapen, manyLines, oneLine, said, saidWithin, shownNames } from './said.ts';
-import { asideCount, donorName, duration, explain, printable, reasonWords, sizeWords, timeWords } from './words.ts';
+import { asideCount, donorName, duration, explain, printable, reasonWords, shownName, sizeWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
   key: KeyPair;
@@ -338,7 +338,7 @@ export class Bridge {
   constructor(options: BridgeOptions) {
     if (options.donors.length === 0 && options.newDonors === undefined) {
       // None can come later either. (A job with none to take it is refused when it starts: see `allowed`.)
-      throw new NectaryError('bad_request', 'the bridge needs at least one accepted donor');
+      throw new NectaryError('bad_request', 'the bridge needs at least one accepted worker');
     }
     this.key = options.key;
     this.secrets = options.secrets;
@@ -390,7 +390,7 @@ export class Bridge {
   private allowed(deny: KeyId[]): KeyId[] {
     this.readDonors();
     if (this.donors.every((donor) => deny.includes(donor))) {
-      throw new NectaryError('bad_request', 'this project accepts no donor that may take the job');
+      throw new NectaryError('bad_request', 'this queen has no worker that may take the job');
     }
     return [...this.donors];
   }
@@ -430,7 +430,7 @@ export class Bridge {
     const accepted = (await this.workersWithin(this.callMs)).filter((worker) => !deny.includes(worker.donor));
     const without = run.context === undefined ? [] : accepted.filter((worker) => worker.context !== true).map(({ donor }) => donor);
     if (accepted.length > 0 && without.length === accepted.length) {
-      throw new NectaryError('bad_request', 'no donor this project accepts says that its agents get the context a job brings: it has never reached the node, or it or the node is of a version before that. Update them; or start the job with an empty context, its rules among the files and named in the instructions');
+      throw new NectaryError('bad_request', 'no worker of this queen says that its agents get the context a job brings: it has never reached the node, or it or the node is of a version before that. Update them; or start the job with an empty context, its rules among the files and named in the instructions');
     }
     if (model === undefined) return without;
     const workers = accepted.filter((worker) => worker.last_seen_ms !== null && !without.includes(worker.donor));
@@ -442,7 +442,7 @@ export class Bridge {
     const lacks = clis.filter(({ has }) => !has.some(({ models }) => models === undefined || models.includes(model)));
     if (workers.length === 0 || lacks.length < clis.length) return [...without, ...lacks.map(({ donor }) => donor)];
     const offered = Object.fromEntries(adapters.map((name) => [name, [...new Set(clis.flatMap(({ has }) => has.flatMap((cli) => (cli.name === name ? (cli.models ?? []) : []))))]]));
-    throw new NectaryError('bad_request', `no donor this project accepts has the model ${said(model, 128)} for ${adapters.join(', ')}. The models they say they have are under details.models`, { details: { models: offered } });
+    throw new NectaryError('bad_request', `no worker of this queen has the model ${said(model, 128)} for ${adapters.join(', ')}. The models they say they have are under details.models`, { details: { models: offered } });
   }
 
   /** Makes the job and notes it, before the node hears of it. */
@@ -841,7 +841,7 @@ export class Bridge {
     }, null);
     // Out of the call, which would ask again: a node that alters a file is told of at once.
     if (got !== null) return got;
-    throw new NectaryError('hash_mismatch', `the node's copy of ${file.name} is not what the donor signed`, { details: { name: file.name, sha256: file.sha256 } });
+    throw new NectaryError('hash_mismatch', `the node's copy of ${file.name} is not what the worker signed`, { details: { name: file.name, sha256: file.sha256 } });
   }
 
   /**
@@ -893,7 +893,7 @@ export class Bridge {
     }
     // A result past the first answers a follow-up: one nobody sent is a donor's own turn, and the highest seq would win.
     if (payload.seq > 0 && !this.sent(entry, payload.seq)) {
-      throw new NectaryError('hash_mismatch', `a result answers follow-up ${payload.seq} of the job, which this project never sent`);
+      throw new NectaryError('hash_mismatch', `a result answers follow-up ${payload.seq} of the job, which this queen never sent`);
     }
     // Every message of a job names the one before it: a result answers the follow-up sent with its seq.
     const sent = entry.followups.get(payload.seq);
@@ -901,7 +901,7 @@ export class Bridge {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another follow-up than the one sent');
     }
     if (!this.donors.includes(payload.donor) || entry.job.donors.deny.includes(payload.donor)) {
-      throw new NectaryError('bad_signature', `a result is signed by ${donorName(payload.donor)}, which this project does not accept`, {
+      throw new NectaryError('bad_signature', `a result is signed by ${donorName(payload.donor)}, which is no worker of this queen`, {
         details: { donor: payload.donor },
       });
     }
@@ -1122,11 +1122,12 @@ export class Bridge {
     const names = this.names();
     return this.donors.map((donor) => {
       const known = seen.find((worker) => worker.donor === donor);
-      const name = names[donor] === undefined ? donorName(donor) : `${said(names[donor], 40)}, ${donorName(donor)},`;
+      const field = names[donor] === undefined ? `donor ${fingerprint(donor)}` : `${said(names[donor], 40)}, donor ${fingerprint(donor)},`;
+      const name = shownName({ name: field });
       if (known === undefined) {
         return {
           donor,
-          name,
+          name: field,
           online: false,
           last_seen_ms: null,
           free_slots: 0,
@@ -1158,7 +1159,7 @@ export class Bridge {
         : `${name} is offline, last seen ${ago} ago.`;
       return {
         donor,
-        name,
+        name: field,
         online: known.online,
         last_seen_ms: known.last_seen_ms,
         free_slots: known.free_slots,
@@ -1188,7 +1189,7 @@ export class Bridge {
     const what = partly ? `${pause.adapter}, some of its models (in paused)` : pause.adapter;
     const none = partly ? 'no job for them' : `no ${pause.adapter} job`;
     if (pause.why === 'not_logged_in') {
-      return `${what}: not logged in on the donor, so it takes ${none} until someone logs it in and restarts the donor`;
+      return `${what}: not logged in on the worker, so it takes ${none} until someone logs it in and restarts the worker`;
     }
     const left = pause.until_ms === null ? '' : ` for another ${duration(Math.max(0, pause.until_ms - this.clock.nowMs()))}`;
     return `${what}: rate limited by its provider, so it takes ${none}${left}`;
@@ -1334,13 +1335,13 @@ export class Bridge {
       const head = jobHeadOf(job.envelope);
       if (gone.has(head.job_id)) return;
       if (head.project !== this.key.id || job.envelope.key !== this.key.id) {
-        throw new NectaryError('bad_request', `the journal holds job ${head.job_id} of another project`, {
+        throw new NectaryError('bad_request', `the journal holds job ${head.job_id} of another queen`, {
           details: { job_id: head.job_id, project: head.project },
         });
       }
       const { job: payload, sha256, refs } = openJob(job.envelope, this.secrets);
       if (payload.project !== this.key.id) {
-        throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another project`, {
+        throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another queen`, {
           details: { job_id: payload.job_id, project: payload.project },
         });
       }

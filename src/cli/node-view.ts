@@ -112,7 +112,7 @@ export interface NodeScreen {
 
 export function nodeLines(view: NodeScreen, height: number): Line[] {
   const { overview, now_ms: now, nameOf = fingerprint } = view;
-  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'brand' }, ...(view.door ?? []).map((text) => ({ text, style: 'wait' as const })), { text: '' }, { text: 'Donors', style: 'section' }];
+  const lines: Line[] = [{ text: `nectary node ${view.url}`, style: 'brand' }, ...(view.door ?? []).map((text) => ({ text, style: 'wait' as const })), { text: '' }, { text: 'Workers', style: 'section' }];
   if (overview.donors.length === 0) lines.push({ text: '  none admitted', style: 'dim' });
   for (const donor of overview.donors) {
     const name = `  ${nameOf(donor.donor)}`;
@@ -153,9 +153,9 @@ export function nodeEventText(project: KeyId, event: NodeEvent, nameOf: (key: Ke
     case 'state':
       return `${job} ${event.from} -> ${event.to}`;
     case 'stalled':
-      return `${job} stalled on donor ${nameOf(event.donor)}: nothing printed for ${duration(event.quiet_ms)}`;
+      return `${job} stalled on worker ${nameOf(event.donor)}: nothing printed for ${duration(event.quiet_ms)}`;
     case 'resumed':
-      return `${job} prints again on donor ${nameOf(event.donor)}`;
+      return `${job} prints again on worker ${nameOf(event.donor)}`;
   }
 }
 

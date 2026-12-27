@@ -9,16 +9,16 @@ import type { JobStatus, WaitReason } from '../node/index.ts';
 
 const WAIT_WORDS: Record<WaitReason, string> = {
   denied_by_job: 'is not one the job may go to (left out when it started, by its deny list or for lack of the model asked for)',
-  project_not_accepted: 'does not accept this project',
+  project_not_accepted: 'does not work for this queen',
   kind_not_offered: 'does not run this kind of job',
   no_such_adapter: 'has none of the agent CLIs the job asks for',
   sandbox_not_offered: 'does not offer the sandbox the job needs',
-  no_such_image: 'does not have the image the job needs (its owner can let this job name it, on that machine: nectary donor page, or nectary allow)',
-  setup_not_allowed: 'has not said yes to the setup the job brings (its owner reads it and says yes, on that machine: nectary donor page, or nectary allow), or runs none: workers says which under setup',
-  docker_not_given: 'gives the jobs of this project no Docker of their own (needs.docker): its owner can, in its policy; workers says which donors do under docker',
+  no_such_image: 'does not have the image the job needs (its owner can let this job name it, on that machine: nectary worker page, or nectary allow)',
+  setup_not_allowed: 'has not said yes to the setup the job brings (its owner reads it and says yes, on that machine: nectary worker page, or nectary allow), or runs none: workers says which under setup',
+  docker_not_given: 'gives the jobs of this queen no Docker of their own (needs.docker): its owner can, in its policy; workers says which workers do under docker',
   not_enough_resources: 'has not the hardware the job needs',
   over_limits: 'lets a job have less time, or send back less, than this one asks for',
-  host_not_allowed: 'does not let a job reach the hosts this one needs (its owner can let it, on that machine: nectary donor page, or nectary allow)',
+  host_not_allowed: 'does not let a job reach the hosts this one needs (its owner can let it, on that machine: nectary worker page, or nectary allow)',
   adapter_paused: 'has the agent CLI, or the model, the job asks for paused for now (rate limited or not logged in; workers says until when)',
   refused_before: 'already refused this job',
   offline: 'is offline',
@@ -27,26 +27,26 @@ const WAIT_WORDS: Record<WaitReason, string> = {
 };
 
 const REASON_WORDS: Record<SealedReason, string> = {
-  sealed_unreadable: 'the donor could not open the job: it was not sealed for it',
-  policy_project: 'the donor does not work for this project',
-  policy_kind: 'the donor does not run this kind of job for this project',
-  policy_adapter: 'the donor has none of the agent CLIs the job asks for, or not the model',
-  policy_image: 'the donor does not allow the image, or the setup the job brings, or what the setup made is over its limits',
-  policy_sandbox: 'the donor does not allow the sandbox the job needs for this project, or gives its jobs no Docker of their own',
-  policy_egress: 'the donor does not let a job reach the hosts this one needs',
-  policy_resources: 'the donor does not give a job the hardware this one needs',
-  policy_limits: 'the job asks for more time or output than the donor allows',
+  sealed_unreadable: 'the worker could not open the job: it was not sealed for it',
+  policy_project: 'the worker does not work for this queen',
+  policy_kind: 'the worker does not run this kind of job for this queen',
+  policy_adapter: 'the worker has none of the agent CLIs the job asks for, or not the model',
+  policy_image: 'the worker does not allow the image, or the setup the job brings, or what the setup made is over its limits',
+  policy_sandbox: 'the worker does not allow the sandbox the job needs for this queen, or gives its jobs no Docker of their own',
+  policy_egress: 'the worker does not let a job reach the hosts this one needs',
+  policy_resources: 'the worker does not give a job the hardware this one needs',
+  policy_limits: 'the job asks for more time or output than the worker allows',
   input_fetch_failed: 'an input could not be fetched',
   input_hash_mismatch: 'an input did not match its hash',
   agent_crashed: 'the agent crashed or exited with an error',
   agent_no_output: 'the agent ended with no message and no files',
   command_exit_nonzero: 'the command exited with an error',
   out_too_large: 'out/ was over the size limit, so no files came back',
-  secret_in_output: 'the output held a secret of the donor, so it was not sent',
-  cli_not_logged_in: 'the agent CLI on the donor is not logged in',
-  provider_rate_limited: 'the model provider rate-limited the donor',
+  secret_in_output: 'the output held a secret of the worker, so it was not sent',
+  cli_not_logged_in: 'the agent CLI on the worker is not logged in',
+  provider_rate_limited: 'the model provider rate-limited the worker',
   cancelled: 'it was cancelled',
-  donor_error: 'the donor failed on its side',
+  donor_error: 'the worker failed on its side',
   wall_time: 'it ran past its time limit (max_wall_s)',
 };
 
@@ -66,11 +66,16 @@ export function timeWords(result: Pick<Result, 'timings' | 'started_at_ms' | 'fi
     .filter((part): part is [number, string] => typeof part[0] === 'number' && part[0] > 0)
     .map(([ms, what]) => `${duration(ms)} ${what}`);
   if (parts.length === 0) return '';
-  return `Took ${duration(result.finished_at_ms - result.started_at_ms)} on the donor: ${parts.join(', ')}.`;
+  return `Took ${duration(result.finished_at_ms - result.started_at_ms)} on the worker: ${parts.join(', ')}.`;
 }
 
 export function donorName(donor: KeyId): string {
-  return `donor ${fingerprint(donor)}`;
+  return `worker ${fingerprint(donor)}`;
+}
+
+/** The `name` of a worker for a person. As it is in the answer, programs take it apart, and it says `donor`. */
+export function shownName({ name }: { name: string }): string {
+  return name.replace(/(^|, )donor ([0-9a-f]{12},?)$/, '$1worker $2');
 }
 
 /** A line of a job's output, made safe to show: it may not move the cursor or recolour the terminal. */
@@ -134,11 +139,11 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
     case 'queued':
       return queued(status, since);
     case 'leased': {
-      const who = status.worker === undefined ? 'a donor' : donorName(status.worker.donor);
+      const who = status.worker === undefined ? 'a worker' : donorName(status.worker.donor);
       // A donor holding the job before it starts says why in its tail (a rate-limited CLI, say).
       const said = other((status.worker?.progress?.tail ?? '').trim().split('\n').at(-1)?.replace(/^nectary: /, '') ?? '');
       if (said === '') return { summary: `Taken by ${who} ${since} ago; the work has not started yet.`, reason: 'starting' };
-      return { summary: `Taken by ${who} ${since} ago; the work has not started yet. The donor says why under donor_said.`, reason: 'starting', donor_said: said };
+      return { summary: `Taken by ${who} ${since} ago; the work has not started yet. The worker says why under donor_said.`, reason: 'starting', donor_said: said };
     }
     case 'running':
       return running(status, since);
@@ -155,12 +160,12 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
     case 'lost':
       return {
         summary:
-          `Lost ${since} ago: its donor stopped answering or overran the time limit, and no attempts were left. ` +
+          `Lost ${since} ago: its worker stopped answering or overran the time limit, and no attempts were left. ` +
           'A result may still arrive late.',
         reason: 'donor_lost',
       };
     case 'expired':
-      return { summary: `Expired ${since} ago: no donor took it before its expiry.`, reason: 'expired' };
+      return { summary: `Expired ${since} ago: no worker took it before its expiry.`, reason: 'expired' };
     case 'cancelled':
       return { summary: `Cancelled ${since} ago.`, reason: 'cancelled' };
     case 'closed':
@@ -202,7 +207,7 @@ function queued(status: JobStatus, since: string): Explained {
   const waiting = status.waiting;
   if (waiting === undefined || waiting.donors.length === 0) {
     return {
-      summary: `Queued for ${since}. No donor that accepts this project has been seen yet.`,
+      summary: `Queued for ${since}. No worker of this queen has been seen yet.`,
       reason: 'no_donor_seen',
     };
   }
@@ -212,7 +217,7 @@ function queued(status: JobStatus, since: string): Explained {
   const said = lacks.length === 0 ? {} : { node_said: other(lacks.join('; ')) };
   if (waiting.runnable_by === 0) {
     return {
-      summary: `Queued for ${since}, and no known donor can ever run it as things stand: ${each}.`,
+      summary: `Queued for ${since}, and no known worker can ever run it as things stand: ${each}.`,
       reason: 'no_donor_can_run',
       ...said,
     };
@@ -224,7 +229,7 @@ function queued(status: JobStatus, since: string): Explained {
     const others = waiting.donors.filter((donor) => donor.donor !== kept);
     const rest = others.length === 0 ? '' : ` The others: ${others.map((donor) => `${donorName(donor.donor)} ${donor.reason === 'ready' ? 'is ready to take it then' : waitWords(donor)}`).join('; ')}.`;
     return {
-      summary: `Queued for ${since}. ${donorName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any donor may take it.${rest}`,
+      summary: `Queued for ${since}. ${donorName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any worker may take it.${rest}`,
       reason: 'kept_for_donor',
       ...said,
     };
@@ -241,7 +246,7 @@ function running(status: JobStatus, since: string): Explained {
   const before = /(?:^|\n)nectary: (fetching inputs|pulling image [^\n]*)\n?$/.exec(worker.progress?.tail ?? '')?.[1];
   // Which image, and how far: the donor's text. That it is pulling one: the bridge's.
   const pulling = before !== undefined && before !== 'fetching inputs';
-  const doing = pulling ? 'pulling an image (the donor says which under donor_said)' : before;
+  const doing = pulling ? 'pulling an image (the worker says which under donor_said)' : before;
   const parts = [before === undefined ? `Running on ${donorName(worker.donor)} for ${since}` : `Getting ready on ${donorName(worker.donor)} for ${since}: ${doing}; the work has not started yet`];
   const said = pulling ? { donor_said: other(before) } : {};
   if (worker.quiet_ms !== undefined) parts.push(`last output ${duration(worker.quiet_ms)} ago`);
@@ -286,7 +291,7 @@ function failed(status: JobStatus, last: ReadResult | null, badResult: string | 
   const folder = folderWords(status, last);
   if (last === null || last.reason === undefined) return { summary: `Failed ${since} ago.${folder}`, reason: 'failed' };
   const message = other(last.message.trim().split('\n').at(-1) ?? '');
-  const verb = last.status === 'refused' ? 'Refused by every donor that tried' : 'Failed';
+  const verb = last.status === 'refused' ? 'Refused by every worker that tried' : 'Failed';
   const summary = `${verb} ${since} ago on ${donorName(last.donor)}: ${reasonWords(last.reason)}.`;
   if (message === '') return { summary: `${summary}${folder}`, reason: last.reason };
   return { summary: `${summary} Its last words are under donor_said.${folder}`, reason: last.reason, donor_said: message };

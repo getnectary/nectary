@@ -1,29 +1,28 @@
 # Nectary
 
 Hand the heavy work of your coding agent to machines you already have and trust, and get the result back: a task for another
-agent (Claude Code, Codex, Kimi, Gemini CLI, OpenCode, Qwen Code) with the login that machine already has, or a command in a container. The project's own check
-runs there too, tests that need `docker compose` included, so nobody runs it again on the laptop.
-
-![The page of the machine that sends work: which machines work for it, its jobs, and what the one that runs last printed](docs/images/jobs.png)
+agent (Claude Code, Codex, Kimi, Gemini CLI, OpenCode, Qwen Code) with the login that machine already has, or a command in a container. The whole check of
+your code runs there too, tests that need `docker compose` included, so nobody runs it again on the laptop.
 
 Files go in, what the job leaves in `out/` comes back. The job goes on while your laptop is closed, and at any moment you can
 ask what it is doing, why, and since when.
 
-**Early.** It is one person's project and has run on two machines. Nobody from outside has audited it. Read
+**Early.** It is one person's work and has run on two machines. Nobody from outside has audited it. Read
 [Who it is not for](#who-it-is-not-for) before you let anybody in.
 
 ## The pieces
 
 ```
- your agent or your terminal          the node                    a donor
+ a queen                              the node                    a worker
  signs and seals each job     ──▶     keeps jobs and results ◀──  asks for work, runs it in Docker,
  checks what comes back       ◀──     cannot read them       ──▶  signs what it sends back
 ```
 
-- **The node** is a program you run, on your machine or on a server. There is no service of ours and no account.
-- **A donor** is a machine that lends itself, to the projects it names and within the limits it sets.
-- **The queen** is whoever gives the work: your agent, through MCP, or you, with `nectary jobs`. The pages call it "one that
-  sends work".
+- **Queen:** the machine that sends work, where your agent (through MCP) or you (with `nectary jobs`) give the work. She is known by the key
+  that signs her jobs.
+- **Worker:** a machine that runs jobs. It decides for itself: it works for the queens its owner names, within the limits its owner
+  sets.
+- **Node:** the program between them, which you run on your machine or on a server. There is no service of ours and no account.
 
 Each word, and the states a job goes through: [docs/concepts.md](docs/concepts.md).
 
@@ -53,25 +52,34 @@ docker logs nectary      # the code that the first visit asks for
 ```
 
 Open `https://<address of that machine>:7443`, or `https://localhost:7443` if there is one machine alone. The browser warns once, since
-nobody but the node vouches for its certificate: go on. Give the code and set a password. From then on the node is run from there.
+nobody but the node vouches for its certificate: go on. Give the code and set a password. From then on the node is run from there:
+that page is the one panel of it all, with the jobs of every queen as far as the node knows them, the workers, the queens, and who
+may connect.
 
-![The page of the node: who sends work, who lends itself, and the buttons that add a machine](docs/images/node.png)
+![The page of the node: queens, workers, and the buttons that add one](docs/images/node.png)
 
-### 2. The machine you work on
+### 2. The queen: the machine you work on
 
-On that page, **+ One that sends work** gives a line. Paste it in a terminal of the machine where you, or your agent, work. It puts
-Nectary there, gives Claude Code the tools if it is there, and opens the page of your jobs, `http://127.0.0.1:7077`.
+On that page, **+ A queen** gives a line. Paste it in a terminal of the machine where you, or your agent, work. It puts
+Nectary there and gives Claude Code the tools if it is there. From then on `nectary top` shows the queen in a terminal: her node,
+her workers, and each job with what it prints.
 
-### 3. A machine that lends itself
+### 3. A worker
 
-On the page of your jobs, **+ A machine that lends itself** asks what it may run, and gives the line for it. Paste it there. Its
-jobs run in Docker; if it has none, tick *Commands on the machine itself*. Within seconds your page shows it as ready.
+On the queen's machine, press `i` in `nectary top`, or make the line for the worker with:
+
+```sh
+nectary invite worker <name>
+```
+
+Paste it on the machine that is to run jobs. They run in Docker; if it has none, add `--host` at the end of the line, and they run
+directly on that machine. Within seconds `nectary top` shows it.
 
 ### 4. The first job
 
 Ask your agent for it:
 
-> Run the tests of this project on the other machine, with nectary.
+> Run the tests of this repository on the other machine, with nectary.
 
 Or send it yourself, from a terminal:
 
@@ -84,19 +92,19 @@ nectary jobs --help         # files, images, hosts, limits
 
 Every word and flag of it: [docs/sending-jobs.md](docs/sending-jobs.md).
 
-The page shows it from start to end. The first jobs run in a small image; a bigger one, with compilers, git and Python, is built on
+`nectary top` shows it from start to end. The first jobs run in a small image; a bigger one, with compilers, git and Python, is built on
 that machine meanwhile: some minutes, and 1.7 GB of its disk.
 
 ### When a job asks for more
 
-A donor gives a job no network and no image but its own, unless its owner says so. A job that needs more waits, and says for what. On
-the donor, `nectary donor page` shows it to its owner, who lets that job alone or all that come like it
+A worker gives a job no network and no image but its own, unless its owner says so. A job that needs more waits, and says for what. On
+the worker, `nectary worker page` shows it to its owner, who lets that job alone or all that come like it
 ([docs/policy.md](docs/policy.md#when-a-job-asks-for-more)):
 
-![The page of a donor: two jobs wait for its owner to say yes, one to a host and one to a script that installs what it needs](docs/images/approve.png)
+![The page of a worker: two jobs wait for its owner to say yes, one to a host and one to a script that installs what it needs](docs/images/approve.png)
 
-Among people who trust each other, one switch does away with the asking: `"auto": true` in a donor's policy, or `--auto` on
-its line, and every queen it works for gets what her jobs ask for. It gives them that machine: read
+Among people who trust each other, one switch does away with the asking: `"auto": true` in a worker's policy, or `--auto` on
+its line, and every queen it works for gets what her jobs ask for. It gives her that machine: read
 [what it opens](docs/policy.md#auto-for-people-you-trust) first.
 
 ### What a job can ask for
@@ -106,40 +114,43 @@ In `--needs`, or `needs` from your agent ([all of them](docs/sending-jobs.md)):
 - `egress`: the hosts it reaches, and no other.
 - `image` and `setup`: its own environment, an image pinned by digest and a script that installs what it lacks.
 - `caches`: folders it finds again as the last job left them, so that dependencies are downloaded once.
-- `docker`: a Docker of its own, to start the containers its tests need, where the donor gives one.
+- `docker`: a Docker of its own, to start the containers its tests need, where the worker gives one.
 
-A donor keeps its machine from going to sleep while a job runs on it, and lets it sleep after.
+A worker keeps its machine from going to sleep while a job runs on it, and lets it sleep after.
 
 ### And then
 
-- `nectary queen` opens the page of your jobs; `nectary donor start`, `stop` and `status` are for a machine that lends itself. After a
-  restart, a donor waits for its owner to start it.
+- `nectary worker start`, `stop` and `status` are for a worker. After a restart it waits for its owner to start it.
+- The queen has a page too, on her own machine: `nectary queen` opens it, at `http://127.0.0.1:7077`. It shows her workers and her jobs,
+  and has a form that makes the line of a worker:
+
+  ![The page of a queen: which workers she has, her jobs, and what the one that runs last printed](docs/images/jobs.png)
 - With no Docker for the node: `npm install -g @getnectary/cli`, with Node 24 or newer, and
   `nectary node --listen <address>:7443`. `nectary try` works there too. Every way to install, what is written where, and how to
   take it out: [docs/install.md](docs/install.md).
 - Every button has its command: `nectary --help`.
 - Several machines, one with no screen, letting machines in by hand: [docs/office.md](docs/office.md). The node in a container, behind a
   proxy, a newer version: [docs/node-image.md](docs/node-image.md). Its certificate: [docs/own-certificate.md](docs/own-certificate.md).
-- What a machine lends, field by field: [docs/policy.md](docs/policy.md).
+- What a worker allows, field by field: [docs/policy.md](docs/policy.md).
 - Something does not work: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## From Claude Code, or any agent that speaks MCP
 
-The line of the machine you work on adds the tools to Claude Code, and prints the one that starts them for any other agent. After
+The line of a queen adds the tools to Claude Code, and prints the one that starts them for any other agent. After
 that, ask for it in your own words:
 
 > Build this on the Linux machine with nectary, and bring me the binary.
 
 The agent starts the job, follows it, and reads the result with the same calls as above. It decides what to do with what
-comes back: nothing is applied to your project by itself. The tools, one by one, and how to give them to another agent:
+comes back: nothing is applied to your code by itself. The tools, one by one, and how to give them to another agent:
 [docs/mcp.md](docs/mcp.md).
 
 Two recipes, with what to look out for: [a long build](docs/recipes/long-build.md) and
-[a project's tests](docs/recipes/project-tests.md).
+[a repository's tests](docs/recipes/project-tests.md).
 
 ## Jobs for an agent
 
-A donor can lend its agent CLI too, with the login it already has: tick it when you make its line. Then:
+A worker can give its agent CLI too, with the login it already has: add `--agent claude` at the end of its line. Then:
 
 ```sh
 nectary jobs start --agent claude --instructions task.md --context AGENTS.md --file src
@@ -157,44 +168,44 @@ is to work by goes in `--context`, or `context` from your own agent, which has t
 `status` says what a job brought. A file imported by another (`@other.md`) goes only if you name it, and there are no MCP servers
 there. Pass only what you would follow yourself: the agent takes it as its own rules.
 
-It runs in a container where the donor has an image that carries the CLI: [docs/agent-image.md](docs/agent-image.md). Without
+It runs in a container where the worker has an image that carries the CLI: [docs/agent-image.md](docs/agent-image.md). Without
 one it needs `--needs '{"sandbox":"host"}'`, which means what it says: that agent runs directly on the machine, as the user who
-started the donor. Which models a donor offers: [docs/models.md](docs/models.md).
+started the worker. Which models a worker offers: [docs/models.md](docs/models.md).
 What a login may be used for is between its owner and the provider.
 
 ## Documentation
 
-[docs/README.md](docs/README.md) lists every page: concepts, install, sending work, lending a machine, running a node, security,
+[docs/README.md](docs/README.md) lists every page: concepts, install, sending work, a worker and what it allows, running a node, security,
 trouble, questions and recipes.
 
 ## Who it is not for
 
 **Strangers.** Let in only people and machines you know. Nectary is made for a few that trust each other.
 
-**What a donor risks.** It runs what others send.
+**What a worker risks.** It runs what others send.
 - A job in Docker sees its own folder and nothing else of your disk, with no capabilities, no network but the hosts that both
   the job and your policy name, and limits of CPU, memory and time. Docker is not a wall against someone who sets out to break it.
 - A job on `host` can do whatever your user can. It is off unless its line says so.
 - A job given a Docker of its own can too: the daemon that starts its containers is privileged. It is off unless your policy says
-  `docker` for that project, or `auto`, which gives it to every project you work for, with any image, host and setup besides.
+  `docker` for that queen, or `auto`, which gives it to every queen you work for, with any image, host and setup besides.
 - An agent reads text that other people wrote, and may follow it.
 
-**What the node gives.** To be let in gives access to the node and nothing else. Who works for whom is between a donor and
-whoever sends it work: the line that joins them is made by the one and pasted on the other, and carries a secret that the node
+**What the node gives.** To be let in gives access to the node and nothing else. Who works for whom is between a worker and
+its queen: the line that joins them is made by her and pasted on the worker, and carries a secret that the node
 never sees. So somebody who breaks into the node can lose or delay
-jobs, but has no way to read one, to give one to your donors, or to put in a donor of their own. What to look after is the key
-of whoever sends work, in `~/.nectary/project`: with it, one can run on your donors what their policies allow.
+jobs, but has no way to read one, to give one to your workers, or to put in a worker of their own. What to look after is the
+queen's key, in `~/.nectary/project`: with it, one can run on your workers what their policies allow.
 
 That holds while a machine is set up, too, when its line comes from your own machine: the line names the program by its sum, the
 program is the one your machine runs, and the node only carries it. The one line that is the node's own word is the one its page
-gives, for a machine that sends work. So with a node that somebody else runs, install that first machine from npm and join with the
+gives, for a queen. So with a node that somebody else runs, install that first machine from npm and join with the
 code alone: [docs/security.md](docs/security.md#what-each-can-do-when-it-goes-bad).
 
-**What a project risks.** The donor reads all you send it, and can answer whatever it wants. Its signature says who did
+**What a queen risks.** The worker reads all you send it, and can answer whatever it wants. Its signature says who did
 the work, not that the work is good. Look at a result before you use it.
 
 **What the node sees.** Not your instructions, commands, files, their names, output or results: they are sealed between
-you and the donors you accepted. It does see who works for whom, when, how long, how big, which agent CLI, the image, the setup,
+you and the workers you accepted. It does see who works for whom, when, how long, how big, which agent CLI, the image, the setup,
 resources and hosts a job asks for, and how it ended. It can lose or delay a job; it cannot make one up or change one.
 
 All of this as a reference, with what each party can do when it goes bad: [docs/security.md](docs/security.md).
@@ -206,7 +217,7 @@ CPython 3.13.1 with PGO and LTO, in the `gcc` 14 image, started from a laptop:
 | where | time |
 |---|---|
 | the laptop: a Mac, arm64, Docker with 11 cores and 8 GB | 1249 s |
-| a donor: Linux, amd64, 20 cores | 425 s |
+| a worker: Linux, amd64, 20 cores | 425 s |
 
 Two different machines, one run each. It says what a bigger machine nearby is worth, not how fast Nectary is. What Nectary itself
 adds: an empty job took about a second from start to result on the same network.
@@ -218,7 +229,7 @@ adds: an empty job took about a second from start to result on the same network.
 - A node reached through a tunnel service such as cloudflared or ngrok.
 - More people than one: every machine so far belonged to whoever wrote this.
 - A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Testcontainers, rootless Docker and
-  Podman on the donor.
+  Podman on the worker.
 - Gemini CLI with a real account, and OpenCode and Qwen Code beyond one provider: what a provider says when a limit is hit is
   from their source ([docs/agent-clis.md](docs/agent-clis.md)).
 - The public line that installs with no node ([docs/install.md](docs/install.md#the-public-line)): it has no address yet.

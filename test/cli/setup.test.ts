@@ -50,13 +50,13 @@ describe('from nothing to a job', () => {
     // Said once, before its first job, by the name it was invited by: the job that finds it does not go to it.
     const found = run('start', '--', 'echo', 'hello');
     expect(found.code).not.toBe(0);
-    expect(found.err).toMatch(/New since: linux, donor \w{12}, joined with invitation/);
+    expect(found.err).toMatch(/New since: linux, worker \w{12}, joined with invitation/);
     const started = run('start', '--', 'echo', 'hello');
     expect(started.code, started.err).toBe(0);
     expect(started.err).not.toContain('linux');
     const workers = run('workers');
     expect(workers.err).not.toContain('new:');
-    expect(workers.out).toMatch(/^linux, donor \w{12}, is online/);
+    expect(workers.out).toMatch(/^linux, worker \w{12}, is online/);
     const id = started.out.trim();
     const waited = run('wait', id, '--max-s', '30');
     expect(waited.code, waited.out + waited.err).toBe(0);
@@ -77,7 +77,7 @@ describe('from nothing to a job', () => {
     const cwd = folder();
     expect(nectary(home, ['bridge'], { cwd })).toMatchObject({ code: 2, err: expect.stringContaining('nectary init') });
     nectary(home, ['init']);
-    expect(nectary(home, ['bridge'], { cwd })).toMatchObject({ code: 0, err: expect.stringContaining('nectary bridge for project') });
+    expect(nectary(home, ['bridge'], { cwd })).toMatchObject({ code: 0, err: expect.stringContaining('nectary bridge for queen') });
   });
 });
 
@@ -159,7 +159,7 @@ describe('a node that made its own certificate', () => {
 
     const lending = await up(worker, ['connect', url, 'linux', '--for', 'laptop', '--yes', '--host', '--no-start'], /waiting/);
     expect(nectary(house, ['node', 'show']).out).toContain('to work for laptop');
-    expect(nectary(house, ['node', 'let-in', 'linux']).out).toContain('donor linux');
+    expect(nectary(house, ['node', 'let-in', 'linux']).out).toContain('worker linux');
     await expect.poll(() => lending.said(), { timeout: 15_000 }).toMatch(/nectary accept \w{12} --name linux/);
     const donor = /nectary accept (\w{12})/.exec(lending.said())![1]!;
     expect(lending.said()).toContain(`laptop is the queen with the key ${queen}`);
@@ -168,12 +168,12 @@ describe('a node that made its own certificate', () => {
 
     // Its word alone gets it no job: the queen is told who asks, and takes it by the key that machine printed.
     const jobs = (...args: string[]) => nectary(laptop, ['jobs', ...args]);
-    await expect.poll(() => jobs('workers').err, { timeout: 10_000 }).toContain(`asks to work for you: donor ${donor}`);
+    await expect.poll(() => jobs('workers').err, { timeout: 10_000 }).toContain(`asks to work for you: worker ${donor}`);
     expect(jobs('start', '--', 'echo', 'hello').code).not.toBe(0);
     expect(nectary(laptop, ['accept', 'ffffff'])).toMatchObject({ code: 2, err: expect.stringContaining('says at the node that it works for you') });
-    expect(nectary(laptop, ['accept', donor, '--name', 'linux']).out).toContain(`accepted linux, donor ${donor}`);
+    expect(nectary(laptop, ['accept', donor, '--name', 'linux']).out).toContain(`accepted linux, worker ${donor}`);
     expect(nectary(laptop, ['accept', donor, '--name', 'linux']).code).toBe(0);
-    expect(jobs('workers')).toMatchObject({ out: expect.stringMatching(/^linux, donor \w{12}, is online/), err: expect.not.stringContaining('asks to work') });
+    expect(jobs('workers')).toMatchObject({ out: expect.stringMatching(/^linux, worker \w{12}, is online/), err: expect.not.stringContaining('asks to work') });
     const id = jobs('start', '--', 'echo', 'hello').out.trim();
     expect(jobs('wait', id, '--max-s', '30').code).toBe(0);
 
@@ -292,7 +292,7 @@ describe('a node run from its page', () => {
     const enter = () => fetch(`${json(page).url}/enter`, { method: 'POST', body: JSON.stringify({ ticket: new URL(address).hash.slice(1) }) });
     expect([await (await enter()).json(), (await enter()).status]).toEqual([{ token }, 401]);
     expect(statSync(page).mode & 0o077).toBe(0);
-    await expect.poll(() => node.said()).toContain(`blocked from the page: donor`);
+    await expect.poll(() => node.said()).toContain(`blocked from the page: worker`);
     expect(node.said()).not.toContain(token);
     const { token: unused } = readCode(codeIn(invite().out));
     // Kept, so an address its owner saved is still good after a restart; port 0 aside.
@@ -365,6 +365,20 @@ describe('invite', () => {
     expect(json(join(home, 'project', 'bridge.json')).node).toBe('http://127.0.0.1:7070');
   });
 
+  it.each(['worker', 'donor'])('invite %s: gives the line of a worker, which joins as one', (word) => {
+    const home = folder();
+    nectary(home, ['init']);
+    const said = nectary(home, ['invite', word, 'linux']);
+    expect(said.code, said.err).toBe(0);
+    const code = readCode(codeIn(said.out));
+    expect(code.project).toBe(keyIn(nectary(home, ['init']).out));
+    const worker = folder();
+    const joined = nectary(worker, ['join', codeIn(said.out), '--host', '--no-start']);
+    expect(joined.code, joined.err).toBe(0);
+    expect(Object.keys(json(join(worker, 'donor', 'policy.json')).projects)).toEqual([code.project]);
+    expect(nectary(home, ['invite', word, '--take-back', 'ffff'])).toMatchObject({ code: 2, err: expect.stringContaining('no one invitation of this queen begins with ffff') });
+  }, 30_000);
+
   it('a code that is cut, changed, or names a node in the clear is refused', () => {
     const code = writeCode({ node: 'https://node.example', project: PROJECT });
     expect(readCode(code)).toEqual({ node: 'https://node.example', project: PROJECT });
@@ -427,7 +441,7 @@ describe('join', () => {
   it('with --auto turns the one switch on and writes nothing more for the project, and again is the same', () => {
     const home = folder();
     const said = nectary(home, ['join', code, '--no-start', '--auto'], { docker: true });
-    expect(said).toMatchObject({ code: 0, out: expect.stringContaining('auto: every project it works for gets what its jobs ask for') });
+    expect(said).toMatchObject({ code: 0, out: expect.stringContaining('auto: every queen it works for gets what her jobs ask for') });
     const written = policyOf(home);
     expect(written).toMatchObject({ auto: true, projects: { [PROJECT]: { kinds: ['command'], sandboxes: ['docker'] } } });
     expect(parsePolicy(written).projects[PROJECT]).toMatchObject({ images: 'any', setups: 'any', egress: 'any', docker: true, agent_tools: ['Bash'] });

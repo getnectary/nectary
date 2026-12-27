@@ -23,9 +23,11 @@ export const STILL_EVERY_MS = 60_000;
 
 export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
 
+queen: the machine that sends work, this one. worker: a machine that runs jobs. node: what hands them on between the two
+
   start --agent <cli>[,<cli>] --instructions <file|-> [--model <name>]   start an agent job
-                                      a model by a name that workers shows; without it, the first of the donor's
-        --context <from>[=<to>]  what the agent is to work by (repeatable): the project's rules, such as AGENTS.md, or
+                                      a model by a name that workers shows; without it, the first of the worker's
+        --context <from>[=<to>]  what the agent is to work by (repeatable): the rules of the repository, such as AGENTS.md, or
                                the folder of a skill. It loads none by itself, not even those among the files
   start [flags] -- <command> [args]                                    start a command job
         --file <from>[=<to>]   pass a file or folder (repeatable); the last = splits, so a name
@@ -44,18 +46,19 @@ export const COMMANDS_HELP = `Usage: node src/cli/jobs.ts <command> [flags]
         --to is any path you can write, but in --dir or the key's file; never through a link
         --force                replace the file at --to; without it, one that is there is kept
   send <job> --instructions <file|->  more instructions for an agent job that ended, done or failed: it goes on in
-                               the folder it left, while its donor keeps it (status says until when), else in a new job
+                               the folder it left, while its worker keeps it (status says until when), else in a new job
   stop <job> [--reason <text>]        cancel it
-  close <job>                         done with it: the node may delete its results, and its donor drops its folder
-  workers                             the donors and what they offer
+  close <job>                         done with it: the node may delete its results, and its worker drops its folder
+  workers                             the workers and what they offer
   open                                every job that waits or runs, and its last line
   aside                               entries of the journal the bridge could not check, and why
   aside --remove <id>|--all           take them out of the journal for good
   line                                those that are open in a few words, for a status line; nothing when none is
   page                                opens the page of the jobs of this machine, as nectary queen does
-        --port <n>             one for this project alone, until the command is stopped
+        --port <n>             for the jobs of this folder's queen alone, until the command is stopped
 
-Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --donor <id>, --key <file>
+Every command: --json (what the MCP tool answers), --dir <.nectary>, --node <url>, --worker <id>, --key <file>
+(--donor, the word before, is still taken for --worker)
 wait exits 0 done, 1 failed, 3 lost, 4 expired, 5 cancelled, 6 closed, 7 still going after --max-s; 2 is an error
 `;
 
@@ -171,7 +174,7 @@ export async function runCommand(bridge: BridgeCalls, words: string[], flags: Co
       case 'send': {
         expect(args, ['job']);
         const answer = await call<SendAnswer>('send', { job_id: args[0], text: await instructions(flags, io) });
-        return show(answer, (value) => `${value.job_id}${value.restarted ? '  (its donor was gone: a new job carries on)' : ''}\n`);
+        return show(answer, (value) => `${value.job_id}${value.restarted ? '  (its worker was gone: a new job carries on)' : ''}\n`);
       }
       case 'stop': {
         expect(args, ['job']);
@@ -185,9 +188,9 @@ export async function runCommand(bridge: BridgeCalls, words: string[], flags: Co
         expect(args, []);
         const listed = await call<{ joined?: string[]; asking?: Array<{ key: string; online: boolean; accept: string }>; workers: WorkerView[] }>('workers', {});
         if (!json) io.err(joinedWords(listed.joined));
-        if (!json) io.err((listed.asking ?? []).map((one) => `asks to work for you: donor ${oneLine(one.key)}${one.online ? '' : ', offline now'}. If it is the key that machine printed: ${oneLine(one.accept)}\n`).join(''));
+        if (!json) io.err((listed.asking ?? []).map((one) => `asks to work for you: worker ${oneLine(one.key)}${one.online ? '' : ', offline now'}. If it is the key that machine printed: ${oneLine(one.accept)}\n`).join(''));
         return show(listed, (value) =>
-          io.face !== undefined ? value.workers.map((worker) => io.face!.worker(worker)).join('\n') : value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the donor says: ${oneLine(worker.donor_said)}\n`}`).join(''),
+          io.face !== undefined ? value.workers.map((worker) => io.face!.worker(worker)).join('\n') : value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the worker says: ${oneLine(worker.donor_said)}\n`}`).join(''),
         );
       }
       case 'open': {
@@ -442,7 +445,7 @@ function viewWords(view: JobView, face?: Face): string {
 /** What others wrote about the job, each named for who wrote it. */
 function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string, face?: Face): string {
   const dim = (text: string): string => face?.dim(text) ?? text;
-  const donor = view.donor_said === undefined ? '' : `  ${dim(`the donor says: ${oneLine(view.donor_said)}`)}${end}`;
+  const donor = view.donor_said === undefined ? '' : `  ${dim(`the worker says: ${oneLine(view.donor_said)}`)}${end}`;
   const node = view.node_said === undefined ? '' : `  ${dim(`the node says: ${oneLine(view.node_said)}`)}${end}`;
   return `${donor}${node}`;
 }

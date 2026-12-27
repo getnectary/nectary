@@ -365,7 +365,7 @@ describe('a job that asks for more time or output than a donor allows', () => {
     const { lease_id } = node.leases.claim(donorA.id, 'a', offer()).lease!;
     node.leases.result(lease_id, sealed('result', doneResult(donorA, job, { status: 'refused', reason: 'policy_limits', files: [] }), donorA));
     expect(node.jobs.status(project.id, job.job_id).waiting!.donors).toEqual([{ donor: donorA.id, reason: 'refused_before', refused: 'policy_limits', last_seen_ms: T0 }]);
-    expect(explain(node.jobs.status(project.id, job.job_id), null, null).summary).toMatch(/already refused this job: the job asks for more time or output than the donor allows\.$/);
+    expect(explain(node.jobs.status(project.id, job.job_id), null, null).summary).toMatch(/already refused this job: the job asks for more time or output than the worker allows\.$/);
   });
 });
 

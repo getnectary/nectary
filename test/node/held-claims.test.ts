@@ -284,7 +284,7 @@ describe('a store that fails while claims are held', () => {
     };
     await w.now();
     w.store.getJob = getJob;
-    expect(w.problems).toEqual(['looking for a donor that waits for a job: disk gone']);
+    expect(w.problems).toEqual(['looking for a worker that waits for a job: disk gone']);
     await w.clock.advanceAsync(WAIT_MS);
     expect(call.reply).toEqual(NOTHING);
   });

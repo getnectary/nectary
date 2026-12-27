@@ -10,7 +10,7 @@
 
 import { basename, dirname } from 'node:path';
 import { z } from 'zod';
-import { donorName, errorWords, keptFor, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
+import { donorName, errorWords, keptFor, shownName, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
 import { LocalPage, NAME, pageJson, type Tickets } from '../node/index.ts';
 import type { Clock } from '../ports.ts';
 import { asNectaryError, isSettled, NectaryError, type Job, type JobState, type KeyId } from '../protocol/index.ts';
@@ -155,7 +155,7 @@ export class QueenView {
 
   of(id: string): PageProject {
     for (const one of this.projects.all()) if ('bridge' in one && one.id === id) return one;
-    throw new NectaryError('not_found', 'no such project on this machine', { details: { project: id } });
+    throw new NectaryError('not_found', 'no such queen on this machine', { details: { project: id } });
   }
 
   private async project({ dir, id, node, bridge, takeIn, lines }: PageProject): Promise<ProjectRow> {
@@ -193,13 +193,14 @@ const nameOf = (dir: string): string => (basename(dir) === DEFAULT_DIR ? dirname
 function donorRow({ donor, name, online, last_seen_ms, free_slots, kinds, adapters }: WorkerView): DonorRow {
   const runs = [...(kinds.includes('command') ? ['commands'] : []), ...adapters].join(', ');
   const key = donorName(donor);
-  const called = name.endsWith(`, ${key},`) ? name.slice(0, -key.length - 3) : name;
+  const shown = shownName({ name });
+  const called = shown.endsWith(`, ${key},`) ? shown.slice(0, -key.length - 3) : shown;
   return { donor, name: called, key, online, last_seen_ms, free_slots, runs: runs === '' ? 'nothing now' : `runs ${runs}` };
 }
 
 function mine(bridge: Bridge, id: string): Job {
   const job = bridge.known().find((one) => one.job_id === id);
-  if (job === undefined) throw new NectaryError('not_found', 'no such job of this project: it may have been closed', { details: { job_id: id } });
+  if (job === undefined) throw new NectaryError('not_found', 'no such job of this queen: it may have been closed', { details: { job_id: id } });
   return job;
 }
 

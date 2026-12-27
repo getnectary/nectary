@@ -1,6 +1,6 @@
 # Which certificate a node uses
 
-Off `127.0.0.1` a node speaks TLS only. There are three ways, and the first needs nothing from you.
+Off `127.0.0.1` a node, the program that hands jobs on, speaks TLS only. There are three ways, and the first needs nothing from you.
 
 ## Its own
 
@@ -14,7 +14,7 @@ The node makes a certificate from a key of its own, kept in `~/.nectary/node/tls
 https://192.168.1.5:7443#oTGoAVYnUwNqzp9xMgAOgkZrL9M8rnCqnHBMUaYZNyc
 ```
 
-The codes of `nectary invite queen` and `nectary invite donor` have that address in them, so there is nothing to copy. Whoever
+The codes of `nectary invite queen` (for the machine that sends work) and `nectary invite worker` (for one that runs jobs) have that address in them, so there is nothing to copy. Whoever
 connects checks that the other end holds that key before sending a byte, and checks nothing else: no name, no date, no
 authority. Only the connection to the node is trusted this way. The rest of what that program reaches is checked as ever.
 
@@ -53,13 +53,13 @@ Clients check it as any other. If an authority of your own signed it, each progr
 
 ## What to expect of a node on your network
 
-- "last output … ago" in `status` is as old as the donor's last word to the node, up to twenty seconds.
-- The node stopped and started, or a donor cut off for a minute: the job goes on and ends once, with nobody stepping in.
-  Meanwhile `status` says that the node did not answer, or that the donor is offline.
+- "last output … ago" in `status` is as old as the worker's last word to the node, up to twenty seconds.
+- The node stopped and started, or a worker cut off for a minute: the job goes on and ends once, with nobody stepping in.
+  Meanwhile `status` says that the node did not answer, or that the worker is offline.
 - A build that fails ends `failed` with its last lines. One that prints nothing for `stall_s` is said to be stalled and
   goes on.
-- A donor stopped in the middle of a job and started again runs that job from its beginning, if the job was started with
+- A worker stopped in the middle of a job and started again runs that job from its beginning, if the job was started with
   more than one attempt (`--attempts`). With one attempt the job ends `lost`.
-- Where logind ends what a user leaves running (`KillUserProcesses=yes`), a donor started over SSH with `nohup` dies with the
-  session. `nectary donor start` starts it through `systemd-run --user` there, and says what keeps it up after you log out:
+- Where logind ends what a user leaves running (`KillUserProcesses=yes`), a worker started over SSH with `nohup` dies with the
+  session. `nectary worker start` starts it through `systemd-run --user` there, and says what keeps it up after you log out:
   `loginctl enable-linger`.

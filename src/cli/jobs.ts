@@ -11,7 +11,7 @@ import { COMMANDS_HELP, runCommand } from '../bridge/index.ts';
 import { Tickets } from '../node/index.ts';
 import { NectaryError, toBase64Url } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { fail, isMain, orFail } from './common.ts';
+import { asDonor, fail, isMain, orFail } from './common.ts';
 import { linesOf } from './lend-line.ts';
 import { statusLine } from './line.ts';
 import { depthOf, depthOn, faceOf, helpWords } from './look.ts';
@@ -22,7 +22,7 @@ import type { Service } from './queen.ts';
 
 function parse(args: string[]) {
   try {
-    return parseArgs({
+    const { values, positionals } = parseArgs({
       args,
       strict: true,
       allowPositionals: true,
@@ -33,6 +33,7 @@ function parse(args: string[]) {
         node: { type: 'string' },
         key: { type: 'string' },
         donor: { type: 'string', multiple: true, default: [] },
+        worker: { type: 'string', multiple: true },
         agent: { type: 'string' },
         instructions: { type: 'string' },
         model: { type: 'string' },
@@ -52,6 +53,7 @@ function parse(args: string[]) {
         port: { type: 'string' },
       },
     });
+    return { values: asDonor(values), positionals };
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
@@ -92,7 +94,7 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts', serv
     const { bridge, project, node } = openBridge(values);
     const one = { dir: resolve(values.dir), id: project, node, bridge, takeIn: async () => void (await bridge.meet()), lines: linesOf(resolve(values.dir), node, () => node) };
     const at = await queenPage({ projects: { all: () => [one] }, clock: systemClock, token, tickets }).listen(port);
-    process.stdout.write(`the jobs of this project, on this machine only, until this command is stopped. Good once, for two minutes:\n${at}/#${tickets.give()}\n`);
+    process.stdout.write(`the jobs of this queen, on this machine only, until this command is stopped. Good once, for two minutes:\n${at}/#${tickets.give()}\n`);
     return;
   }
   const { bridge, own } = (await through?.open(resolve(values.dir))) ?? openBridge(values);

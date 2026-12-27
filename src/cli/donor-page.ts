@@ -169,7 +169,7 @@ export class DonorView {
   /** What happened is noted by keys, which are what this machine knows; who reads it knows names. */
   private withNames(text: string): string {
     let named = text;
-    for (const [key, name] of this.names) named = named.replaceAll(`project ${fingerprint(key)}`, name);
+    for (const [key, name] of this.names) named = named.replaceAll(`queen ${fingerprint(key)}`, name);
     return named;
   }
 
@@ -213,7 +213,7 @@ export function donorPage({ view, token, tickets, places }: DonorPageOptions): L
     html: HTML(),
     token,
     tickets,
-    lost: 'nectary donor page, on this machine, opens it',
+    lost: 'nectary worker page, on this machine, opens it',
     open: (call) => (call === 'GET /door' ? pageJson({ door: 'token' }) : undefined),
     call: async (call, ask) => (await places?.(call, ask)) ?? answerDonorCall(view, call, ask.body),
   });

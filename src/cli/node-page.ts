@@ -1,5 +1,5 @@
-// The page to run a node from, and the same for a terminal: who is let in, who asks to be, how each has
-// behaved, and what the jobs do. What it can change is who may connect to the node, and nothing else:
+// The page to run a node from, and the same for a terminal: what the jobs of all do, who is here and who asks to be, how
+// each has behaved. What it can change is who may connect to the node, and nothing else:
 // which donors a project uses and which projects a donor works for are said on their machines. So it invites
 // projects only: a donor is invited by the project it is to work for, or a node that was broken into could
 // give a project donors of its own.
@@ -10,19 +10,19 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { printable } from '../bridge/index.ts';
-import { answerNodeCall, DEFAULT_LEASE_MS, FrontPage, httpsOrigin, invitationId, PageServer, Tickets, type Door, type DonorRecord, type InvitationChange, type KeyChange, type Node, type NodeCalls, type PageAnswer, type ProjectUsage, type Store, type TurnedAway } from '../node/index.ts';
+import { duration, printable } from '../bridge/index.ts';
+import { answerNodeCall, DEFAULT_LEASE_MS, FrontPage, httpsOrigin, invitationId, PageServer, Tickets, type Door, type DonorRecord, type InvitationChange, type KeyChange, type Node, type NodeCalls, type PageAnswer, type ProjectUsage, type Store, type TurnedAway, type Waiting, type WaitReason } from '../node/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { fingerprint, NectaryError, toBase64Url, type JobState, type KeyId } from '../protocol/index.ts';
 import { calledIn, changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
 import { writeJson } from './common.ts';
 import { pageHtml } from './pages.ts';
-import type { Places } from './places.ts';
 import { nodeOverview, type Lately, type NodeOverview } from './node-view.ts';
 import { ago, short } from './screen.ts';
 
-/** Open jobs the page lists, the oldest; the rest are counted. */
+/** Open jobs the page lists, those that run first and then the oldest; the rest are counted. */
 const MAX_JOBS_SHOWN = 200;
+const FIRST: Partial<Record<JobState, number>> = { running: 0, leased: 1 };
 const FIXED = 'the keys let in were given as flags, and stay: start the node with --admitted <file> to change them from here';
 
 /** One thing a key did, and how often. `odd`: an honest one hardly ever does it. */
@@ -52,7 +52,8 @@ export interface NodeState {
   room: { bytes: number; max_bytes: number | null };
   waiting: Array<TurnedAway & { name: string }>;
   donors: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
-  projects: Array<{ key: KeyId; name: string; usage: ProjectUsage; deeds: Deed[] }>;
+  /** `seen_ms`: its last call, null for none since `since_ms`. One with nothing to ask is silent, and no worse for it. */
+  projects: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; usage: ProjectUsage; deeds: Deed[] }>;
   /** The latest first. `of`: the project whose donor it lets in; missing for one that lets a project in. `name`: whom it is for. */
   invitations: Array<{ id: string; of?: string; name?: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
   /** Keys that come with no invitation are refused, and not shown as waiting. */
@@ -60,7 +61,28 @@ export interface NodeState {
   jobs: { open: number; shown: ShownJob[]; settled: Partial<Record<JobState, number>>; /** The last that ended, the latest first. */ lately: ShownJob[] };
 }
 
-type ShownJob = NodeOverview['open'][number] & { of: string };
+type ShownJob = NodeOverview['open'][number] & {
+  of: string;
+  /** Who has it, or had it last; missing while it waits. */
+  worker?: string;
+  /** How long since the work printed something, for one that runs. */
+  quiet_ms?: number;
+  /** Why it waits, or why it failed. */
+  why?: string;
+  /** What `why` is made from, for one that waits: the page says it in the language of who reads. */
+  waits?: Waits;
+  /** What was sent and what came back, sealed as they are. */
+  sent_bytes: number;
+  back_bytes: number;
+};
+interface Waits {
+  /** Who had it and went silent, and for how much longer it is kept for that one. */
+  kept_for?: { name: string; left: string };
+  /** Whether some worker could run it as things stand. */
+  runnable: boolean;
+  /** Each reason with the workers it is so of. None: no worker of its queen has come yet. */
+  each: Array<{ reason: WaitReason; names: string[] }>;
+}
 type Offered = Pick<DonorRecord['offer'], 'free_slots' | 'kinds' | 'sandboxes' | 'adapters' | 'models' | 'paused' | 'resources' | 'image_notes'> & { projects: string[] };
 
 const DEEDS: Record<string, { text: string; odd?: true }> = {
@@ -84,6 +106,62 @@ function deedsOf(node: Node, key: KeyId): Deed[] {
     const [status, reason] = what.split(' ');
     return { count, text: known?.text ?? `jobs ${status === 'timeout' ? 'timed out' : status}${reason === undefined ? '' : ` (${reason.replaceAll('_', ' ')})`}`, odd: known?.odd === true };
   });
+}
+
+/** What keeps a job from a worker, before the names of those it is so of. The page has the same words, as `wait_`. */
+const WAITS: Record<WaitReason, string> = {
+  busy: 'busy',
+  offline: 'offline',
+  ready: 'about to take it',
+  adapter_paused: 'its agent paused for now',
+  refused_before: 'refused it already',
+  denied_by_job: 'not one it may go to',
+  project_not_accepted: 'does not work for its queen',
+  kind_not_offered: 'does not run this kind of job',
+  no_such_adapter: 'has not the agent it asks for',
+  sandbox_not_offered: 'has not the sandbox it needs',
+  no_such_image: 'has not the image it needs',
+  setup_not_allowed: 'has not said yes to its setup',
+  docker_not_given: 'gives it no Docker of its own',
+  not_enough_resources: 'has not the hardware it needs',
+  over_limits: 'gives a job less time or room than it asks for',
+  host_not_allowed: 'does not let it reach the hosts it needs',
+};
+
+function waitsOf({ donors, runnable_by, kept_for }: Waiting, now: number, nameOf: (key: KeyId) => string): Waits {
+  const by = new Map<WaitReason, string[]>();
+  for (const { donor, reason } of donors) by.set(reason, [...(by.get(reason) ?? []), nameOf(donor)]);
+  return {
+    ...(kept_for === undefined ? {} : { kept_for: { name: nameOf(kept_for.donor), left: duration(Math.max(0, kept_for.until_ms - now)) } }),
+    runnable: runnable_by > 0,
+    each: [...by].map(([reason, names]) => ({ reason, names })),
+  };
+}
+
+function whyWaiting({ kept_for, runnable, each }: Waits): string {
+  if (kept_for !== undefined) return `Kept for ${kept_for.name}, which had it and went silent, for another ${kept_for.left}`;
+  if (each.length === 0) return 'No worker of its queen has come yet';
+  const reasons = upper(each.map(({ reason, names }) => `${WAITS[reason]}: ${names.join(', ')}`).join(' · '));
+  return runnable ? reasons : `No worker can run it as things stand. ${reasons}`;
+}
+
+const upper = (text: string): string => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
+
+function shownJob(node: Node, job: NodeOverview['open'][number], now: number, nameOf: (key: KeyId) => string): ShownJob {
+  const { waiting, worker } = node.jobs.status(job.project, job.job_id);
+  const { donor, sent_bytes, back_bytes, reason } = node.jobs.outline(job.project, job.job_id);
+  const waits = waiting === undefined ? undefined : waitsOf(waiting, now, nameOf);
+  const why = waits !== undefined ? whyWaiting(waits) : job.state === 'failed' ? reason?.replaceAll('_', ' ') : undefined;
+  return {
+    ...job,
+    of: nameOf(job.project),
+    ...(donor === undefined || waiting !== undefined ? {} : { worker: nameOf(donor) }),
+    ...(job.state !== 'running' || worker?.quiet_ms === undefined ? {} : { quiet_ms: worker.quiet_ms }),
+    ...(why === undefined ? {} : { why }),
+    ...(waits === undefined ? {} : { waits }),
+    sent_bytes,
+    back_bytes,
+  };
 }
 
 function offered(offer: DonorRecord['offer'], nameOf: (key: KeyId) => string): Offered {
@@ -128,9 +206,11 @@ export function nodeState({ node, store, clock, address, lately, admitted, file,
   const nameOf = (key: KeyId): string => calledIn(keys, key);
   const now = clock.nowMs();
   const overview = nodeOverview(node, store, donors);
+  const open = [...overview.open].sort((a, b) => (FIRST[a.state] ?? 2) - (FIRST[b.state] ?? 2) || a.since_ms - b.since_ms);
   const url = address.now();
   const install = address.install?.();
-  const shown = (job: NodeOverview['open'][number]): ShownJob => ({ ...job, of: nameOf(job.project) });
+  const shown = (job: NodeOverview['open'][number]): ShownJob => shownJob(node, job, now, nameOf);
+  const online = (seen: number | null): boolean => seen !== null && now - seen <= DEFAULT_LEASE_MS;
   return {
     url,
     address_fixed: address.fixed,
@@ -146,17 +226,15 @@ export function nodeState({ node, store, clock, address, lately, admitted, file,
       key: donor,
       name: nameOf(donor),
       seen_ms,
-      online: seen_ms !== null && now - seen_ms <= DEFAULT_LEASE_MS,
+      online: online(seen_ms),
       offer: offer === null ? null : offered(offer, nameOf),
       jobs,
       deeds: deedsOf(node, donor),
     })),
-    projects: projects.map((key) => ({
-      key,
-      name: nameOf(key),
-      usage: node.jobs.usage(key),
-      deeds: deedsOf(node, key),
-    })),
+    projects: projects.map((key) => {
+      const seen_ms = node.conduct.heardAt(key, 'project');
+      return { key, name: nameOf(key), seen_ms, online: online(seen_ms), usage: node.jobs.usage(key), deeds: deedsOf(node, key) };
+    }),
     invitations: invitations
       .map((one) => ({
         id: one.id,
@@ -169,7 +247,7 @@ export function nodeState({ node, store, clock, address, lately, admitted, file,
       }))
       .reverse(),
     invited_only: invitedOnly,
-    jobs: { open: overview.open.length, shown: overview.open.slice(0, MAX_JOBS_SHOWN).map(shown), settled: overview.settled, lately: lately.jobs().map(shown) },
+    jobs: { open: overview.open.length, shown: open.slice(0, MAX_JOBS_SHOWN).map(shown), settled: overview.settled, lately: lately.jobs().map(shown) },
   };
 }
 
@@ -204,9 +282,12 @@ const nodeCalls = (parts: PageParts): NodeCalls => ({
 
 const HTML = (): string => pageHtml('node-page.html');
 
-/** The page on this machine alone, by which the commands speak to the node too. */
-export const pageServer = (parts: PageParts, token: string, tickets: Tickets, door: Door | null = null, places?: Places): PageServer =>
-  new PageServer({ ...nodeCalls(parts), ...(places === undefined ? {} : { more: places }), html: HTML(), token, tickets, door, inContainer: parts.inContainer ?? false });
+/**
+ * The page on this machine alone, by which the commands speak to the node too. The pages of others lead here and this one
+ * leads to none.
+ */
+export const pageServer = (parts: PageParts, token: string, tickets: Tickets, door: Door | null = null): PageServer =>
+  new PageServer({ ...nodeCalls(parts), html: HTML(), token, tickets, door, inContainer: parts.inContainer ?? false });
 
 /** The same page at the node's own port, behind a password. */
 export function frontPage(parts: PageParts, door: Door, name: string, files: (path: string) => PageAnswer | undefined): FrontPage {
@@ -289,7 +370,7 @@ export async function askInvitation(access: PageAccess, random: Random, forMs: n
 }
 
 /** What a role is called to a person. */
-export const WORD = { project: 'queen', donor: 'donor' } as const;
+export const WORD = { project: 'queen', donor: 'worker' } as const;
 
 export function stateLines(state: NodeState): string[] {
   const since = (ms: number): string => `${ago(state.now_ms - ms)} ago`;
@@ -308,7 +389,7 @@ export function stateLines(state: NodeState): string[] {
       (one) => `  ${WORD[one.role]} ${one.called === undefined ? '' : `${one.called}, `}${fingerprint(one.key)}${one.for === undefined ? '' : `, to work for ${one.for}`}  ${named(one.key, one.name)}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
     ),
     '',
-    'Donors',
+    'Workers',
     ...(state.donors.length === 0 ? ['  none let in'] : []),
     ...state.donors.flatMap(({ key, name, seen_ms, online, offer, jobs, deeds: did }) => [
       `  ${named(key, name)}  ${seen_ms === null ? 'never seen' : online ? 'online' : `offline, last seen ${since(seen_ms)}`}`,
@@ -327,7 +408,7 @@ export function stateLines(state: NodeState): string[] {
     ...(state.invitations.length === 0 ? ['  none given'] : []),
     ...state.invitations.map(
       (one) =>
-        `  ${one.id.slice(0, 8)}  ${one.of === undefined ? 'a queen' : `a donor of ${one.of}`}${one.name === undefined ? '' : `, ${one.name}`}  ${one.state === 'open' ? `open for ${ago(one.until_ms - state.now_ms)} more` : one.used_ms === undefined ? one.state : `used ${since(one.used_ms)} by ${one.used_by}`}`,
+        `  ${one.id.slice(0, 8)}  ${one.of === undefined ? 'a queen' : `a worker of ${one.of}`}${one.name === undefined ? '' : `, ${one.name}`}  ${one.state === 'open' ? `open for ${ago(one.until_ms - state.now_ms)} more` : one.used_ms === undefined ? one.state : `used ${since(one.used_ms)} by ${one.used_by}`}`,
     ),
     '',
     'Jobs',

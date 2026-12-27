@@ -4,10 +4,11 @@ import { pageHtml } from '../../src/cli/pages.ts';
 import type { GivenRow } from '../../src/cli/joined.ts';
 import type { Lines } from '../../src/cli/lend-line.ts';
 import { MAX_JOBS_LISTED, queenPage, type JobDetail, type QueenState } from '../../src/cli/queen-page.ts';
-import { Tickets, type LocalPage } from '../../src/node/index.ts';
+import { pageJson, Tickets, type LocalPage } from '../../src/node/index.ts';
 import { SeededRandom } from '../../src/testkit/index.ts';
 import { donorA, project, SUMMARISE, world } from '../bridge/world.ts';
-import { openPage } from './page-dom.ts';
+import { Browser, openPage, seenIn } from './page-dom.ts';
+import { englishIn } from './page-texts.ts';
 
 const TOKEN = 'j'.repeat(43);
 const HTML = pageHtml('queen-page.html');
@@ -44,7 +45,7 @@ async function paged(options: Parameters<typeof world>[0] = {}) {
     fetch(`${at}/${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const json = async <T>(path: string, body?: unknown): Promise<T> => (await ask(path, body)).json() as Promise<T>;
   const state = () => json<QueenState>('state');
-  return { ...w, at, ask, json, tickets, joined, given, projects, state, first: async () => (await state()).projects[0]!, detail: (id: string) => json<JobDetail>(`job?${P}&id=${id}`), browser: () => openPage(HTML, `${at}/#${tickets.give()}`) };
+  return { ...w, at, ask, json, tickets, joined, given, projects, state, first: async () => (await state()).projects[0]!, detail: (id: string) => json<JobDetail>(`job?${P}&id=${id}`), browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser) };
 }
 
 describe('the page of a machine that sends work', () => {
@@ -94,7 +95,7 @@ describe('the page of a machine that sends work', () => {
     const running = await w.detail(job_id);
     expect(running).toMatchObject({ settled: false, result: null, view: { state: 'running' }, sent: { run: SUMMARISE, attempts: 3 } });
     expect(running.tail).toContain('reading notes');
-    expect(running.row.donor).toMatch(/^donor /);
+    expect(running.row.donor).toMatch(/^worker /);
 
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
     const done = await w.detail(job_id);
@@ -109,8 +110,8 @@ describe('the page of a machine that sends work', () => {
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     // The donor of this world keeps a folder for an hour.
     await w.clock.advanceAsync(3_600_000 - 5_000);
-    expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is kept on donor /) });
-    expect((await w.detail(job_id)).view.summary).toMatch(/Its folder is kept on donor /);
+    expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is kept on worker /) });
+    expect((await w.detail(job_id)).view.summary).toMatch(/Its folder is kept on worker /);
     await w.clock.advanceAsync(6_000);
     expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is no longer kept/) });
   });
@@ -291,5 +292,93 @@ describe('the page of a machine that sends work', () => {
     await page.refresh();
     expect(page.at('list').textContent).toContain('No job yet');
     expect(page.at('detail').textContent).toContain('nectary jobs start');
+  });
+});
+
+describe('the page of a queen in Spanish', () => {
+  it('says all of it in Spanish, with her workers and her jobs, but for what others wrote', async () => {
+    const w = await paged();
+    w.donor(donorA);
+    const run = { ...SUMMARISE, instructions: 'xyzzy' };
+    const done = await w.bridge.start({ run });
+    await w.during(w.bridge.wait(done.job_id, 120_000), 120_000);
+    const waiting = await w.bridge.start({ run: { kind: 'command', argv: ['make'] }, needs: { egress: ['example.org'] } });
+    const browser = new Browser(fetch, 'es-ES');
+    const page = await w.browser(browser);
+    const english = () => englishIn(seenIn(page.whole).filter((text) => !['English', 'Summary written.'].includes(text)));
+    expect(page.whole.lang).toBe('es');
+    expect(page.at('donors-count').textContent).toBe('1 de 2 en línea');
+    expect(page.at('donors').textContent).toContain('✓ listo · 1 hueco libre');
+    expect(page.at('donors').textContent).toContain('ejecuta comandos, fake');
+    expect(page.at('count').textContent).toBe('2 guardados, 1 abierto');
+    expect(page.at('summary').textContent).toMatch(/^◌ en cola En cola desde hace .*, y tal como están las cosas ningún worker conocido puede ejecutarlo: el worker \w+ no deja que un job llegue/);
+    expect(page.at('detail').textContent).toContain('job de comando · 0 entradas · hasta 3 intentos');
+    expect(english()).toEqual([]);
+
+    await page.at(`job ${done.job_id}`).fire('click');
+    expect(page.at('summary').textContent).toMatch(/^✓ terminado Terminado hace .*\. Tardó 50 s en el worker: .* Léelo con result; un job de agente aún puede continuar con send\.$/);
+    expect(page.at('detail').textContent).toMatch(/Recorridoen colaunos \d+ sasignado\d+ sen marcha\d+ sterminadohace /);
+    expect(english()).toEqual([]);
+
+    await page.at('add-lender').fire('click');
+    page.at('lend-name').value = 'linux';
+    page.at('may-kimi').checked = true;
+    await page.at('may-kimi').fire('change');
+    await page.at('lend').fire('submit');
+    const made = page.at('made').textContent;
+    expect(made).toContain('Pega esto en un terminal de linux, Mac o Linux:');
+    expect(made).toContain('Vale una sola vez, durante 1 h 0 min más: entra quien la ejecute primero. Lo que puede ejecutar va al final: --host --agent kimi --any-command');
+    expect(english()).toEqual([]);
+
+    await page.at(`job ${waiting.job_id}`).fire('click');
+    await page.at('stop').fire('click');
+    expect(page.at('summary').textContent).toMatch(/^· cancelado Cancelado hace /);
+    await page.at('language').fire('click');
+    expect(page.at('summary').textContent).toMatch(/^· cancelled Cancelled .* ago\.$/);
+    expect((await w.browser(browser)).at('count').textContent).toBe('2 kept, 0 open');
+  });
+
+  it('a line that is out is not drawn again for the time that passes, in either language', async () => {
+    for (const language of ['es', 'en']) {
+      const w = await paged();
+      const page = await w.browser(new Browser(fetch, language));
+      page.at('lend-name').value = 'linux';
+      await page.at('lend').fire('submit');
+      const [row] = page.at('made').children;
+      await w.clock.advanceAsync(5_000);
+      await page.refresh();
+      expect(page.at('made').children[0], language).toBe(row);
+    }
+  });
+
+  it('hands the language that was chosen on to the page it leads to, which keeps it, and none when none was', async () => {
+    const w = await paged();
+    const tickets = new Tickets(w.clock, new SeededRandom(6));
+    const other = queenPage({ projects: { all: () => w.projects }, clock: w.clock, token: TOKEN, tickets });
+    open.push(other);
+    const url = await other.listen();
+    const from = queenPage({
+      projects: { all: () => w.projects },
+      clock: w.clock,
+      token: TOKEN,
+      tickets: w.tickets,
+      places: async (call) => (call === 'GET /places' ? pageJson({ places: [{ name: 'node', url }] }) : call === 'POST /go' ? pageJson({ address: `${url}/#${tickets.give()}` }) : undefined),
+    });
+    open.push(from);
+    const address = `${await from.listen()}/`;
+    const go = async (browser: Browser, chosen: boolean) => {
+      const page = await openPage(HTML, `${address}#${w.tickets.give()}`, browser);
+      if (chosen) await page.at('language').fire('click');
+      await page.at(`to ${url}`).fire('click');
+      return page.gone()!;
+    };
+    expect(await go(new Browser(fetch, 'es-ES'), false)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#/);
+    const gone = await go(new Browser(fetch, 'en-GB'), true);
+    expect(gone).toContain('/?language=es#');
+    // To a browser, the page at another port is another place: it has kept nothing of this one.
+    const there = new Browser(fetch, 'en-GB');
+    expect((await openPage(HTML, gone, there)).whole.lang).toBe('es');
+    expect((await openPage(HTML, `${url}/`, there)).whole.lang).toBe('es');
+    expect((await openPage(HTML, `${url}/?language=fr`, new Browser(fetch, 'en-GB'))).whole.lang).toBe('en');
   });
 });

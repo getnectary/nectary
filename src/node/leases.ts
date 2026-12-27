@@ -423,7 +423,7 @@ export class Leases {
   private mustOwn(donor: KeyId, leaseId: string): LeaseRecord {
     const lease = this.store.getLease(leaseId);
     if (lease === null) throw new NectaryError('not_found', 'no such lease', { details: { lease_id: leaseId } });
-    if (lease.donor !== donor) throw new NectaryError('forbidden', 'the lease belongs to another donor');
+    if (lease.donor !== donor) throw new NectaryError('forbidden', 'the lease belongs to another worker');
     return lease;
   }
 
@@ -470,7 +470,7 @@ function eventFor({ status, reason }: ResultView, retry: boolean): JobEvent {
 }
 
 function notItsProject(): NectaryError {
-  return new NectaryError('forbidden', 'the donor holds no lease for this project');
+  return new NectaryError('forbidden', 'the worker holds no lease for this queen');
 }
 
 function leaseExpired(leaseId: string): NectaryError {

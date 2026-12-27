@@ -170,7 +170,7 @@ describe('docker runner: how it calls docker', { timeout: 30_000 }, () => {
     const none = setup(policy({ job_cache_bytes: 0 }), docker.bin);
     const without = none.run(command(['make'], { needs: { caches: [{ name: 'gradle', path: '/job/home/.gradle' }] } }));
     expect(await without.outcome).toMatchObject({ kind: 'exited', code: 0 });
-    expect(without.output.join('')).toContain('nectary: cache gradle: this donor keeps none, and the job runs without it');
+    expect(without.output.join('')).toContain('nectary: cache gradle: this worker keeps none, and the job runs without it');
     expect(docker.calls().filter((call) => call[0] === 'create')[1]!.join(' ')).not.toContain('.gradle');
   });
 
@@ -449,7 +449,7 @@ describe('where a job runs', () => {
     expect(hostPolicyProblem(both)).toBeNull();
     expect(hostPolicyProblem(policy({ images: [] }))).toMatch(/images is empty/);
     expect(hostPolicyProblem(policy({ images: ['node:24'] }))).toMatch(/node:24 is not pinned/);
-    expect(hostPolicyProblem(policy({ projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } } }))).toMatch(/no agent CLI of this donor can run in Docker/);
+    expect(hostPolicyProblem(policy({ projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } } }))).toMatch(/no agent CLI of this worker can run in Docker/);
     const agents = (agent_images: Record<string, string[]>) =>
       hostPolicyProblem(policy({ projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } }, images: [], adapters: ['claude'], agent_images }));
     expect(agents({ claude: [FAKE_IMAGE] })).toBeNull();

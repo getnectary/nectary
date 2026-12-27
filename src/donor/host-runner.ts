@@ -213,10 +213,10 @@ export class HostRunner implements Runner {
   /** Why this runner will not run the job, or null. The donor's policy decides first; this backs it. */
   private refusal(job: Job, workspace: Workspace, followup: Followup | undefined): string | null {
     if (job.run.kind === 'agent' && !job.run.adapters.some((name) => this.adapterNames.includes(name))) {
-      return `this donor has no adapter for ${job.run.adapters.join(', ')}`;
+      return `this worker has no adapter for ${job.run.adapters.join(', ')}`;
     }
     if (job.run.kind === 'command' && followup !== undefined) return 'a command job takes no follow-up';
-    if (job.needs.sandbox === 'docker' || job.needs.image !== undefined) return 'this donor runs jobs on its own machine only, not in Docker';
+    if (job.needs.sandbox === 'docker' || job.needs.image !== undefined) return 'this worker runs jobs on its own machine only, not in Docker';
     if (!(workspace instanceof DiskWorkspace)) return 'the host runner needs a workspace on disk';
     return null;
   }

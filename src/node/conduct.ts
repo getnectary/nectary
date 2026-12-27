@@ -40,6 +40,8 @@ export class Conduct {
   private readonly clock: Clock;
   /** Only keys that were let in have an entry, so there are as many as the operator let in. */
   private readonly counts = new Map<KeyId, Map<string, number>>();
+  /** When each key that was let in last called, by role. */
+  private readonly calledAt = new Map<string, number>();
   private readonly turnedAway = new Map<string, TurnedAway>();
   private inside = new Set<string>();
   private readonly takenOut = new Map<string, number>();
@@ -57,6 +59,16 @@ export class Conduct {
     const counts = this.counts.get(key) ?? new Map<string, number>();
     counts.set(what, (counts.get(what) ?? 0) + 1);
     this.counts.set(key, counts);
+  }
+
+  /** A key that was let in called. */
+  heard(key: KeyId, role: Role): void {
+    this.calledAt.set(nameOf(role, key), this.clock.nowMs());
+  }
+
+  /** Null for one that did not call since it counts. */
+  heardAt(key: KeyId, role: Role): number | null {
+    return this.calledAt.get(nameOf(role, key)) ?? null;
   }
 
   of(key: KeyId): Record<string, number> {
@@ -112,6 +124,7 @@ export class Conduct {
   admitted({ projects, donors }: Admitted): void {
     const next = new Set([...projects.map((key) => nameOf('project', key)), ...donors.map((key) => nameOf('donor', key))]);
     for (const name of this.inside) if (!next.has(name)) this.takenOut.set(name, this.clock.nowMs());
+    for (const name of this.calledAt.keys()) if (!next.has(name)) this.calledAt.delete(name);
     for (const name of next) {
       this.takenOut.delete(name);
       this.turnedAway.delete(name);

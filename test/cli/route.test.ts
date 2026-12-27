@@ -98,7 +98,7 @@ describe('from nothing to a job that is done', () => {
     const linux = machine();
     const lent = linux.paste(lends);
     expect(lent.code, lent.err).toBe(0);
-    expect(lent.out).toContain('this machine lends itself from now on');
+    expect(lent.out).toContain('this machine is a worker from now on');
     await mine.refresh();
     expect(mine.at('made').textContent).toContain('linux is in');
     await expect.poll(async () => (await mine.refresh(), mine.at('donors').textContent), { timeout: 15_000 }).toContain('linux✓ ready');
@@ -123,7 +123,7 @@ describe('from nothing to a job that is done', () => {
     const theirs = await openPage(pageHtml('donor-page.html'), shown.out.trim().split('\n').at(-1)!);
     expect(theirs.at('works').textContent).toContain('laptop');
     expect(theirs.at('lately').textContent).toContain(id.slice(0, 8));
-    expect([laptop.paste('nectary queen stop').code, linux.paste('nectary donor stop').code]).toEqual([0, 0]);
+    expect([laptop.paste('nectary queen stop').code, linux.paste('nectary worker stop').code]).toEqual([0, 0]);
   });
 
   it('a line cut short, or a program that is not the one the node said, installs nothing', { timeout: 60_000 }, async () => {

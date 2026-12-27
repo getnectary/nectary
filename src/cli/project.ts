@@ -40,9 +40,9 @@ export function openBridge(values: ProjectFlags, keep = false, say = toStderr): 
   const saved = readConfig(values.dir);
   const node = values.node ?? saved?.node;
   const donors = values.donor.length > 0 ? values.donor : (saved?.donors ?? []);
-  if (node === undefined) return refuse('--node <url> is required, or a project made with nectary join or nectary init');
+  if (node === undefined) return refuse('--node <url> is required, or a queen made with nectary join or nectary init');
   // One just made accepts nobody yet: its donors come into its file while the bridge runs.
-  if (donors.length === 0 && saved === null) refuse('--donor <key id> is required: the donors this project accepts');
+  if (donors.length === 0 && saved === null) refuse('--worker <key id> is required: the workers of this queen');
   const bad = donors.find((key) => !isKeyId(key));
   if (bad !== undefined) refuse(`not a key id: ${bad}`);
   prepareDir(values.dir);
@@ -54,7 +54,7 @@ export function openBridge(values: ProjectFlags, keep = false, say = toStderr): 
     keep || values.donor.length === 0
       ? new WatchedFile({
           name: path,
-          what: 'accepted donors',
+          what: 'accepted workers',
           read: () => readFileSync(path, 'utf8'),
           parse: (text) => {
             const { donors: listed } = parseConfig(text);

@@ -8,7 +8,7 @@ import type { Workspace } from './runner.ts';
 /** Shorter than this, a "secret" would be found in any text. */
 const MIN_CHARS = 12;
 const PIECE_CHARS = 24;
-const MASK = '[secret of the donor]';
+const MASK = '[secret of the worker]';
 
 export class SecretGuard {
   /** Longest first, so the whole is masked before a piece of it. */

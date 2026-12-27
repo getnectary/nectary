@@ -435,7 +435,7 @@ describe('node over HTTP: errors', () => {
       },
       leases: {},
       feed: {},
-      conduct: { count: () => undefined },
+      conduct: { count: () => undefined, heard: () => undefined },
     } as unknown as Node;
   }
 

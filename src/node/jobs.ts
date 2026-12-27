@@ -8,6 +8,7 @@ import {
   type Envelope,
   type JobState,
   type KeyId,
+  type SealedReason,
 } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
 import { Admission } from './admission.ts';
@@ -72,6 +73,18 @@ export interface Worker {
   quiet_ms?: number;
   /** The latest the work may run: past it the node ends the lease and the job is lost. */
   hold_until_ms: number | null;
+}
+
+/** What whoever runs the node is told of a job besides its status: from the clear part of what was sent, and no more. */
+export interface JobOutline {
+  /** Who has it, or had it last. Missing when no donor ever took it. */
+  donor?: KeyId;
+  /** The job and its inputs, sealed as they came. */
+  sent_bytes: number;
+  /** Its results and their files, sealed as they came: those the node still keeps. */
+  back_bytes: number;
+  /** Why the last result is not `done`. */
+  reason?: SealedReason;
 }
 
 /** A donor that accepted the project, as the project may see it. */
@@ -181,13 +194,13 @@ export class Jobs {
     }
     const open = this.store.countJobs(payload.project, UNFINISHED);
     if (open >= this.maxOpenJobs) {
-      throw new NectaryError('quota_exceeded', `the project has ${open} jobs waiting or running, the most this node takes`, {
+      throw new NectaryError('quota_exceeded', `the queen has ${open} jobs waiting or running, the most this node takes`, {
         details: { limit: this.maxOpenJobs },
       });
     }
     const kept = this.store.countJobs(payload.project);
     if (kept >= this.maxKeptJobs) {
-      throw new NectaryError('quota_exceeded', `the node keeps ${kept} jobs of this project, the most it takes: close those that are done with, and a closed one goes some days later`, {
+      throw new NectaryError('quota_exceeded', `the node keeps ${kept} jobs of this queen, the most it takes: close those that are done with, and a closed one goes some days later`, {
         details: { limit: this.maxKeptJobs },
       });
     }
@@ -251,6 +264,19 @@ export class Jobs {
     return status;
   }
 
+  outline(project: KeyId, jobId: string): JobOutline {
+    const job = this.mustGet(project, jobId);
+    const donor = this.store.listLeases(project, jobId).reduce<LeaseRecord | null>((last, lease) => (last === null || lease.attempt > last.attempt ? lease : last), null)?.donor;
+    const last = this.latestResult(job);
+    const reason = last === null ? undefined : readResult(last.envelope).view.reason;
+    return {
+      ...(donor === undefined ? {} : { donor }),
+      sent_bytes: job.envelope.payload.length + jobPayload(job).blob_bytes,
+      back_bytes: this.store.listResults(project, jobId).reduce((sum, { envelope }) => sum + envelope.payload.length + readResult(envelope).view.blob_bytes, 0),
+      ...(reason === undefined ? {} : { reason }),
+    };
+  }
+
   /** Whether the job ended with a folder a follow-up could go on in, kept or not by now. */
   private leftFolder(job: JobRecord): boolean {
     if ((job.state !== 'done' && job.state !== 'failed') || jobPayload(job).run.kind !== 'agent') return false;
@@ -312,7 +338,7 @@ export class Jobs {
 
     const lease = this.keeper(job);
     if (lease === undefined) {
-      throw new NectaryError('donor_lost', 'no donor keeps this job\'s workspace any more; start a new job', {
+      throw new NectaryError('donor_lost', 'no worker keeps this job\'s workspace any more; start a new job', {
         details: { state: job.state },
       });
     }

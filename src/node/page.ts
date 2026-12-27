@@ -67,8 +67,6 @@ export async function answerNodeCall(calls: NodeCalls, call: string, body: () =>
 }
 
 export interface PageOptions extends NodeCalls {
-  /** Answers what is not of the node: undefined, neither is it of this. */
-  more?: LocalPageOptions['call'];
   /** One file of HTML, its style and its script inside: nothing else is loaded. */
   html: string;
   token: string;
@@ -194,7 +192,7 @@ export class PageServer extends LocalPage {
           if (options.door === null) throw new NectaryError('state_conflict', 'this node has no page with a password');
           return pageJson({ code: options.door.reopen() });
         }
-        return (await options.more?.(call, ask)) ?? answerNodeCall(options, call, ask.body);
+        return answerNodeCall(options, call, ask.body);
       },
     });
   }

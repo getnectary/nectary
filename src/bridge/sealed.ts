@@ -69,11 +69,11 @@ export function checkPlace({ needs, inputs }: Job): void {
   const hosts = inputs.flatMap((input) => (input.kind === 'url' || input.kind === 'git' ? [new URL(input.url).hostname] : []));
   const missing = [...new Set(hosts)].filter((host) => !egress.includes(host));
   if (missing.length > 0) {
-    throw new NectaryError('bad_request', `no donor can fetch its inputs: add ${missing.map((host) => JSON.stringify(host)).join(', ')} to needs.egress`, { details: { hosts: missing } });
+    throw new NectaryError('bad_request', `no worker can fetch its inputs: add ${missing.map((host) => JSON.stringify(host)).join(', ')} to needs.egress`, { details: { hosts: missing } });
   }
   if (resources.os === undefined || resources.os === 'linux' || (sandbox !== 'docker' && image === undefined)) return;
   const why = image === undefined ? 'sandbox "docker"' : 'an image, which runs in Docker,';
-  throw new NectaryError('bad_request', `no donor can run it: ${why} is always linux, and the job asks for os ${resources.os}`, { details: { os: resources.os } });
+  throw new NectaryError('bad_request', `no worker can run it: ${why} is always linux, and the job asks for os ${resources.os}`, { details: { os: resources.os } });
 }
 
 /** A file to pass to a job, sealed under the project's key for that content. */
@@ -125,7 +125,7 @@ export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPa
   const jobKey = secrets.jobKey(job.job_id);
   const about = { job_id: job.job_id, project: job.project };
   const to = job.donors.allow.filter((donor) => !job.donors.deny.includes(donor) && boxPublicOf(donor) !== null).slice(0, MAX_KEY_WRAPS);
-  if (to.length === 0) throw new NectaryError('bad_request', 'the job names no donor it can be sealed for');
+  if (to.length === 0) throw new NectaryError('bad_request', 'the job names no worker it can be sealed for');
   const keys: KeyWrap[] = to.map((donor) => wrapJobKey(jobKey, donor, about, random.bytes(32)));
 
   const inputs = job.inputs.map((input) => {

@@ -1,6 +1,6 @@
 # Contributing
 
-Nectary is one person's project, kept small on purpose. Help is welcome, and the most useful kind costs no code: say where you got
+Nectary is one person's work, kept small on purpose. Help is welcome, and the most useful kind costs no code: say where you got
 stuck setting it up, or what a job did that you did not expect. There is no telemetry, so an issue is the only way it is known.
 
 ## Before you write code
@@ -9,7 +9,7 @@ stuck setting it up, or what a job did that you did not expect. There is no tele
   turned down for what it would cost to keep.
 - **Read [AGENTS.md](AGENTS.md).** It is short, and it is the rules of the code for people and for agents alike: what each piece is,
   and what does not bend.
-- **Know what is out of reach for now:** a hosted service, billing, donors who are strangers, anything that makes the node understand
+- **Know what is out of reach for now:** a hosted service, billing, workers (the machines that run jobs) of strangers, anything that makes the node understand
   what a job is about, a vendor's SDK, and how a node is deployed.
 - **A new dependency is asked for first.** There is one at run time, and that is meant.
 
@@ -59,8 +59,8 @@ Do not update the lock yourself, skip the hook, or set `NECTARY_OWNER`. The same
 ## Commits and pull requests
 
 - One thing in each pull request. Say what it does and why, and how you tried it.
-- The first line of a commit says what it does, in the imperative: "Keep the general image of each donor when a machine has several".
-- By sending a change you agree that it goes under the [Apache-2.0 licence](LICENSE) of the project.
+- The first line of a commit says what it does, in the imperative: "Keep the general image of each worker when a machine has several".
+- By sending a change you agree that it goes under the [Apache-2.0 licence](LICENSE) of Nectary.
 - Be kind: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## With an agent

@@ -41,14 +41,16 @@ describe('nectary try', { timeout: 60_000 }, () => {
     // From the head of one page to the others, each with a way in for a browser that was never there.
     const from = await openPage(pageHtml('queen-page.html'), ofJobs);
     expect(from.at('places').hidden).toBe(false);
-    expect(from.at('places').all().slice(1).map((one) => one.textContent)).toEqual(['Jobs', 'Node', 'Lending']);
+    expect(from.at('places').all().slice(1).map((one) => one.textContent)).toEqual(['Queen', 'Node', 'Worker']);
     for (const [to, html, id, says] of [[ofNode, 'node-page.html', 'donors', 'helper'], [ofDonor, 'donor-page.html', 'works', 'you']] as const) {
       const link = from.at(`to ${new URL(to).origin}`);
       await link.fire('click');
       expect(from.gone()).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#\S+$/);
       const there = await openPage(pageHtml(html), from.gone()!);
       expect(there.at(id).textContent).toContain(says);
-      expect(there.at('places').all().slice(1).map((one) => one.textContent)).toEqual(['Jobs', 'Node', 'Lending']);
+      // All lead to the node, and it leads to none.
+      if (html === 'node-page.html') expect(there.at('places')).toBeUndefined();
+      else expect(there.at('places').all().slice(1).map((one) => one.textContent)).toEqual(['Queen', 'Node', 'Worker']);
     }
 
     // Whatever this machine has, a look leaves no image in its Docker.

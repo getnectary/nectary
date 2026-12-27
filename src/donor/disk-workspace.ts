@@ -292,7 +292,7 @@ export class DiskWorkspaces implements Workspaces {
           if (file.size > size) break;
         }
         if (file.finish() === sha256 && file.size === size) return file;
-        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the project signed`, { details: { sha256 } });
+        throw new NectaryError('hash_mismatch', `the node's copy of input ${sha256} is not what the queen signed`, { details: { sha256 } });
       } catch (thrown) {
         file.drop();
         // What the node says is so; a line that was cut is worth another go.
@@ -353,7 +353,7 @@ export class DiskWorkspaces implements Workspaces {
       closeSync(fd);
       if (hash.digest('hex') !== sha256) {
         rmSync(temp, { force: true });
-        throw new NectaryError('hash_mismatch', `${url} is not what the project signed`, { details: { sha256 } });
+        throw new NectaryError('hash_mismatch', `${url} is not what the queen signed`, { details: { sha256 } });
       }
       renameSync(temp, path);
       this.evict();
@@ -453,7 +453,7 @@ export class DiskWorkspaces implements Workspaces {
     const egress = this.egress(job);
     const donorAllows = egress === 'any' || egress.includes(host);
     if (!job.needs.egress.includes(host) || !donorAllows) {
-      throw new NectaryError('forbidden', `input host ${host} is not in the job's egress and the donor's`, { details: { host } });
+      throw new NectaryError('forbidden', `input host ${host} is not in the job's egress and the worker's`, { details: { host } });
     }
     const target = this.rewriteUrl === null ? url : this.rewriteUrl(url);
     const scheme = new URL(target).protocol;
@@ -527,7 +527,7 @@ export class DiskWorkspace implements Workspace {
         // Changed on this disk since it was fetched. Once more, from where it came.
         this.owner.discard(job.project, name);
         if (await this.place(job, input, name, target)) continue;
-        throw new NectaryError('hash_mismatch', `input ${input.path} does not stay as it was fetched on this donor's disk`, { details: { name } });
+        throw new NectaryError('hash_mismatch', `input ${input.path} does not stay as it was fetched on this worker's disk`, { details: { name } });
       } finally {
         this.owner.unpin(job.project, name);
       }

@@ -34,7 +34,6 @@ import { handedIn } from './handed.ts';
 import { installFiles, installLine, installScript, programHere } from './install.ts';
 import { frontPage, pageServer, tokenIn, writeAccess, type NodeAddress, type PageParts } from './node-page.ts';
 import { Lately, logEvents, nodeLines, nodeOverview } from './node-view.ts';
-import { placesOf } from './places.ts';
 import { openLive } from './screen.ts';
 import { ticketsHere } from './service.ts';
 
@@ -135,27 +134,26 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
 
 export const OPTIONS = {
   listen: { type: 'string', default: '127.0.0.1:7070', value: '<host:port>', help: 'address to listen on (default 127.0.0.1:7070)' },
-  project: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a project to let in, repeatable' },
-  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a donor to let in, repeatable' },
+  project: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a queen, a machine that sends work, to let in, by her key, repeatable' },
+  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a worker, a machine that runs jobs, to let in, repeatable' },
   store: { type: 'string', default: 'nectary-node.db', value: '<file>', help: 'SQLite file of the jobs, or :memory: to keep nothing (default nectary-node.db)' },
-  admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --donor' },
+  admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --worker' },
   'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
   'invited-only': { type: 'boolean', default: false, help: 'refuse a key that comes with no invitation, and do not show it as waiting' },
   'in-container': { type: 'boolean', default: false, help: 'it runs in a container: who reaches it is up to what publishes its ports' },
   'behind-proxy': { type: 'boolean', default: false, help: 'speak plain HTTP, on 127.0.0.1 or in a container, for something in front that speaks TLS; give its address with --public-url' },
-  'max-gb': { type: 'string', value: '<n>', help: 'most that the inputs and results of all projects may take together (default no limit but the 10 GB of each)' },
+  'max-gb': { type: 'string', value: '<n>', help: 'most that the inputs and results of all queens may take together (default no limit but the 10 GB of each)' },
   page: { type: 'string', value: '<host:port>', help: 'where the page to run the node from is on this machine, with --page-file; "off" for no page, here or at its https address' },
   'page-file': { type: 'string', value: '<file>', help: "where the page's address and token are kept, made if missing" },
   plain: { type: 'boolean', default: false, help: 'print a line per event instead of the live screen' },
-  'public-url': { type: 'string', multiple: true, default: [], value: '<url>', help: 'URL donors and bridges reach the node at, if not the listen address, repeatable' },
+  'public-url': { type: 'string', multiple: true, default: [], value: '<url>', help: 'URL workers and bridges reach the node at, if not the listen address, repeatable' },
   'own-certificate': { type: 'boolean', default: false, help: 'speak TLS on 127.0.0.1 too, with a certificate the node makes, known by the key in its address; off it, that is what it does with no --tls-cert' },
   'own-key': { type: 'string', default: 'nectary-node-tls.key', value: '<file>', help: "the key of the node's own certificate, made if missing (default nectary-node-tls.key)" },
   'tls-cert': { type: 'string', value: '<file>', help: 'TLS certificate that clients check as any other, with --tls-key' },
   'tls-key': { type: 'string', value: '<file>', help: 'private key of --tls-cert' },
 } as const satisfies Options;
 
-/** `home`: where the other pages of this machine are, when it is started as `nectary node`. */
-export async function main(argv: string[], home?: string): Promise<void> {
+export async function main(argv: string[]): Promise<void> {
   const values = flags(argv, OPTIONS, 'node src/cli/node.ts');
   const match = /^(.+):(\d+)$/.exec(values.listen);
   if (match === null) fail('--listen takes host:port');
@@ -163,7 +161,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
   const bad = keys.find((key) => !isKeyId(key));
   if (bad !== undefined) fail(`not a key id: ${bad}`);
   // Both would leave a key in that its file no longer names.
-  if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --project and --donor: give the keys in one place');
+  if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --project and --worker: give the keys in one place');
   const { 'tls-cert': cert, 'tls-key': certKey } = values;
   if ((cert === undefined) !== (certKey === undefined)) fail('--tls-cert and --tls-key go together');
   const inContainer = values['in-container'];
@@ -188,7 +186,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
   const fronted = page !== null && (own !== null || cert !== undefined || publicUrls.some((url) => url.startsWith('https:')));
   const everywhere = /^(0\.0\.0\.0|\[?::\]?)$/.test(match[1]!);
   if (everywhere && publicUrls.length === 0 && !fronted) {
-    fail(`--listen ${values.listen} is every address of this machine and the name of none: give --public-url, the URL donors and bridges are given`);
+    fail(`--listen ${values.listen} is every address of this machine and the name of none: give --public-url, the URL workers and bridges are given`);
   }
   const maxGb = values['max-gb'] === undefined ? undefined : Number(values['max-gb']);
   if (maxGb !== undefined && !(maxGb > 0 && Number.isFinite(maxGb))) fail(`--max-gb takes a number of gigabytes, not ${values['max-gb']}`);
@@ -298,7 +296,7 @@ export async function main(argv: string[], home?: string): Promise<void> {
     // The node is worth more than its page: without one it goes on, and says why.
     try {
       const token = tokenIn(pageFile, systemRandom);
-      const server = pageServer(parts, token, ticketsHere(), door, home === undefined ? undefined : placesOf({ home, here: 'node' }));
+      const server = pageServer(parts, token, ticketsHere(), door);
       const at = await server.listen(Number(page[2]), page[1]!);
       closePage = () => server.close();
       note = () => {

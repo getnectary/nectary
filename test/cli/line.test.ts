@@ -26,7 +26,7 @@ describe('status line', () => {
     w.donor(donorA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     await w.clock.advanceAsync(25_000);
-    expect(await w.line()).toMatch(new RegExp(`^${job_id.slice(0, 8)} Running on donor \\w+ for .*, last output .* ago\\. \\| reading notes\\n$`));
+    expect(await w.line()).toMatch(new RegExp(`^${job_id.slice(0, 8)} Running on worker \\w+ for .*, last output .* ago\\. \\| reading notes\\n$`));
     await w.clock.advanceAsync(60_000);
     expect(await w.line()).toBe('');
   });

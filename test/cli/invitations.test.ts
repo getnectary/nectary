@@ -175,7 +175,7 @@ describe('giving them', () => {
     const w = await office();
     const { id, token } = await w.ask();
     await w.join(donorA, token);
-    await expect(w.invite({ action: 'take_back', id })).rejects.toThrow('block that donor');
+    await expect(w.invite({ action: 'take_back', id })).rejects.toThrow('block that worker');
   });
 
   it('with the keys given as flags there are none, and a token is refused', async () => {
@@ -279,7 +279,7 @@ describe('one that lets a project in', () => {
     expect(await w.project(project).joined()).toEqual([expect.objectContaining({ donor: donorA.id })]);
     const shown = stateLines(await w.state()).join('\n');
     expect(shown).toContain(`linux  ${donorB.id}`);
-    expect(shown).toContain('a donor of');
+    expect(shown).toContain('a worker of');
   });
 
   it('blocked, it does not come back by the same one', async () => {

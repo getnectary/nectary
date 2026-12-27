@@ -1,7 +1,8 @@
 # Several machines
 
-One machine runs the node, one or more send work, and the others lend themselves. No file is edited or copied by hand: the
-node is one command, and each of the others runs one line that a page gives. Everyone involved is trusted.
+One machine runs the node, which hands jobs on. One or more are queens: a queen is the machine that sends work. The others are
+workers: a worker is a machine that runs jobs, and it decides for itself what they may do there. No file is edited or copied by hand:
+the node is one command, and each of the others runs one line. Everyone involved is trusted.
 
 ## The machine of the node
 
@@ -16,21 +17,22 @@ address the others reach the node. It makes its own certificate, so a browser wa
 [own-certificate.md](own-certificate.md). Behind a proxy that has one: `nectary node --public-url https://<name>`. The node must
 stay awake: on a Mac, `caffeinate -s nectary node`, with the power plugged in.
 
-## Each machine that sends work
+## Each queen
 
-On the page of the node, **+ One that sends work** makes a line to paste on that machine, a Mac or Linux. It puts Nectary there (in
-`~/.nectary`, with a Node of its own if there is none), connects it, gives Claude Code the tools and opens the page of its jobs:
-`http://127.0.0.1:7077`, from then on. Behind that page is one service, which the first command that needs it starts;
-`nectary queen status` and `stop` are for it.
+On the page of the node, **+ A queen** makes a line to paste on that machine, a Mac or Linux. It puts Nectary there (in
+`~/.nectary`, with a Node of its own if there is none), connects it and gives Claude Code the tools. From then on `nectary top` shows
+the queen in a terminal: the node, her workers, and the jobs that wait, run or ended. She has a page of the same, on her machine only:
+the line opens it, and `nectary queen` opens it again, at `http://127.0.0.1:7077`. Behind both is one service, which the first command
+that needs it starts; `nectary queen status` and `stop` are for it.
 
-One key serves every folder. `nectary join <code> --here` gives a folder one of its own: for work that other donors are to do, or
+One key serves every folder. `nectary join <code> --here` gives a folder one of its own: for work that other workers are to do, or
 with other permissions.
 
-## Each machine that lends itself
+## Each worker
 
-On the page of the machine that sends work, **+ A machine that lends itself** asks what it may run and makes the line for it. The same
-in a terminal: `nectary invite donor <name>`. It is made there and not at the node, because whom a donor works for is
-between the two of them, and the node could otherwise put in a machine of its own. What it lends goes at the end of the line:
+On the queen's machine, `nectary invite worker <name>` makes the line for it; `i` in `nectary top` does the same, and so does
+**+ A worker** on her page, which also asks what it may run. It is made there and not at the node, because whom a worker works for is
+between the two of them, and the node could otherwise put in a machine of its own. What the machine allows goes at the end of the line:
 
 | | |
 | --- | --- |
@@ -38,27 +40,27 @@ between the two of them, and the node could otherwise put in a machine of its ow
 | `--host` | also directly on the machine: a Mac that builds for Apple, or no Docker |
 | `--agent claude` | also Claude, with the login of that machine; `kimi`, `codex`, `gemini`, `opencode` and `qwen` too |
 | `--any-command` | those agents may run any command |
-| `--auto` | she gets what her jobs ask for, with nothing to write for each: any image, host and command, and a Docker of their own. For machines of people who trust each other |
+| `--auto` | the queen gets what her jobs ask for, with nothing to write for each: any image, host and command, and a Docker of their own. For machines of people who trust each other |
 | `--egress github.com` | any job may reach that host |
 | `--open-page` | its page opens from other machines too, over https and behind a password: for one with no screen |
 
-The donor starts by itself and goes on with the terminal closed. After a restart of the machine it does not come back alone: its
-owner says when it is lent, with `nectary donor start`. `nectary donor status`, `stop` and `page` are for it; `nectary donor` alone
+The worker starts by itself and goes on with the terminal closed. After a restart of the machine it does not come back alone: its
+owner says when it is lent, with `nectary worker start`. `nectary worker status`, `stop` and `page` are for it; `nectary worker` alone
 runs it in the terminal, which is what a unit of a service manager wants.
 
-It works for the queens its owner named and no other, and a queen sends work to the donors she accepted and no other. What each may
-do there is in `~/.nectary/donor/policy.json`, and its page shows it. Every field of it, and every flag of a donor:
-[The donor and its policy](policy.md).
+It works for the queens its owner named and no other, and a queen sends work to the workers she accepted and no other. What each may
+do there is in `~/.nectary/donor/policy.json`, and its page shows it. Every field of it, and every flag of a worker:
+[The worker and its policy](policy.md).
 
 ### When a job asks for more
 
-A job that needs a host the donor does not open, or an image or a setup it does not have, waits, and its status says so. The page of
-that donor, `http://127.0.0.1:7078` there, shows whose job it is and all that it asks, a setup whole, with two buttons:
+A job that needs a host the worker does not open, or an image or a setup it does not have, waits, and its status says so. The page of
+that worker, `http://127.0.0.1:7078` there, shows whose job it is and all that it asks, a setup whole, with two buttons:
 
 - **Allow once**: that job alone. Nothing is wider after it.
 - **Allow always**: every job of that queen from now on. With an image, any public image she names; with a setup, that one and no other.
 
-Neither is the default: a piece of research that goes out once is not a build that comes back every day. The donor takes it up at once.
+Neither is the default: a piece of research that goes out once is not a build that comes back every day. The worker takes it up at once.
 In a terminal:
 
 ```sh
@@ -69,7 +71,7 @@ nectary allow <job>              # with a setup (a script that installs what the
 ```
 
 With `--open-page` the page is also at `https://<that machine>:7444`. It has a password of its own, set on the first visit with a
-code that the donor prints when it starts and `nectary donor status` prints again. `nectary donor reset-password` takes it away.
+code that the worker prints when it starts and `nectary worker status` prints again. `nectary worker reset-password` takes it away.
 If nothing opens there, it is most likely the firewall of that machine.
 
 ## Those lines
@@ -78,38 +80,38 @@ A line is a secret until it is used: whoever runs it first gets in. It is good f
 `--valid 8h`; minutes, hours or days, 30 days at most). One more machine is one more line. Where Nectary is already,
 `nectary join` and the code at the end of the line do the same.
 
-- **For one that sends work** (also `nectary invite queen <name>`, where the node runs): access to the node, and no more. Whoever has it
-  sees no donor and no job of others.
-- **For one that lends itself**: access to the node for one donor, and what makes that donor and whoever invited it known to each
-  other: the donor learns whose jobs to take, and shows in return a proof that it had the code. The node cannot make that
-  proof, so it cannot slip in a donor of its own.
-  A machine that came by it is told of before its first job: the page shows it, or else the job that finds it goes to the donors
-  known before, or fails and is started again. For a line that went astray, **Take back** on the page, or
-  `nectary invite donor --take-back <id>`: whoever uses it gets no job.
+- **For a queen** (also `nectary invite queen <name>`, where the node runs): access to the node, and no more. Whoever has it
+  sees no worker and no job of others.
+- **For a worker**: access to the node for one worker, and what makes that worker and whoever invited it known to each
+  other: the worker learns whose jobs to take, and shows in return a proof that it had the code. The node cannot make that
+  proof, so it cannot slip in a worker of its own.
+  A machine that came by it is told of before its first job: the queen's page shows it, or else the job that finds it goes to the workers
+  known before, or fails and is started again. For a line that went astray, `nectary invite worker --take-back <id>`, or
+  **Take back** on the queen's page: whoever uses it gets no job.
 
 If a line was run by somebody else first, the machine it was for is told that it was used: `nectary node block <key id>` takes that
-donor out.
+worker out.
 
 ## With no line: ask, and be let in
 
 For a machine that no line can be taken to. A person says yes at each end, and compares a key:
 
 ```sh
-nectary connect <address> <name>                  # sends work: asks to be let in, and waits for whoever runs the node to say yes
-nectary connect <address> <name> --for <queen>    # lends itself; --host, --agent and the rest as above
-nectary accept <key> --name <name>                # on the machine that sends: takes the donor that asked, by the key it printed
+nectary connect <address> <name>                  # a queen: asks to be let in, and waits for whoever runs the node to say yes
+nectary connect <address> <name> --for <queen>    # a worker; --host, --agent and the rest as above
+nectary accept <key> --name <name>                # on the queen's machine: takes the worker that asked, by the key it printed
 ```
 
-`<queen>` is the key that `connect` printed on the machine that sends work, or its name. On the page of the node there is a button
-to let in each one that asks; `nectary node let-in <name>` does the same. The donor gets no job until that queen runs
+`<queen>` is the key that `connect` printed on the queen's machine, or her name. On the page of the node there is a button
+to let in each one that asks; `nectary node let-in <name>` does the same. The worker gets no job until that queen runs
 `nectary accept`: the node carries the word of each, and decides for neither.
 
 A machine that reaches no registry nor the node by `curl`: from a clone of the repository, `sh scripts/pack.sh` writes
 `dist/nectary.tgz`. Take it there, `tar xzf nectary.tgz`, and `./nectary/nectary` is the same command.
 
-Which models a machine has, and several providers behind one agent CLI: [The models of a donor](models.md).
+Which models a machine has, and several providers behind one agent CLI: [The models of a worker](models.md).
 
-A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the donor offers only that.
+A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the worker offers only that.
 
 ## Running the node
 
@@ -117,18 +119,19 @@ A job goes to Docker unless it asks for `"sandbox":"host"` in its needs, or the 
 nectary node page               # an address of its page that lets one browser in, once
 nectary node reset-password     # the password of that page is good no more: a new code sets the next
 nectary node show               # the same in the terminal
-nectary invite queen <name>     # the line for one machine that sends work
-nectary node let-in <key id>    # a donor; --project for one that sends work
+nectary invite queen <name>     # the line for one queen
+nectary node let-in <key id>    # a worker; --project for a queen
 nectary node block <key id>     # out at once: its sessions end and its jobs go to another
 nectary node take-back <id>     # that invitation, not used yet, lets nobody in
 ```
 
-The page shows which keys ask to come in, donors and queens (who sends work) with how each has behaved, the invitations
-and who used each, and the open jobs. Started with `--invited-only`, the node refuses a key that brings no invitation
+The page of the node is the one panel. It shows the jobs of every queen, by what a node knows of them; the workers and the queens,
+with how each has behaved; and who may connect: the keys that ask to come in, the invitations and who used each. It links to no other
+page: what a job says and prints only its queen can read, in a terminal of her machine with `nectary top`. Started with `--invited-only`, the node refuses a key that brings no invitation
 and does not list it, so strangers cannot fill that list. It decides who may connect to the node and nothing else: which
-donors a queen uses is said on the queen's machine, and whom a donor works for is in its own policy.
+workers a queen uses is said on the queen's machine, and whom a worker works for is in its own policy.
 
-`--max-gb <n>` bounds the inputs and results of all projects together. The last quarter is for results. Past it a new
+`--max-gb <n>` bounds the inputs and results of all queens together. The last quarter is for results. Past it a new
 upload is refused until jobs are closed, and the node goes on with those it has.
 
 In a container: [The node in a container](node-image.md).
@@ -143,7 +146,7 @@ one, delete it and start the node again. Never put that port behind a proxy.
 
 ## Two nodes
 
-`NECTARY_HOME` is where everything of one node, donor and project is kept (`~/.nectary` if not given). Another one is
+`NECTARY_HOME` is where everything of one node, worker and queen is kept (`~/.nectary` if not given). Another one is
 another node, with nothing in common:
 
 ```sh
@@ -152,5 +155,5 @@ nectary init --node http://127.0.0.1:7071
 nectary node --listen 127.0.0.1:7071 --public-url https://<another address>
 ```
 
-`init` there prints tools with another name, so that Claude Code has both. A machine that lends itself to both runs a donor
+`init` there prints tools with another name, so that Claude Code has both. A machine that works for both runs a worker
 for each, each with its `NECTARY_HOME`; neither knows what the other takes, so lower `resources` in their policies.

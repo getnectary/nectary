@@ -1125,7 +1125,7 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     expect(status.worker?.progress).toMatchObject({ phase: 'starting', tail: expect.stringMatching(/waiting for fake: rate limited by its provider/) });
     // Why is the donor's to say: it is under `donor_said`, never in the bridge's own words.
     const told = explain(status, null, null);
-    expect(told.summary).toMatch(/the work has not started yet\. The donor says why under donor_said/);
+    expect(told.summary).toMatch(/the work has not started yet\. The worker says why under donor_said/);
     expect(told.donor_said).toMatch(/waiting for fake: rate limited/);
 
     await w.clock.advanceAsync(300_000);
@@ -1143,7 +1143,7 @@ describe('donor loop: an agent CLI that cannot reach its provider', () => {
     const late = lateLease(w, tap);
     await w.clock.advanceAsync(20_000);
     expect(w.runner.runs).toHaveLength(1);
-    expect(w.results(late.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'fake is not logged in on this donor' });
+    expect(w.results(late.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'fake is not logged in on this worker' });
     expect(w.stateOf(late.job_id)).toBe('queued');
   });
 
@@ -1200,7 +1200,7 @@ describe('donor loop: several providers behind one agent CLI', () => {
     await w.clock.advanceAsync(100_000);
     expect(w.ran).toEqual(['deepseek', 'sonnet']);
     expect(w.stateOf(other.job_id)).toBe('done');
-    expect(w.results(late.job_id).map(({ payload }) => payload)).toMatchObject([{ status: 'failed', reason: 'provider_rate_limited', message: 'not started: fake (deepseek) is rate limited by its provider on this donor' }]);
+    expect(w.results(late.job_id).map(({ payload }) => payload)).toMatchObject([{ status: 'failed', reason: 'provider_rate_limited', message: 'not started: fake (deepseek) is rate limited by its provider on this worker' }]);
     expect(w.stateOf(late.job_id)).toBe('queued');
     expect(w.donor.holdings()).toEqual([]);
     expect(events.filter((event) => event.job_id === late.job_id)).toMatchObject([{ kind: 'refused', reason: 'provider_rate_limited' }]);
@@ -1247,7 +1247,7 @@ describe('donor loop: several providers behind one agent CLI', () => {
     const job = w.submit(asks('opus'));
     w.donor.start();
     await w.clock.advanceAsync(2_000);
-    expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'this donor does not have the model the job asks for' });
+    expect(w.results(job.job_id)[0]?.payload).toMatchObject({ status: 'refused', reason: 'policy_adapter', message: 'this worker does not have the model the job asks for' });
     expect(w.ran).toEqual([]);
   });
 });
@@ -1433,7 +1433,7 @@ describe('donor loop: a policy changed while it runs', () => {
     w.edit({ slots: 2, projects: { [other.id]: allowed } });
     await w.clock.advanceAsync(CLAIM_MS);
     expect(w.results(mine.job_id)).toMatchObject([
-      { payload: { status: 'failed', reason: 'cancelled', files: [], message: expect.stringContaining('withdrew this project') } },
+      { payload: { status: 'failed', reason: 'cancelled', files: [], message: expect.stringContaining('withdrew this queen') } },
     ]);
     expect(w.spaces.dropped).toContain(mine.job_id);
     expect(w.spaces.dropped).not.toContain(theirs.job_id);

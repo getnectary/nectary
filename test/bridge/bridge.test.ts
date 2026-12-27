@@ -246,7 +246,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(90_000);
     const view = await w.bridge.status(job_id);
     expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_seen' });
-    expect(view.summary).toBe('Queued for 1m 30s. No donor that accepts this project has been seen yet.');
+    expect(view.summary).toBe('Queued for 1m 30s. No worker of this queen has been seen yet.');
   });
 
   it('says which donor cannot run a queued job and why', async () => {
@@ -256,7 +256,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(20_000);
     const view = await w.bridge.status(job_id);
     expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run' });
-    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} does not run this kind of job`);
+    expect(view.summary).toContain(`worker ${fingerprint(donorA.id)} does not run this kind of job`);
   });
 
   it('says who runs a job and when it last printed', async () => {
@@ -266,7 +266,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(40_000);
     const view = await w.bridge.status(job_id);
     expect(view).toMatchObject({ state: 'running', reason: 'running', donor: donorA.id });
-    expect(view.summary).toMatch(new RegExp(`^Running on donor ${fingerprint(donorA.id)} for \\d+s, last output \\d+m?s ago\\.$`));
+    expect(view.summary).toMatch(new RegExp(`^Running on worker ${fingerprint(donorA.id)} for \\d+s, last output \\d+m?s ago\\.$`));
   });
 
   it('says that the donor still fetches or pulls, so a first job with a large image is not taken for a stuck one', async () => {
@@ -281,14 +281,14 @@ describe('bridge: status, wait, logs, workers', () => {
     const { job_id } = await w.bridge.start({ run: BUILD });
     const said = async () => (await w.bridge.status(job_id)).summary;
     await w.clock.advanceAsync(20_000);
-    expect(await said()).toMatch(/^Getting ready on donor .*: fetching inputs; the work has not started yet, last output/);
+    expect(await said()).toMatch(/^Getting ready on worker .*: fetching inputs; the work has not started yet, last output/);
     await w.clock.advanceAsync(70_000);
     const pulling = await w.bridge.status(job_id);
-    expect(pulling.summary).toMatch(/^Getting ready on donor .*: pulling an image \(the donor says which under donor_said\); the work has not started yet/);
+    expect(pulling.summary).toMatch(/^Getting ready on worker .*: pulling an image \(the worker says which under donor_said\); the work has not started yet/);
     expect(pulling.summary).not.toContain('rust@');
     expect(pulling.donor_said).toBe(`pulling image ${image}: 1 of 8 layers`);
     await w.clock.advanceAsync(70_000);
-    expect(await said()).toMatch(/^Running on donor /);
+    expect(await said()).toMatch(/^Running on worker /);
     expect(await w.bridge.status(job_id)).not.toHaveProperty('donor_said');
   });
 
@@ -338,9 +338,9 @@ describe('bridge: status, wait, logs, workers', () => {
       [donorA.id, true],
       [donorB.id, false],
     ]);
-    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image. A job there may run for 2h at most (needs.max_wall_s 7200) and send back 95.4 MiB: one that asks for more waits.`);
+    expect(workers[0]?.summary).toBe(`worker ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image. A job there may run for 2h at most (needs.max_wall_s 7200) and send back 95.4 MiB: one that asks for more waits.`);
     expect(workers[0]?.setup).toBe('ask');
-    expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
+    expect(workers[1]?.summary).toBe(`worker ${fingerprint(donorB.id)} has never reached the node.`);
   });
 
   it('says which donors give a job a Docker of its own, and why a job that asks for one waits for the others', async () => {
@@ -366,7 +366,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await alone.clock.advanceAsync(20_000);
     const view = await alone.bridge.status(waiting.job_id);
     expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run' });
-    expect(view.summary).toContain(`donor ${fingerprint(donorB.id)} gives the jobs of this project no Docker of their own (needs.docker)`);
+    expect(view.summary).toContain(`worker ${fingerprint(donorB.id)} gives the jobs of this queen no Docker of their own (needs.docker)`);
   });
 
   it('says which commands agents may run for this project, the model and the machine, and nothing of another project\'s', async () => {
@@ -444,7 +444,7 @@ describe('bridge: what a job needs of the machine', () => {
     const w = world();
     const image = `docker.io/library/gcc@sha256:${'e'.repeat(64)}`;
     for (const needs of [{ sandbox: 'docker' as const, resources: { os: 'macos' as const } }, { image, resources: { os: 'windows' as const } }]) {
-      await expect(w.bridge.start({ run: BUILD, needs })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor can run it: .* always linux, and the job asks for os (macos|windows)/) });
+      await expect(w.bridge.start({ run: BUILD, needs })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no worker can run it: .* always linux, and the job asks for os (macos|windows)/) });
     }
     expect(w.store.listJobs(project.id)).toEqual([]);
     for (const needs of [{ sandbox: 'docker' as const, resources: { os: 'linux' as const } }, { image }, { resources: { os: 'macos' as const } }]) await w.bridge.start({ run: BUILD, needs });
@@ -458,8 +458,8 @@ describe('bridge: what a job needs of the machine', () => {
     await w.clock.advanceAsync(1_000);
     const view = await w.bridge.status(job_id);
     expect(view.reason).toBe('no_donor_can_run');
-    expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} has not the hardware the job needs (what it lacks is under node_said)`);
-    expect(view.node_said).toBe(`donor ${fingerprint(donorA.id)} does not offer an amd64 machine, a GPU with 16000 MB`);
+    expect(view.summary).toContain(`worker ${fingerprint(donorA.id)} has not the hardware the job needs (what it lacks is under node_said)`);
+    expect(view.node_said).toBe(`worker ${fingerprint(donorA.id)} does not offer an amd64 machine, a GPU with 16000 MB`);
   });
 
   it('status says which limit of a donor the job asks more than, and workers says the limits before any job is started', async () => {
@@ -474,7 +474,7 @@ describe('bridge: what a job needs of the machine', () => {
     const view = await w.bridge.status(job_id);
     expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run', attempts_used: 0 });
     expect(view.summary).toContain(
-      `donor ${fingerprint(donorA.id)} lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h (28800): start it again asking for less, or its owner raises it in its policy`,
+      `worker ${fingerprint(donorA.id)} lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h (28800): start it again asking for less, or its owner raises it in its policy`,
     );
   });
 });
@@ -511,7 +511,7 @@ describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
     const said = utf8('nectary: waiting for fake: rate limited by its provider\n');
     const sealed_tail = toBase64Url(sealPart(project.secrets.jobKey(job_id), PART.log(job_id, donorA.id), said, new SeededRandom(1).bytes(12)));
     w.node.leases.heartbeat(donorA.id, lease!.lease_id, { counter: 1, progress: { phase: 'starting', sealed_tail } });
-    const shown = { summary: expect.stringMatching(/the work has not started yet\. The donor says why under donor_said\.$/), donor_said: 'waiting for fake: rate limited by its provider' };
+    const shown = { summary: expect.stringMatching(/the work has not started yet\. The worker says why under donor_said\.$/), donor_said: 'waiting for fake: rate limited by its provider' };
     expect(await w.bridge.status(job_id)).toMatchObject(shown);
     expect((await w.bridge.open()).jobs[0]).toMatchObject(shown);
     expect(JSON.stringify(w.node.jobs.status(project.id, job_id))).not.toContain('rate limited');
@@ -523,7 +523,7 @@ describe('bridge: a donor whose agent CLI cannot reach its provider', () => {
     await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
     await w.clock.advanceAsync(35_000);
     const [worker] = await w.bridge.workers();
-    expect(worker?.summary).toContain('fake: not logged in on the donor, so it takes no fake job until someone logs it in and restarts the donor.');
+    expect(worker?.summary).toContain('fake: not logged in on the worker, so it takes no fake job until someone logs it in and restarts the worker.');
   });
 });
 
@@ -541,8 +541,8 @@ describe('bridge: result and files', () => {
     w.donor({ key: donorA, script: { ...SUMMARY, fetch_ms: 10_000 } });
     const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE] });
     await w.during(w.bridge.wait(job_id, 600_000), 600_000);
-    expect((await w.bridge.result(job_id)).summary).toBe('Done. Took 50s on the donor: 10s fetching inputs, 40s running.');
-    expect((await w.bridge.status(job_id)).summary).toContain('Took 50s on the donor: 10s fetching inputs, 40s running.');
+    expect((await w.bridge.result(job_id)).summary).toBe('Done. Took 50s on the worker: 10s fetching inputs, 40s running.');
+    expect((await w.bridge.status(job_id)).summary).toContain('Took 50s on the worker: 10s fetching inputs, 40s running.');
   });
 
   it('returns the message, the file list and the donor of a verified result', async () => {
@@ -745,7 +745,7 @@ describe('bridge: send', () => {
     const { w, a, job_id, view } = await failedJob();
     // Already in the answer of the wait that saw it end.
     expect(view.kept).toEqual({ donor: donorA.id, until_ms: T0 + 50_000 + 1_800_000 });
-    expect(view.summary).toMatch(new RegExp(`^Failed .* on donor ${fingerprint(donorA.id)}: the model provider rate-limited the donor\\. .*Its folder is kept on donor ${fingerprint(donorA.id)} for another (30m|29m \\d+s), until about \\d\\d:\\d\\d UTC: send goes on in it, in the same session if there is one; close drops it\\.$`));
+    expect(view.summary).toMatch(new RegExp(`^Failed .* on worker ${fingerprint(donorA.id)}: the model provider rate-limited the worker\\. .*Its folder is kept on worker ${fingerprint(donorA.id)} for another (30m|29m \\d+s), until about \\d\\d:\\d\\d UTC: send goes on in it, in the same session if there is one; close drops it\\.$`));
     const first = await w.bridge.send(job_id, 'Go on.');
     expect(first).toEqual({ job_id, seq: 1, restarted: false });
     expect(await w.bridge.send(job_id, 'Go on.')).toEqual(first);
@@ -809,7 +809,7 @@ describe('bridge: send', () => {
     const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES_FILE], attempts: 1 });
     const view = await w.during(w.bridge.wait(job_id, 60_000), 60_000);
     expect(view.kept).toEqual({ donor: donorA.id, until_ms: null });
-    expect(view.summary).toMatch(/Whether its folder is kept, donor [0-9a-f]+ has not said/);
+    expect(view.summary).toMatch(/Whether its folder is kept, worker [0-9a-f]+ has not said/);
   });
 
   it('a close lets the folder of a failed job go, and nothing speaks of it after', async () => {
@@ -1004,7 +1004,7 @@ describe('bridge: what an agent is to work by', () => {
   it('a donor of before, which would run the agent without it in silence, is left out, and so is one never seen', async () => {
     const w = world();
     w.node.leases.claim(donorA.id, 'by-hand', before);
-    await expect(w.bridge.start({ run: BRINGS, files: [RULES] })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor this project accepts says that its agents get the context/) });
+    await expect(w.bridge.start({ run: BRINGS, files: [RULES] })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no worker of this queen says that its agents get the context/) });
     expect(w.store.listJobs(project.id)).toEqual([]);
     // With none it goes where it always did.
     const plain = await w.bridge.start({ run: SUMMARISE });
@@ -1062,7 +1062,7 @@ describe('bridge: the model a job asks for', () => {
     w.donor({ key: donorA, policy: { models: { fake: ['sonnet', 'haiku'] } } });
     await w.clock.advanceAsync(1_000);
     // donorB has never been seen: it does not make a wrong name wait for it.
-    await expect(w.bridge.start({ run: asks('sonet') })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no donor this project accepts has the model sonet for fake\./), details: { models: { fake: ['sonnet', 'haiku'] } } });
+    await expect(w.bridge.start({ run: asks('sonet') })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringMatching(/no worker of this queen has the model sonet for fake\./), details: { models: { fake: ['sonnet', 'haiku'] } } });
     await expect(w.bridge.start({ run: asks('sonnet', ['other']) })).rejects.toMatchObject({ code: 'bad_request', details: { models: { other: [] } } });
     await expect(w.bridge.start({ run: asks('sonnet'), deny: [donorA.id] })).resolves.toMatchObject({ job_id: expect.any(String) });
     expect(w.store.listJobs(project.id)).toHaveLength(1);

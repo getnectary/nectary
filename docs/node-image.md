@@ -1,11 +1,11 @@
 # The node in a container
 
-An image of the node, for wherever containers run. What is in front of it, how it is restarted and how its volume is
+An image of the node, the program that hands jobs on, for wherever containers run. What is in front of it, how it is restarted and how its volume is
 copied are up to whoever runs it.
 
 ## Have a look first
 
-All of Nectary in one container, with a job done: a node, a machine that sends work and one that lends itself.
+All of Nectary in one container, with a job done: a node, a queen (the machine that sends work) and a worker (a machine that runs jobs).
 
 ```sh
 docker run --rm -it -p 127.0.0.1:7077-7079:7077-7079 ghcr.io/getnectary/nectary try
@@ -23,7 +23,8 @@ docker logs nectary      # its page, and the code that the first visit asks for
 
 Open `https://<address of this machine>:7443`. The browser warns once, since nobody but the node vouches for its
 certificate: go on. The page asks for the code, for a password, and at which address other machines reach this node; from
-then on everything is done there.
+then on everything about the node is done there: it is the one panel, with the jobs of every queen by what a node knows, the workers,
+the queens, and who may connect.
 
 - **`/data`** is the node: who is let in, the jobs, their files, the password, the flags it was given. Another container
   over the same volume carries on, and needs no flags. Let one container at a time use it. A folder of the machine in its
@@ -40,7 +41,7 @@ The commands of the node work inside:
 
 ```sh
 docker exec nectary nectary node show                   # who is in, and what the jobs do
-docker exec nectary nectary invite queen laptop         # the code for one machine that is to send work
+docker exec nectary nectary invite queen laptop         # the line for one queen
 docker exec nectary nectary node page                   # an address that lets one browser in, good once
 docker exec nectary nectary node reset-password         # the password is good no more: a new code sets the next
 ```
@@ -69,7 +70,7 @@ docker build -t nectary -f images/node/Dockerfile .
 
 ## More than one
 
-A node serves several projects, each apart from the rest. For a group that is to share nothing, not even the disk or the
+A node serves several queens, each apart from the rest. For a group that is to share nothing, not even the disk or the
 list of who is in, run another container: another name, another volume, another port (`-p 7444:7443`).
 
 ## A newer version

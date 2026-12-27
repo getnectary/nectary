@@ -27,7 +27,7 @@ const COMMAND_MS = 60_000;
 const LOOK_MS = 50;
 /** Says that what is in a folder was made by this, and may go. */
 const MARK = 'try.json';
-const JOB = 'echo "Hello from $(uname -sm)."; echo "This was run by the machine that lends itself, and only the one that sent it can read it."; date > out/when.txt';
+const JOB = 'echo "Hello from $(uname -sm)."; echo "This was run by the worker, and only the queen that sent it can read it."; date > out/when.txt';
 
 export interface TryOptions {
   /** What `nectary` is here. */
@@ -63,7 +63,7 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     ending = true;
     // In a container all of it ends with this process.
     if (contained !== null) return;
-    await Promise.all([nectary('donor', 'stop'), nectary('queen', 'stop')].map((one) => one.catch(() => undefined)));
+    await Promise.all([nectary('worker', 'stop'), nectary('queen', 'stop')].map((one) => one.catch(() => undefined)));
     node?.kill('SIGTERM');
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
@@ -94,35 +94,35 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     done('a node, which hands jobs on and cannot read them');
 
     await nectary('connect', `http://127.0.0.1:${port}`, 'you', '--no-claude');
-    done('a machine that sends work, called you');
+    done('a queen, the machine that sends work, called you');
 
-    const code = /nectary1\.\S+/.exec(await nectary('invite', 'donor', 'helper'))?.[0];
-    if (code === undefined) throw new NectaryError('internal', 'nectary invite donor printed no code');
+    const code = /nectary1\.\S+/.exec(await nectary('invite', 'worker', 'helper'))?.[0];
+    if (code === undefined) throw new NectaryError('internal', 'nectary invite worker printed no code');
     await nectary('join', code, '--host', '--no-start');
     onlyHere(join(home, 'donor', 'policy.json'));
-    await nectary('donor', 'start');
+    await nectary('worker', 'start');
     // So that it is known before the job that is to go there.
     await nectary('jobs', 'workers');
-    done('a machine that lends itself, called helper');
+    done('a worker, the machine that runs jobs, called helper');
 
     const id = (await nectary('jobs', 'start', '--', 'sh', '-c', JOB)).trim();
     await nectary('jobs', 'wait', id, '--max-s', '30');
     done('a job, sent by the one and done by the other');
 
     const ofQueen = pageOf(await nectary('queen', 'status', '--json'), ticket);
-    const ofDonor = pageOf(await nectary('donor', 'status', '--json'), ticket);
+    const ofDonor = pageOf(await nectary('worker', 'status', '--json'), ticket);
     const { url } = readJson<{ url?: string }>(join(home, 'node', 'page.json'), {});
     const jobs = contained === null ? `NECTARY_HOME=${home} ${calledHere(program)} jobs` : `docker exec ${hostname()} nectary jobs`;
     say();
     say('See it in a browser of this machine', 'section');
     say(`  the job, what it printed, its file   ${ofQueen}`);
-    say(`  the machine that did it              ${ofDonor}`);
+    say(`  the worker that did it               ${ofDonor}`);
     say(`  the node between the two             ${url}/#${ticket}`);
     say();
     say('Go on', 'section');
     say(`  another job                          ${jobs} start -- sh -c 'uname -a; date'`);
     say(`  one that has to ask first            ${jobs} start --needs '{"egress":["example.org"]}' -- echo let`);
-    say('                                       it waits until you say yes on the page of the machine that did the first');
+    say('                                       it waits until you say yes on the page of the worker that did the first');
     say();
     say('Ctrl-C ends it, and nothing is kept. It is to look at, not to work with: here the jobs run beside the node, as its same user.', 'dim');
     say('For real, on machines of your own: https://github.com/getnectary/nectary', 'dim');

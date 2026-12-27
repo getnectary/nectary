@@ -49,7 +49,7 @@ describe('a machine that lends itself with no terminal open', { timeout: 60_000 
   it('starts with the line that joins it, does the jobs, shows them on its page, and ends when it is told', async () => {
     const { worker, joined, run, donor } = await working();
     expect(joined.code, joined.err).toBe(0);
-    expect(joined.out).toContain('this machine lends itself from now on');
+    expect(joined.out).toContain('this machine is a worker from now on');
     const now = status(worker);
     expect(now).toMatchObject({ runs: true, alone: true, ready: true, running: 0 });
     // Whoever can open its socket can end it, and read what the jobs print.
@@ -67,13 +67,13 @@ describe('a machine that lends itself with no terminal open', { timeout: 60_000 
     // Asked for again, it is the same one; and nobody else gets its folder, whose jobs it would take for leftovers.
     expect(donor('start').out).toContain(`it runs already, process ${now.pid}`);
     expect(donor('--plain')).toMatchObject({ code: 2, err: expect.stringContaining(`runs already, process ${now.pid}`) });
-    expect(nectary(worker, ['join', codeIn(run('invite', 'donor').out)]).out).toContain('the donor that runs here takes it up by itself');
+    expect(nectary(worker, ['join', codeIn(run('invite', 'donor').out)]).out).toContain('the worker that runs here takes it up by itself');
     expect(status(worker).pid).toBe(now.pid);
 
     run('jobs', 'stop', id);
-    expect(donor('stop')).toMatchObject({ code: 0, out: expect.stringContaining('lent to nobody until nectary donor start') });
+    expect(donor('stop')).toMatchObject({ code: 0, out: expect.stringContaining('takes no job until nectary worker start') });
     expect(gone(now.pid)).toBe(true);
-    expect(donor('stop')).toMatchObject({ code: 0, out: 'no donor of this machine runs\n' });
+    expect(donor('stop')).toMatchObject({ code: 0, out: 'no worker of this machine runs\n' });
     expect(status(worker)).toEqual({ runs: false });
     expect(existsSync(join(worker, 'donor', 'running.json'))).toBe(false);
   });
@@ -133,7 +133,7 @@ describe('a machine that lends itself with no terminal open', { timeout: 60_000 
 
     const id = run('jobs', 'start', '--needs', '{"egress":["repo.example"]}', '--', 'echo', 'out').out.trim();
     await expect.poll(async () => (await page.refresh(), page.at('asks').textContent), { timeout: 15_000 }).toContain('to reach repo.example');
-    expect(run('jobs', 'status', id).out).toContain('nectary donor page');
+    expect(run('jobs', 'status', id).out).toContain('nectary worker page');
     expect(donor('status').out).toContain('a job waits for more than this machine gives');
     await page.at(`once ${id}`).fire('click');
     expect(run('jobs', 'wait', id, '--max-s', '20').code).toBe(0);
@@ -148,8 +148,8 @@ describe('a machine that lends itself with no terminal open', { timeout: 60_000 
 
   it('says why it does not start: nobody to work for, or a policy that is not good', () => {
     const home = folder();
-    expect(nectary(home, ['donor', 'start'])).toMatchObject({ code: 2, err: expect.stringContaining('lends itself to nobody yet') });
-    expect(nectary(home, ['donor', 'page'])).toMatchObject({ code: 2, err: expect.stringContaining('nectary donor start') });
+    expect(nectary(home, ['donor', 'start'])).toMatchObject({ code: 2, err: expect.stringContaining('works for nobody yet') });
+    expect(nectary(home, ['donor', 'page'])).toMatchObject({ code: 2, err: expect.stringContaining('nectary worker start') });
     nectary(home, ['donor', '--node', 'http://127.0.0.1:9']);
     writeFileSync(join(home, 'donor', 'policy.json'), JSON.stringify({ ...json(join(home, 'donor', 'policy.json')), slots: 0 }));
     expect(nectary(home, ['donor', 'start'])).toMatchObject({ code: 2, err: expect.stringMatching(/did not start: it ended with 2[\s\S]*slots[\s\S]*all it said is in/) });

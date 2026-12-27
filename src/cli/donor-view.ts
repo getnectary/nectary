@@ -40,7 +40,7 @@ export function watchLink(link: NodeLink, clock: Clock, log: EventLog): { link: 
       // Not one call's trouble but the donor's: said once, or it would look connected and idle for ever.
       if (thrown instanceof NectaryError && REFUSED.includes(thrown.code) && refused !== thrown.message) {
         refused = thrown.message;
-        log.add(clock.nowMs(), `the node refuses this donor: ${thrown.message}`);
+        log.add(clock.nowMs(), `the node refuses this worker: ${thrown.message}`);
       }
       throw thrown;
     }
@@ -62,17 +62,17 @@ export function donorEventText(event: DonorEvent): string {
   const what = (seq: number): string => (seq === 0 ? job : `${job} (follow-up ${seq})`);
   switch (event.kind) {
     case 'started':
-      return `${what(event.seq)} started, for project ${fingerprint(event.project)}`;
+      return `${what(event.seq)} started, for queen ${fingerprint(event.project)}`;
     case 'ended':
       return `${what(event.seq)} ${event.status} in ${ago(event.ran_ms)}${event.reason === undefined ? '' : `: ${reasonWords(event.reason)}`}`;
     case 'refused':
       return `${job} refused: ${reasonWords(event.reason)}`;
     case 'restored':
-      return `${job} carried over from before the donor stopped: ${event.phase === 'idle' ? 'kept for a follow-up' : 'its result is still to be sent'}`;
+      return `${job} carried over from before the worker stopped: ${event.phase === 'idle' ? 'kept for a follow-up' : 'its result is still to be sent'}`;
     case 'withdrawn':
-      return `${job} stopped: its project ${fingerprint(event.project)} was taken out of the policy`;
+      return `${job} stopped: its queen ${fingerprint(event.project)} was taken out of the policy`;
     case 'cancelled':
-      return `${job} cancelled by its project`;
+      return `${job} cancelled by its queen`;
   }
 }
 
@@ -91,20 +91,20 @@ const PHASES = { waiting: 'waiting to start', running: 'running', sending: 'send
 export function donorLines(view: DonorScreen, size: Size): Line[] {
   const { snapshot, contact, now_ms: now } = view;
   const { policy } = snapshot;
-  const lines: Line[] = [{ text: `nectary donor ${fingerprint(view.id)}`, style: 'brand' }];
+  const lines: Line[] = [{ text: `nectary worker ${fingerprint(view.id)}`, style: 'brand' }];
   const since = ago(now - contact.since_ms);
   if (contact.answers === null) lines.push({ text: `node ${view.node}: connecting for ${since}`, style: 'wait' });
   else if (contact.answers) lines.push({ text: `node ${view.node}: connected for ${since}`, style: 'good' });
   else lines.push({ text: `node ${view.node}: no answer for ${since}, trying again`, style: 'bad' });
   lines.push({ text: `slots: ${snapshot.free_slots} free of ${policy.slots}   agents: ${policy.adapters.join(', ') || 'none'}` });
   for (const pause of snapshot.paused) {
-    const until = pause.until_ms === null ? 'not logged in: log it in and restart the donor' : `rate limited, back in ${ago(pause.until_ms - now)}`;
+    const until = pause.until_ms === null ? 'not logged in: log it in and restart the worker' : `rate limited, back in ${ago(pause.until_ms - now)}`;
     lines.push({ text: `${pausedName(pause)} paused: ${until}`, style: 'bad' });
   }
 
-  lines.push({ text: '' }, { text: 'Projects', style: 'section' });
+  lines.push({ text: '' }, { text: 'Queens', style: 'section' });
   const projects = Object.entries(policy.projects);
-  if (projects.length === 0) lines.push({ text: '  none: this donor takes no work', style: 'dim' });
+  if (projects.length === 0) lines.push({ text: '  none: this worker takes no work', style: 'dim' });
   else if (policy.auto === true) lines.push({ text: '  auto: each gets what its jobs ask for, a Docker of its own too', style: 'dim' });
   for (const [project, allowed] of projects) {
     const tools = allowed.agent_tools ?? [];

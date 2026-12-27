@@ -21,7 +21,7 @@ export interface DonorHello {
   /** Of the code it runs. */
   print: string;
   since_ms: number;
-  /** Started by `nectary donor start`, in no terminal: it can start itself again. */
+  /** Started by `nectary worker start`, in no terminal: it can start itself again. */
   alone: boolean;
   /** It takes work. Until then `doing` says what it is at. */
   ready: boolean;
@@ -72,7 +72,7 @@ export async function takePlace(place: Place): Promise<() => void> {
   ownFolder(place.dir);
   ownFolder(dirname(place.socket));
   const refuse = (pid: number | undefined): never => {
-    throw new NectaryError('state_conflict', `a donor of ${place.home} runs already, process ${pid}: nectary donor status says how it is, and nectary donor stop ends it`);
+    throw new NectaryError('state_conflict', `a worker of ${place.home} runs already, process ${pid}: nectary worker status says how it is, and nectary worker stop ends it`);
   };
   const pidNow = (): number | undefined => readJson<{ pid?: number }>(place.running, {}).pid;
   const before = await askControl<DonorHello>(place.socket, 'hello').catch(() => null);
@@ -89,7 +89,7 @@ export async function takePlace(place: Place): Promise<() => void> {
         if ((thrown as NodeJS.ErrnoException).code !== 'EEXIST' || tries > 2) throw thrown;
       }
       const pid = pidNow();
-      if (pid !== undefined && pid !== process.pid && alive(pid) && /\bdonor\b/.test(commandOf(pid))) refuse(pid);
+      if (pid !== undefined && pid !== process.pid && alive(pid) && /\b(worker|donor)\b/.test(commandOf(pid))) refuse(pid);
       // Of one that was killed; unless another took its place while this one looked.
       if (pidNow() === pid) rmSync(place.running, { force: true });
     }
@@ -136,7 +136,7 @@ export async function openDesk({ place, alone, page: told, keepPage, openPage, s
     // Answered first: whoever asked waits for the process to go, not for the socket.
     stop: () => void systemClock.after(20, stop),
     renew: () => {
-      if (!alone) throw new NectaryError('state_conflict', 'it was not started by nectary donor start');
+      if (!alone) throw new NectaryError('state_conflict', 'it was not started by nectary worker start');
       renewing = true;
       systemClock.after(20, renew);
     },

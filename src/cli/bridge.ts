@@ -18,9 +18,9 @@ import type { Service } from './queen.ts';
 
 export const OPTIONS = {
   node: { type: 'string', value: '<url>', help: 'the node to work through; if not given, the one saved in --dir' },
-  dir: { type: 'string', default: DEFAULT_DIR, value: '<dir>', help: `where the project keeps its key, journal, node and donors (default ${DEFAULT_DIR})` },
-  key: { type: 'string', value: '<file>', help: 'the project key, made if missing (default <dir>/project.key)' },
-  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a donor this project accepts, repeatable; if none, those saved in --dir' },
+  dir: { type: 'string', default: DEFAULT_DIR, value: '<dir>', help: `where the queen, who sends work, keeps her key, journal, node and workers (default ${DEFAULT_DIR})` },
+  key: { type: 'string', value: '<file>', help: 'the key of the queen, made if missing (default <dir>/project.key)' },
+  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a worker, the machine that runs jobs, that is to work for this queen, repeatable; if none, those saved in --dir' },
   'allow-path': { type: 'string', multiple: true, default: [], value: '<dir>', help: 'one more directory get_file may save under, repeatable' },
 } as const satisfies Options;
 
@@ -31,7 +31,7 @@ export async function main(argv: string[], service?: Service): Promise<void> {
   const through = flagged || !existsSync(join(values.dir, CONFIG)) ? null : await service?.open(resolve(values.dir));
   const { bridge, project, own } = through ?? openBridge(values, true);
   // stdout carries MCP messages only; anything for a person goes to stderr.
-  process.stderr.write(`nectary bridge for project ${project}\n`);
+  process.stderr.write(`nectary bridge for queen ${project}\n`);
   onSignal(() => undefined);
   await serveMcp(bridge, { cwd: process.cwd(), own, savePaths: values['allow-path'].map((path) => resolve(path)) }, process.stdin, process.stdout);
   process.exit(0);

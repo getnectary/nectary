@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nectary · this machine lends itself</title>
+<title data-text="title"></title>
 <style>/* face */
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .fact { padding: 12px 16px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0 -1px -1px 0; display: grid; gap: 2px; align-content: start; min-width: 0; }
@@ -19,79 +19,239 @@
 </head>
 <body>
 <main>
-  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span id="title">a machine that lends itself</span></h1><nav id="places" aria-label="Pages of this machine" hidden></nav><p class="small push" id="node"></p><button type="button" id="leave" hidden>Log out</button></header>
+  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span id="title" data-text="what_it_is"></span></h1><nav id="places" data-label="pages_here" hidden></nav><p class="small push" id="node"></p><button type="button" id="leave" data-text="log_out" hidden></button><button type="button" id="language" data-text="language_other"></button></header>
   <p class="notice" id="notice" role="status" hidden></p>
   <div class="panel box door" id="first" hidden>
-    <h2>This machine is yours: set the password of its page</h2>
+    <h2 data-text="first_title"></h2>
     <form id="first-form">
-      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
-      <label>Code<span class="small">The machine printed it when it started. There, again: nectary donor status</span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
-      <label>Password<span class="small">Ten characters or more. Whoever has it says what jobs may do on that machine</span><input id="first-password" type="password" autocomplete="new-password" required></label>
-      <button type="submit" class="go">Set it and go in</button>
+      <input type="text" autocomplete="username" value="nectary" data-label="keeper" readonly hidden>
+      <label data-text="code"><span class="small" data-text="first_code"></span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
+      <label data-text="password"><span class="small" data-text="first_password"></span><input id="first-password" type="password" autocomplete="new-password" required></label>
+      <button type="submit" class="go" data-text="set_password"></button>
     </form>
   </div>
   <div class="panel box door" id="enter" hidden>
-    <h2>The page of a machine that lends itself</h2>
+    <h2 data-text="enter_title"></h2>
     <form id="enter-form">
-      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
-      <label>Password<input id="enter-password" type="password" autocomplete="current-password" required></label>
-      <button type="submit" class="go">Go in</button>
+      <input type="text" autocomplete="username" value="nectary" data-label="keeper" readonly hidden>
+      <label data-text="password"><input id="enter-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="go" data-text="go_in"></button>
     </form>
-    <p class="small">Forgotten? On that machine: nectary donor reset-password</p>
+    <p class="small" data-text="forgotten"></p>
   </div>
   <div id="content" hidden>
     <p class="notice" id="doing" role="status" hidden></p>
     <div id="asking" hidden>
-      <h2>Waiting for you to say yes<span id="asks-count"></span></h2>
+      <h2 data-text="asks"><span id="asks-count"></span></h2>
       <div class="panel" id="asks"></div>
-      <p class="small under">To say no, leave it: the job goes on waiting, goes to another machine that gives it, or is stopped by whoever sent it.</p>
+      <p class="small under" data-text="say_no"></p>
     </div>
-    <h2>Running here<span id="jobs-count"></span></h2>
+    <h2 data-text="running_here"><span id="jobs-count"></span></h2>
     <div class="panel" id="jobs"></div>
-    <h2>What it lends</h2>
+    <h2 data-text="gives"></h2>
     <div class="panel facts" id="lends"></div>
-    <h2>Who it works for<span id="works-count"></span></h2>
+    <h2 data-text="works_for"><span id="works-count"></span></h2>
     <div class="panel" id="works"></div>
-    <h2>Lately</h2>
+    <h2 data-text="lately"></h2>
     <div class="panel" id="lately"></div>
     <div class="foot">
       <p class="small" id="print"></p>
       <p class="small" id="policy"></p>
-      <p class="small">To lend it to nobody: nectary donor stop. After a restart of the machine: nectary donor start.</p>
+      <p class="small" data-text="decides"></p>
     </div>
   </div>
 </main>
 <script>
 'use strict';
 /* face */
-const { open, call, failed, isLocal } = doorway({ command: 'nectary donor page', silent: 'That machine does not answer.', refresh: () => refresh() });
-const PHASE = { waiting: ['wait', 'waiting to start'], running: ['run', 'running'], sending: ['run', 'sending its result'], idle: ['good', 'done, kept for a follow-up'] };
+/** What this page says and the others do not. */
+const TEXTS = {
+  texts: {
+    title: { en: 'Nectary · worker', es: 'Nectary · worker' },
+    what_it_is: { en: 'worker: a machine that runs jobs', es: 'worker: una máquina que ejecuta jobs' },
+    machine_runs: { en: 'worker: {machine} runs jobs', es: 'worker: {machine} ejecuta jobs' },
+    first_title: { en: 'This machine is yours: set the password of its page', es: 'Esta máquina es tuya: pon la contraseña de su página' },
+    first_code: { en: 'The machine printed it when it started. There, again: nectary worker status', es: 'La máquina lo mostró al arrancar. Para verlo otra vez, allí: nectary worker status' },
+    first_password: { en: 'Ten characters or more. Whoever has it says what jobs may do on that machine', es: 'Diez caracteres o más. Quien la tiene decide qué pueden hacer los jobs en esa máquina' },
+    enter_title: { en: 'The page of a worker, a machine that runs jobs', es: 'La página de un worker, una máquina que ejecuta jobs' },
+    forgotten: { en: 'Forgotten? On that machine: nectary worker reset-password', es: '¿La has olvidado? En esa máquina: nectary worker reset-password' },
+    silent: { en: 'That machine does not answer.', es: 'Esa máquina no responde.' },
+    now: { en: 'Now: {doing}', es: 'Ahora: {doing}' },
+    getting_ready: { en: 'getting ready', es: 'preparándose' },
+    connecting: { en: 'connecting', es: 'conectando' },
+    connected: { en: 'connected for {time}', es: 'conectado desde hace {time}' },
+    no_answer: { en: 'no answer for {time}: what runs goes on, and it is tried again', es: 'sin respuesta desde hace {time}: lo que está en marcha sigue, y se vuelve a intentar' },
+
+    asks: { en: 'Waiting for you to say yes', es: 'Esperan a que des permiso' },
+    say_no: { en: 'To say no, leave it: the job goes on waiting, goes to another worker that gives it, or is stopped by the queen, the machine that sent it.', es: 'Para decir que no, déjalo: el job sigue esperando, se va a otro worker que se lo dé, o lo para la queen, la máquina que lo mandó.' },
+    asks_for: { en: ' asks, for its job {job}:', es: ' pide, para su job {job}:' },
+    to_reach: { en: 'to reach {hosts}', es: 'llegar a {hosts}' },
+    to_run_in: { en: 'to run in the image {image}', es: 'ejecutarse en la imagen {image}' },
+    to_set_up: { en: 'to have this run over its image, in Docker, with the rights to install. What comes out is kept for later jobs:', es: 'ejecutar esto sobre su imagen, en Docker, con permiso para instalar. Lo que salga se guarda para otros jobs:' },
+    allow_once: { en: 'Allow once', es: 'Permitir una vez' },
+    once_what: { en: 'This job alone. Nothing is wider after it.', es: 'Solo este job. Después no queda nada más abierto que antes.' },
+    allow_always: { en: 'Allow always', es: 'Permitir siempre' },
+    always_sure: { en: 'Always, from now on?', es: '¿Siempre, de ahora en adelante?' },
+    always_what: { en: 'Every job of {of} from now on may {what}.', es: 'De ahora en adelante, cualquier job de {of} podrá {what}.' },
+    reach: { en: 'reach {hosts}', es: 'llegar a {hosts}' },
+    run_any_image: { en: 'run in any public image it names', es: 'ejecutarse en cualquier imagen pública que indique' },
+    run_this_setup: { en: 'have this setup run, and no other', es: 'ejecutar este setup, y ningún otro' },
+
+    running_here: { en: 'Running here', es: 'En marcha aquí' },
+    phase_waiting: { en: 'waiting to start', es: 'esperando para empezar' },
+    phase_running: { en: 'running', es: 'en marcha' },
+    phase_sending: { en: 'sending its result', es: 'enviando su resultado' },
+    phase_idle: { en: 'done, kept for a follow-up', es: 'terminado, guardado por si continúa' },
+    ended_kept: { en: '{ended}, kept for a follow-up', es: '{ended}, guardado por si continúa' },
+    job_for: { en: ' for {time} · {kind} of {of} · {job}', es: ' desde hace {time} · {kind} de {of} · {job}' },
+    job_for_followup: { en: ' for {time} · {kind} of {of}, follow-up {seq} · {job}', es: ' desde hace {time} · {kind} de {of}, continuación {seq} · {job}' },
+    last_output: { en: 'last output {time} ago', es: 'última salida hace {time}' },
+    dropped: { en: 'dropped in {time} at most, or once its queen closes it', es: 'se borra dentro de {time} como mucho, o cuando su queen lo cierre' },
+    for_nobody: { en: 'Nothing: it works for nobody yet.', es: 'Nada: aún no trabaja para nadie.' },
+    no_jobs: { en: 'Nothing now. Jobs come by themselves.', es: 'Nada por ahora. Los jobs llegan solos.' },
+
+    gives: { en: 'What it gives a job', es: 'Lo que da a un job' },
+    not_ready: { en: 'It says so once it is ready.', es: 'Lo dirá cuando esté listo.' },
+    at_once: { en: 'Jobs at once', es: 'Jobs a la vez' },
+    free_now: { en: '{n} free now', es: ['{n} libre ahora', '{n} libres ahora'] },
+    to_each: { en: 'To each', es: 'A cada uno' },
+    cpus: { en: ['{n} CPU, {size}', '{n} CPUs, {size}'], es: '{n} CPU, {size}' },
+    at_most: { en: '{time} at most', es: '{time} como mucho' },
+    may_reach: { en: 'Any job may reach', es: 'Cualquier job puede llegar a' },
+    any_host: { en: 'any host', es: 'cualquier host' },
+    no_host: { en: 'no host', es: 'ningún host' },
+    agents: { en: 'Agents', es: 'Agentes' },
+    none: { en: 'none', es: 'ninguno' },
+    paused_login: { en: '{what} paused: not logged in. Log it in, then nectary worker stop and start', es: '{what} en pausa: sin sesión iniciada. Iníciala, y luego nectary worker stop y start' },
+    paused_until: { en: '{what} paused: back in {time}', es: '{what} en pausa: vuelve dentro de {time}' },
+    image_finds: { en: 'In Docker, a job that names no image finds', es: 'En Docker, un job que no indica imagen encuentra' },
+
+    works_for: { en: 'Queens it works for', es: 'Queens para las que trabaja' },
+    no_queens: { en: 'None yet. On the machine of a queen, which sends the work: nectary invite worker', es: 'Aún ninguna. En la máquina de una queen, que es la que manda el trabajo: nectary invite worker' },
+    kinds_agent: { en: 'agents', es: 'agentes' },
+    kinds_command: { en: 'commands', es: 'comandos' },
+    on_machine: { en: 'directly on this machine, as you', es: 'directamente en esta máquina, con tu usuario' },
+    in_docker: { en: 'in Docker, apart from the rest', es: 'en Docker, aparte de lo demás' },
+    also_reach: { en: 'may also reach {hosts}', es: 'sus jobs también pueden llegar a {hosts}' },
+    any_image: { en: 'may name any public image', es: 'pueden indicar cualquier imagen pública' },
+    own_docker: { en: 'may have a Docker of their own, which is this machine in their hands', es: 'pueden tener un Docker propio, que es dejar esta máquina en sus manos' },
+    any_setup: { en: 'may have any setup run', es: 'pueden ejecutar cualquier setup' },
+    some_setups: { en: ['may have {n} setup run that you said yes to', 'may have {n} setups run that you said yes to'], es: ['pueden ejecutar {n} setup al que diste permiso', 'pueden ejecutar {n} setups a los que diste permiso'] },
+    any_command: { en: 'its agents run any command they want', es: 'sus agentes ejecutan cualquier comando que quieran' },
+    some_commands: { en: 'its agents run only the commands listed in the policy', es: 'sus agentes solo ejecutan los comandos que lista la política' },
+
+    lately: { en: 'Lately', es: 'Últimamente' },
+    nothing_yet: { en: 'Nothing yet.', es: 'Nada todavía.' },
+    print: { en: 'Its key, as its queens show it: {key}', es: 'Su clave, tal como la muestran sus queens: {key}' },
+    policy: { en: 'What it allows, and to which queens, is written in {file}: a change there is taken up by itself.', es: 'Lo que permite, y a qué queens, está escrito en {file}: si cambias algo ahí, se aplica solo.' },
+    decides: { en: 'This worker decides for its machine, and only here. To take no more jobs: nectary worker stop. After a restart of the machine: nectary worker start.', es: 'Este worker decide sobre su máquina, y solo desde aquí. Para que no coja más jobs: nectary worker stop. Después de reiniciar la máquina: nectary worker start.' },
+  },
+  said: {
+    event: [
+      { en: 'starting', es: 'arrancando' },
+      { en: 'getting a small image to begin with, some 55 MB', es: 'descargando una imagen pequeña para empezar, de unos 55 MB' },
+      { en: 'building the general image, with compilers, git and python; until it is there, a job that names no image gets the one there is', es: 'construyendo la imagen general, con compiladores, git y python; hasta que esté, un job que no indica imagen usa la que hay' },
+      { en: 'building the general image behind the work: the first time takes some minutes', es: 'construyendo la imagen general mientras trabaja: la primera vez tarda unos minutos' },
+      { en: 'could not build the general image: {error}. It is tried again at the next start; meanwhile a job that names no image runs in the one there is', es: 'no se pudo construir la imagen general: {error}. Se vuelve a intentar en el próximo arranque; mientras, un job que no indica imagen usa la que hay' },
+      { en: '{file} is no general image: it has no label nectary.general with a number', es: '{file} no es una imagen general: no tiene una etiqueta nectary.general con un número' },
+      { en: '{file}: a job that names no image runs in {image} ({notes})', es: '{file}: un job que no indica imagen se ejecuta en {image} ({notes})' },
+      { en: 'removed nectary-general:{tag}', es: 'borrada nectary-general:{tag}' },
+      { en: '{image} stays for now, the next build takes it away: {error}', es: '{image} se queda por ahora, la quitará la próxima construcción: {error}' },
+
+      { en: 'connected to the node', es: 'conectado al nodo' },
+      { en: 'the node answers again', es: 'el nodo vuelve a responder' },
+      { en: 'the node does not answer; jobs in hand go on, and it is tried again', es: 'el nodo no responde; los jobs que ya tiene siguen, y se vuelve a intentar' },
+      { en: 'the node refuses this worker: {error}', es: 'el nodo rechaza a este worker: {error}' },
+
+      { en: '{job} started, for {queen}', es: '{job} empezó, para {queen}' },
+      { en: '{job} done in {time}', es: '{job} terminó en {time}' },
+      { en: '{job} failed in {time}: {reason}', es: '{job} falló en {time}: {reason}' },
+      { en: '{job} failed in {time}', es: '{job} falló en {time}' },
+      { en: '{job} timeout in {time}: {reason}', es: '{job} se quedó sin tiempo en {time}: {reason}' },
+      { en: '{job} timeout in {time}', es: '{job} se quedó sin tiempo en {time}' },
+      { en: '{job} refused in {time}: {reason}', es: '{job} rechazado en {time}: {reason}' },
+      { en: '{job} refused in {time}', es: '{job} rechazado en {time}' },
+      { en: '{job} refused: {reason}', es: '{job} rechazado: {reason}' },
+      { en: '{job} carried over from before the worker stopped: kept for a follow-up', es: '{job} sigue aquí desde antes de que parara el worker: guardado por si continúa' },
+      { en: '{job} carried over from before the worker stopped: its result is still to be sent', es: '{job} sigue aquí desde antes de que parara el worker: falta enviar su resultado' },
+      { en: '{job} stopped: its queen {key} was taken out of the policy', es: '{job} parado: su queen {key} se quitó de la política' },
+      { en: '{job} stopped: its {name} was taken out of the policy', es: '{job} parado: su queen {name} se quitó de la política' },
+      { en: '{job} cancelled by its queen', es: '{job} cancelado por su queen' },
+      { en: '{job} waits, for {queen}: it asks to {want}. Yes is said on its page, nectary worker page, or with nectary allow', es: '{job} espera, para {queen}: pide {want}. El permiso se da en su página, nectary worker page, o con nectary allow' },
+      { en: '{job} waits, for {queen}: it asks to {want}. Yes is said with nectary allow', es: '{job} espera, para {queen}: pide {want}. El permiso se da con nectary allow' },
+      { en: '{job} alone, for {queen}, may {want}: said on its page', es: 'solo {job}, para {queen}, puede {want}: se dijo en su página' },
+      { en: 'every job from now on, for {queen}, may {want}: said on its page', es: 'de ahora en adelante, cualquier job para {queen} puede {want}: se dijo en su página' },
+
+      { en: '{file}: policy reloaded (cache_bytes changes at the next start)', es: '{file}: política recargada (cache_bytes cambia en el próximo arranque)' },
+      { en: '{file}: policy reloaded', es: '{file}: política recargada' },
+      { en: '{file}: {error}; still using the previous policy', es: '{file}: {error}; se sigue usando la política anterior' },
+      { en: '{file}: auto: every queen it works for gets what her jobs ask for, a Docker of its own too: this machine is in their hands', es: '{file}: auto: cada queen para la que trabaja recibe lo que piden sus jobs, también un Docker propio: esta máquina está en sus manos' },
+      { en: 'it takes no job yet: {file} names no queen', es: 'aún no coge ningún job: {file} no nombra a ninguna queen' },
+      { en: 'its page has a password from now on', es: 'su página tiene contraseña desde ahora' },
+      { en: 'the password of its page was taken away', es: 'se quitó la contraseña de su página' },
+      { en: 'its page takes no more passwords from anybody for a while: too many wrong ones', es: 'su página no admite más contraseñas de nadie durante un rato: demasiadas incorrectas' },
+      { en: 'its page takes no more passwords from {place} for a while: too many wrong ones', es: 'su página no admite más contraseñas de {place} durante un rato: demasiadas incorrectas' },
+      { en: 'its page failed on a call: {error}', es: 'su página falló en una llamada: {error}' },
+      { en: 'this machine is not kept awake while a job runs: nectary does not know how to on {platform}. Set it not to sleep, or the job stops with it', es: 'esta máquina puede suspenderse con un job en marcha: nectary no sabe evitarlo en {platform}. Configúrala para que no se suspenda, o el job se parará con ella' },
+      { en: 'this machine is not kept awake while a job runs: {error}', es: 'esta máquina puede suspenderse con un job en marcha: {error}' },
+      { en: 'this machine is no longer kept awake while a job runs: {error}', es: 'esta máquina ya puede suspenderse con un job en marcha: {error}' },
+      { en: '{file}: {agent} in Docker is given {names}: a job can read it. It is not sent back as it is, but a job could disguise it: only for queens you trust', es: '{file}: {agent} en Docker recibe {names}: un job puede leerlo. No se devuelve tal cual, pero un job podría disfrazarlo: solo para queens de las que te fíes' },
+      { en: '{file}: {agent} in Docker does not get these variables of yours: {names}', es: '{file}: {agent} en Docker no recibe estas variables tuyas: {names}' },
+      { en: 'job {id}, kept from before the worker stopped, cannot be taken up: {error}', es: 'job {id}, guardado desde antes de que parara el worker, no se puede retomar: {error}' },
+      { en: 'job {id} cannot be opened here: {error}', es: 'job {id} no se puede abrir aquí: {error}' },
+      { en: 'the node handed out job {id} with no slot free: left alone', es: 'el nodo repartió el job {id} sin ningún hueco libre: se deja estar' },
+      { en: 'stopping job {id}: {error}', es: 'al parar el job {id}: {error}' },
+      { en: 'dropping the workspace of job {id}: {error}', es: 'al borrar el espacio de trabajo del job {id}: {error}' },
+      { en: 'the ledger could not be written; a restart now would lose work: {error}', es: 'no se pudo escribir el registro; si se reinicia ahora se perderá trabajo: {error}' },
+      { en: 'could not read {file}: {error}', es: 'no se pudo leer {file}: {error}' },
+      { en: 'could not remove {file}, left there for now: {error}', es: 'no se pudo borrar {file}, se queda ahí por ahora: {error}' },
+    ],
+    job: [
+      { en: 'job {id} (follow-up {seq})', es: 'job {id} (continuación {seq})' },
+    ],
+    queen: [{ en: 'queen {key}', es: 'la queen {key}' }],
+    // What is asked last goes first: a part takes all that is before it.
+    want: [
+      { en: '{want}, and have a setup of {lines} line(s) run over its image, with the rights to install', es: '{want}, y ejecutar un setup de {lines} línea(s) sobre su imagen, con permiso para instalar' },
+      { en: '{want}, and have that setup run, and no other', es: '{want}, y ejecutar ese setup, y ningún otro' },
+      { en: '{want}, and run in the image {image}', es: '{want}, y ejecutarse en la imagen {image}' },
+      { en: '{want}, and run in any public image she names', es: '{want}, y ejecutarse en cualquier imagen pública que indique' },
+      { en: 'reach {hosts}', es: 'llegar a {hosts}' },
+      { en: 'run in the image {image}', es: 'ejecutarse en la imagen {image}' },
+      { en: 'run in any public image she names', es: 'ejecutarse en cualquier imagen pública que indique' },
+      { en: 'have a setup of {lines} line(s) run over its image, with the rights to install', es: 'ejecutar un setup de {lines} línea(s) sobre su imagen, con permiso para instalar' },
+      { en: 'have that setup run, and no other', es: 'ejecutar ese setup, y ningún otro' },
+    ],
+  },
+};
+const { open, call, failed, isLocal } = doorway({ command: 'nectary worker page', silent: 'silent', refresh: () => refresh() });
+const PHASE = { waiting: 'wait', running: 'run', sending: 'run', idle: 'good' };
 let state = null;
 
 const row = (...inside) => make('div', 'row', make('div', 'grow', ...inside));
 const small = (text) => (text === '' ? null : make('div', 'small', text));
 const fact = (name, ...lines) => make('div', 'fact', make('div', 'small', name), ...lines.map((line, at) => (typeof line === 'string' ? make('div', at === 0 ? 'what' : 'small', line) : line)));
-const reach = (egress) => (egress === 'any' ? 'any host' : egress.length === 0 ? 'no host' : egress.join(', '));
+const reach = (egress) => (egress === 'any' ? say('any_host') : egress.length === 0 ? say('no_host') : egress.join(', '));
 
 function contact() {
   const { contact: heard, now_ms: now } = state;
-  if (!state.ready) return marked('wait', 'getting ready');
-  if (heard === null || heard.answers === null) return marked('wait', 'connecting');
-  return heard.answers ? marked('good', `connected for ${took(now - heard.since_ms)}`) : marked('bad', `no answer for ${took(now - heard.since_ms)}: what runs goes on, and it is tried again`);
+  if (!state.ready) return marked('wait', say('getting_ready'));
+  if (heard === null || heard.answers === null) return marked('wait', say('connecting'));
+  return heard.answers ? marked('good', say('connected', { time: took(now - heard.since_ms) })) : marked('bad', say('no_answer', { time: took(now - heard.since_ms) }));
 }
 
 function jobRow(job) {
   const failed = job.phase === 'idle' && (job.ended ?? 'done') !== 'done';
-  const [mark, words] = failed ? ['bad', `${job.ended}, kept for a follow-up`] : PHASE[job.phase];
-  const goes = job.kept_until_ms === undefined ? '' : `dropped in ${took(Math.max(0, job.kept_until_ms - state.now_ms))} at most, or once its project closes it`;
-  const quiet = job.phase === 'running' && job.output_at_ms !== null ? ` · last output ${took(state.now_ms - job.output_at_ms)} ago` : '';
-  const line = make('div', 'line', marked(mark, words), ` for ${took(state.now_ms - job.since_ms)} · ${job.kind} of ${job.of}${job.seq === 0 ? '' : `, follow-up ${job.seq}`} · ${job.job_id.slice(0, 8)}`);
-  const one = row(line, small(quiet.slice(3)), small(goes));
+  const [mark, words] = failed ? ['bad', say('ended_kept', { ended: wordFor('status', job.ended) })] : [PHASE[job.phase], say(`phase_${job.phase}`)];
+  const goes = job.kept_until_ms === undefined ? '' : say('dropped', { time: took(Math.max(0, job.kept_until_ms - state.now_ms)) });
+  const quiet = job.phase === 'running' && job.output_at_ms !== null ? say('last_output', { time: took(state.now_ms - job.output_at_ms) }) : '';
+  const line = make('div', 'line', marked(mark, words), say(job.seq === 0 ? 'job_for' : 'job_for_followup', { time: took(state.now_ms - job.since_ms), kind: wordFor('kind', job.kind), of: job.of, seq: job.seq, job: job.job_id.slice(0, 8) }));
+  const one = row(line, small(quiet), small(goes));
   if (job.phase !== 'idle' && job.tail.trim() !== '') one.append(make('pre', '', job.tail.trimEnd().split('\n').slice(-12).join('\n')));
   return one;
 }
 
-const list = (words) => words.reduce((text, one, index) => `${text}${index === 0 ? '' : index === words.length - 1 ? ' and ' : ', '}${one}`, '');
+const list = (words) => words.reduce((text, one, index) => `${text}${index === 0 ? '' : index === words.length - 1 ? say('and') : ', '}${one}`, '');
 
 /** Does it and draws what came of it: a leave that came late says so. */
 async function allow({ job_id, mark }, how) {
@@ -108,21 +268,21 @@ async function allow({ job_id, mark }, how) {
 function askRow(one) {
   const { job_id, of, key, hosts, image, setup } = one;
   const from = [
-    hosts.length === 0 ? '' : `reach ${list(hosts)}`,
-    image === undefined ? '' : 'run in any public image it names',
-    setup === undefined ? '' : 'have this setup run, and no other',
+    hosts.length === 0 ? '' : say('reach', { hosts: list(hosts) }),
+    image === undefined ? '' : say('run_any_image'),
+    setup === undefined ? '' : say('run_this_setup'),
   ].filter(Boolean);
   // The name is what the node calls it; the key is what this machine lent itself to, and no node can change it.
-  const parts = [make('div', 'line', make('span', 'what', of), of === key ? '' : make('span', 'soft', ` ${key}`), ` asks, for its job ${job_id.slice(0, 8)}:`)];
-  if (hosts.length > 0) parts.push(make('div', 'line', `to reach ${list(hosts)}`));
-  if (image !== undefined) parts.push(make('div', 'line', `to run in the image ${image}`));
-  if (setup !== undefined) parts.push(make('div', 'line', 'to have this run over its image, in Docker, with the rights to install. What comes out is kept for later jobs:'), make('pre', '', setup));
+  const parts = [make('div', 'line', make('span', 'what', of), of === key ? '' : make('span', 'soft', ` ${key}`), say('asks_for', { job: job_id.slice(0, 8) }))];
+  if (hosts.length > 0) parts.push(make('div', 'line', say('to_reach', { hosts: list(hosts) })));
+  if (image !== undefined) parts.push(make('div', 'line', say('to_run_in', { image })));
+  if (setup !== undefined) parts.push(make('div', 'line', say('to_set_up')), make('pre', '', setup));
   parts.push(
     make(
       'div',
       'says',
-      make('div', '', button(`once ${job_id}`, 'go', 'Allow once', () => allow(one, 'once')), make('div', 'small', 'This job alone. Nothing is wider after it.')),
-      make('div', '', twice(`always ${job_id}`, 'Allow always', 'Always, from now on?', () => allow(one, 'always'), draw), make('div', 'small', `Every job of ${of} from now on may ${list(from)}.`)),
+      make('div', '', button(`once ${job_id}`, 'go', say('allow_once'), () => allow(one, 'once')), make('div', 'small', say('once_what'))),
+      make('div', '', twice(`always ${job_id}`, say('allow_always'), say('always_sure'), () => allow(one, 'always'), draw), make('div', 'small', say('always_what', { of, what: list(from) }))),
     ),
   );
   return row(...parts);
@@ -130,47 +290,47 @@ function askRow(one) {
 
 function drawLends() {
   const { lends } = state;
-  if (lends === null) return at('lends').replaceChildren(make('p', 'empty', 'It says so once it is ready.'));
-  const each = `${lends.cpu} CPU${lends.cpu === 1 ? '' : 's'}, ${bytes(lends.memory_mb * 1024 ** 2)}`;
+  if (lends === null) return at('lends').replaceChildren(make('p', 'empty', say('not_ready')));
+  const each = say('cpus', { n: lends.cpu, size: bytes(lends.memory_mb * 1024 ** 2) });
   at('lends').replaceChildren(
-    fact('Jobs at once', `${lends.slots}`, `${lends.free_slots} free now`),
-    fact('To each', each, [lends.gpus.length === 0 ? '' : lends.gpus.join(', '), `${took(lends.max_wall_s * 1000)} at most`].filter(Boolean).join(' · ')),
-    fact('Any job may reach', reach(lends.egress)),
-    fact('Agents', lends.agents.join(', ') || 'none', ...lends.paused.map((one) => make('div', 'small bad', `${one.what} paused: ${one.until_ms === null ? 'not logged in. Log it in, then nectary donor stop and start' : `back in ${took(one.until_ms - state.now_ms)}`}`))),
-    ...(lends.image === null ? [] : [Object.assign(fact('In Docker, a job that names no image finds', lends.image), { className: 'fact all' })]),
+    fact(say('at_once'), `${lends.slots}`, say('free_now', { n: lends.free_slots })),
+    fact(say('to_each'), each, [lends.gpus.length === 0 ? '' : lends.gpus.join(', '), say('at_most', { time: took(lends.max_wall_s * 1000) })].filter(Boolean).join(' · ')),
+    fact(say('may_reach'), reach(lends.egress)),
+    fact(say('agents'), lends.agents.join(', ') || say('none'), ...lends.paused.map((one) => make('div', 'small bad', one.until_ms === null ? say('paused_login', { what: one.what }) : say('paused_until', { what: one.what, time: took(one.until_ms - state.now_ms) })))),
+    ...(lends.image === null ? [] : [Object.assign(fact(say('image_finds'), lends.image), { className: 'fact all' })]),
   );
 }
 
 function worksRow(one) {
-  const where = one.sandboxes.map((name) => (name === 'host' ? 'directly on this machine, as you' : 'in Docker, apart from the rest')).join(' or ');
+  const where = one.sandboxes.map((name) => say(name === 'host' ? 'on_machine' : 'in_docker')).join(say('or'));
   const more = [
-    one.egress === 'any' || one.egress.length > 0 ? `may also reach ${reach(one.egress)}` : '',
-    one.any_image ? 'may name any public image' : '',
-    one.docker ? 'may have a Docker of their own, which is this machine in their hands' : '',
-    one.setups === 'any' ? 'may have any setup run' : one.setups > 0 ? `may have ${one.setups} setup${one.setups === 1 ? '' : 's'} run that you said yes to` : '',
-    one.kinds.includes('agent') ? (one.any_command ? 'its agents run any command they want' : 'its agents run only the commands listed in the policy') : '',
+    one.egress === 'any' || one.egress.length > 0 ? say('also_reach', { hosts: reach(one.egress) }) : '',
+    one.any_image ? say('any_image') : '',
+    one.docker ? say('own_docker') : '',
+    one.setups === 'any' ? say('any_setup') : one.setups > 0 ? say('some_setups', { n: one.setups }) : '',
+    one.kinds.includes('agent') ? say(one.any_command ? 'any_command' : 'some_commands') : '',
   ].filter(Boolean);
-  return row(make('div', 'line', make('span', 'what', one.name ?? one.key), one.name === undefined ? '' : make('span', 'small', ` ${one.key}`)), small(`${one.kinds.map((kind) => (kind === 'agent' ? 'agents' : 'commands')).join(' and ')}, ${where}`), small(more.join(' · ')));
+  return row(make('div', 'line', make('span', 'what', one.name ?? one.key), one.name === undefined ? '' : make('span', 'small', ` ${one.key}`)), small(`${one.kinds.map((kind) => say(kind === 'agent' ? 'kinds_agent' : 'kinds_command')).join(say('and'))}, ${where}`), small(more.join(' · ')));
 }
 
 function draw() {
-  at('title').textContent = `${state.machine} lends itself`;
+  at('title').textContent = say('machine_runs', { machine: state.machine });
   document.title = `Nectary · ${state.machine}`;
   at('node').replaceChildren(`${state.node.replace(/^https?:\/\//, '')} `, contact());
   at('doing').hidden = state.doing === null;
-  at('doing').textContent = state.doing === null ? '' : `Now: ${state.doing}`;
+  at('doing').textContent = state.doing === null ? '' : say('now', { doing: retold(state.doing, 'event') });
   at('asking').hidden = state.asks.length === 0;
   at('asks-count').textContent = state.asks.length > 1 ? String(state.asks.length) : '';
   place('asks', state.asks.map(askRow));
   const busy = state.jobs.filter((job) => job.phase !== 'idle').length;
   at('jobs-count').textContent = busy === 0 ? '' : String(busy);
-  at('jobs').replaceChildren(...(state.jobs.length === 0 ? [make('p', 'empty', state.works_for.length === 0 && state.ready ? 'Nothing: it works for nobody yet.' : 'Nothing now. Jobs come by themselves.')] : state.jobs.map(jobRow)));
+  at('jobs').replaceChildren(...(state.jobs.length === 0 ? [make('p', 'empty', say(state.works_for.length === 0 && state.ready ? 'for_nobody' : 'no_jobs'))] : state.jobs.map(jobRow)));
   drawLends();
   at('works-count').textContent = state.works_for.length > 1 ? String(state.works_for.length) : '';
-  at('works').replaceChildren(...(state.works_for.length === 0 ? [make('p', 'empty', 'Nobody yet. On a machine that sends work: nectary invite donor')] : state.works_for.map(worksRow)));
-  at('lately').replaceChildren(...(state.lately.length === 0 ? [make('p', 'empty', 'Nothing yet.')] : state.lately.map((one) => make('div', 'row', make('div', 'line', `${one.text} `, make('span', 'small', `${took(state.now_ms - one.at_ms)} ago`))))));
-  at('print').textContent = `Its key, as the machines it works for show it: ${state.key}`;
-  at('policy').textContent = `What it lends and to whom is written in ${state.policy_file}: a change there is taken up by itself.`;
+  at('works').replaceChildren(...(state.works_for.length === 0 ? [make('p', 'empty', say('no_queens'))] : state.works_for.map(worksRow)));
+  at('lately').replaceChildren(...(state.lately.length === 0 ? [make('p', 'empty', say('nothing_yet'))] : state.lately.map((one) => make('div', 'row', make('div', 'line', `${retold(one.text, 'event')} `, make('span', 'small', ago(state.now_ms - one.at_ms)))))));
+  at('print').textContent = say('print', { key: state.key });
+  at('policy').textContent = say('policy', { file: state.policy_file });
 }
 
 async function refresh() {
@@ -187,6 +347,10 @@ async function refresh() {
   if (isLocal()) await around('donor', call);
 }
 
+speak(TEXTS, () => {
+  if (state !== null) draw();
+  return refresh();
+});
 keepOn(refresh);
 </script>
 </body>

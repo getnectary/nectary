@@ -266,7 +266,7 @@ export class Donor {
     this.clock = options.clock;
     this.random = options.random;
     this.key = options.key;
-    if (options.box !== undefined && options.box.id !== options.key.id) throw new Error('the box is of another key than the donor signs with');
+    if (options.box !== undefined && options.box.id !== options.key.id) throw new Error('the box is of another key than the worker signs with');
     this.box = options.box ?? null;
     this.inputs = options.inputs ?? new SealedInputs();
     this.claimEveryMs = options.claimEveryMs ?? DEFAULT_CLAIM_EVERY_MS;
@@ -390,7 +390,7 @@ export class Donor {
       try {
         this.takeUp(stored);
       } catch (thrown) {
-        this.onProblem(`job ${stored.job_id}, kept from before the donor stopped, cannot be taken up: ${messageOf(thrown)}`);
+        this.onProblem(`job ${stored.job_id}, kept from before the worker stopped, cannot be taken up: ${messageOf(thrown)}`);
         this.inLedger(() => this.ledger.dropWork(stored.job_id));
       }
     }
@@ -465,11 +465,11 @@ export class Donor {
    * never by the attempt the lease names: the node sets that one, and it could go on for ever.
    */
   private notAgain(job: Job): string | null {
-    const lost = 'this donor began the job before and no longer has its result';
+    const lost = 'this worker began the job before and no longer has its result';
     const record = this.begun.get(job.job_id);
     if (!this.cut.has(job.job_id) || record?.starts === undefined || record.starts >= job.attempts) return lost;
     if (this.earlierRunOver(record.sandbox)) return null;
-    return `${lost}; it was cut when the donor stopped, and what it started may still be running there, so it is not begun again`;
+    return `${lost}; it was cut when the worker stopped, and what it started may still be running there, so it is not begun again`;
   }
 
   /** The job's last run here ended with its agent CLI out, and the node hands it back: that run did nothing to be kept from. */
@@ -754,7 +754,7 @@ export class Donor {
     }
     if (pause?.why === 'not_logged_in') {
       // Only a person can log it in again: the job goes to another donor, never back here.
-      const said = `${pausedName(pause)} is not logged in on this donor`;
+      const said = `${pausedName(pause)} is not logged in on this worker`;
       this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'refused', 'policy_adapter', said)));
       return;
     }
@@ -773,7 +773,7 @@ export class Donor {
   private lacks(job: Job): string {
     const { run } = job;
     if (run.kind !== 'agent' || run.model === undefined || !run.adapters.some((name) => this.policy.adapters.includes(name))) return '';
-    return 'this donor does not have the model the job asks for';
+    return 'this worker does not have the model the job asks for';
   }
 
   /**
@@ -800,7 +800,7 @@ export class Donor {
     this.begun.set(job.job_id, record);
     this.inLedger(() => this.ledger.see(record));
     const [reason, why] = pause.why === 'rate_limited' ? (['provider_rate_limited', 'is rate limited by its provider'] as const) : (['cli_not_logged_in', 'is not logged in'] as const);
-    const said = `not started: ${pausedName(pause)} ${why} on this donor`;
+    const said = `not started: ${pausedName(pause)} ${why} on this worker`;
     this.onEvent({ ...this.about(job), kind: 'refused', reason });
     this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'failed', reason, said)));
   }
@@ -886,7 +886,7 @@ export class Donor {
   private runOnceFree(work: Work): void {
     work.needsSlot = this.freeSlots() < 0;
     if (work.needsSlot) {
-      work.tail = 'nectary: waiting for a free slot on this donor\n';
+      work.tail = 'nectary: waiting for a free slot on this worker\n';
       return;
     }
     // Recorded before the run starts, so a job offered again while it runs is never run again.
@@ -904,7 +904,7 @@ export class Donor {
     const noted = this.inLedger(() => this.ledger.see(record));
     if (!noted && earlier > 0) {
       // Not counted, it could be begun again at every restart, past what the project signed for.
-      const said = 'this donor began the job before, and could not note on its disk that it begins it again';
+      const said = 'this worker began the job before, and could not note on its disk that it begins it again';
       const { lease } = work;
       this.drop(work);
       if (lease !== null) this.sendAside(lease.id, job.project, this.keep(job, this.refusal(job, 'failed', 'donor_error', said)));
@@ -1050,7 +1050,7 @@ export class Donor {
       ...this.draft(work.job, work.seq, startedAt),
       status: 'failed',
       reason: 'cancelled',
-      message: 'the donor withdrew this project from its policy while the job ran, so the job was stopped',
+      message: 'the worker withdrew this queen from its policy while the job ran, so the job was stopped',
       timings: { run_ms: now - startedAt },
     };
     work.result = this.keep(work.job, this.sign(draft).envelope);

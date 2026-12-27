@@ -3,84 +3,310 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nectary · the node</title>
+<title data-text="title"></title>
 <style>/* face */
 .odd { color: var(--wait); font-weight: 600; }
 summary { cursor: pointer; padding: 6px 0; color: var(--soft); }
+section { margin-top: 36px; }
+#now, [hidden] + [hidden] + #access { margin-top: 0; }
+section > h2:first-child { font-size: 15px; }
+h3 span { color: var(--soft); font-weight: 400; margin-left: 8px; }
+.here { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px 20px; align-items: start; }
+.here > div { min-width: 0; }
+.job { display: grid; grid-template-columns: 11ch minmax(0, 1fr) auto; gap: 2px 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.job:first-child, .group:first-child { border-top: 0; }
+.job > .state { font-weight: 600; }
+.job > .time { text-align: right; }
+.job > .more { grid-column: 2 / -1; }
+.job.over > .state, .job.over .what { font-weight: 400; }
+.group { padding: 18px 16px 8px; border-top: 1px solid var(--line); }
+.all { padding: 10px 16px; border-top: 1px solid var(--line); }
+#knock { margin-bottom: 20px; background: var(--panel); white-space: normal; text-align: left; }
+@media (max-width: 600px) {
+  .job { grid-template-columns: minmax(0, 1fr) auto; }
+  .job > .who, .job > .more { grid-column: 1 / -1; }
+  .job > .who { grid-row: 2; }
+}
+.add { align-content: start; }
 details > .panel, details > form { margin-top: 8px; }
 </style>
 </head>
 <body>
 <main>
-  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span>the node</span></h1><nav id="places" aria-label="Pages of this machine" hidden></nav><p class="small push" id="title"></p><button type="button" id="leave" hidden>Log out</button></header>
+  <header class="top"><svg width="28" height="28" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 5H5v30h6M29 5h6v30h-6" fill="none" stroke="var(--accent)" stroke-width="3"/><path d="M14 27V14l12 13V14" fill="none" stroke="currentColor" stroke-width="3"/></svg><h1>nectary <span data-text="the_node"></span></h1><p class="small push" id="title"></p><button type="button" id="leave" data-text="log_out" hidden></button><button type="button" id="language" data-text="language_other"></button></header>
   <p class="notice" id="notice" role="status" hidden></p>
   <div class="panel box door" id="first" hidden>
-    <h2>This node is yours: set its password</h2>
+    <h2 data-text="first_title"></h2>
     <form id="first-form">
-      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
-      <label>Code<span class="small">The node printed it when it started. In Docker: docker logs nectary</span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
-      <label>Password<span class="small">Ten characters or more. It is for whoever runs this node: machines do not use it</span><input id="first-password" type="password" autocomplete="new-password" required></label>
-      <label id="first-where">Address<span class="small" id="first-hint"></span><input id="first-address" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
-      <button type="submit" class="go">Set it and go in</button>
+      <input type="text" autocomplete="username" value="nectary" data-label="keeper" readonly hidden>
+      <label data-text="code"><span class="small" data-text="first_code"></span><input id="first-code" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
+      <label data-text="password"><span class="small" data-text="first_password"></span><input id="first-password" type="password" autocomplete="new-password" required></label>
+      <label id="first-where" data-text="address"><span class="small" id="first-hint"></span><input id="first-address" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <button type="submit" class="go" data-text="set_password"></button>
     </form>
   </div>
   <div class="panel box door" id="enter" hidden>
-    <h2>The page of this node</h2>
+    <h2 data-text="enter_title"></h2>
     <form id="enter-form">
-      <input type="text" autocomplete="username" value="nectary" aria-label="Name for a password keeper" readonly hidden>
-      <label>Password<input id="enter-password" type="password" autocomplete="current-password" required></label>
-      <button type="submit" class="go">Go in</button>
+      <input type="text" autocomplete="username" value="nectary" data-label="keeper" readonly hidden>
+      <label data-text="password"><input id="enter-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="go" data-text="go_in"></button>
     </form>
-    <p class="small">Forgotten? On the machine of the node: nectary node reset-password. In Docker: docker exec nectary nectary node reset-password</p>
+    <p class="small" data-text="forgotten"></p>
   </div>
   <div id="content" hidden>
-    <div class="panel box" id="where" hidden>
-      <p id="where-why"></p>
-      <form id="where-form"><input id="where-address" aria-label="Address of this node for other machines" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go">Use this address</button></form>
-      <p class="small">To see it, on the machine of the node: ipconfig getifaddr en0 on a Mac, hostname -I on Linux.</p>
-    </div>
-    <div id="asking" hidden>
-      <h2>Asking to come in<span id="waiting-count"></span></h2>
-      <div class="panel" id="waiting"></div>
-    </div>
-    <h2>Add a machine</h2>
-    <div class="adds" id="adds">
-      <button type="button" class="add" id="add-sender"><b>+ One that sends work</b><span class="small">Where your agent or your terminal is. One line, pasted there.</span></button>
-      <button type="button" class="add" id="add-lender"><b>+ One that lends itself</b><span class="small">It does the work. Its line comes from a machine that sends.</span></button>
-    </div>
-    <div class="panel box under" id="sender" hidden>
-      <form id="invite"><input id="invite-name" aria-label="Name of the machine" placeholder="a name for it, such as laptop" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go">Make its line</button></form>
-      <div id="made"></div>
-    </div>
-    <div class="panel box under" id="lender" hidden>
-      <p>A machine that lends itself works for one that sends, and it is that one who says so. This node only lets them talk: if somebody broke into it, they could not put in a machine to read your jobs.</p>
-      <p id="lender-how"></p>
-      <p><a href="http://127.0.0.1:7077" target="_blank" rel="noreferrer">Open the page of the machine that sends</a> <span class="small">from a browser on that machine. If it does not open: nectary queen, there.</span></p>
-    </div>
-    <h2>They send work<span id="projects-count"></span></h2>
-    <div class="panel" id="projects"></div>
-    <h2>They lend themselves<span id="donors-count"></span></h2>
-    <div class="panel" id="donors"></div>
-    <h2>Jobs<span id="jobs-count"></span></h2>
-    <div class="panel" id="jobs"></div>
-    <p class="small under">What a job says and brings back is sealed, and this node cannot read it: its detail opens on the machine that sent it.</p>
-    <details class="under"><summary>Invitations<span id="invitations-count"></span></summary><div class="panel" id="invitations"></div></details>
-    <details id="by-hand"><summary>Let a key in by hand</summary>
-      <form id="add">
-        <input id="add-key" aria-label="Key id" placeholder="ed25519:… as nectary join printed it" autocomplete="off" spellcheck="false" autocapitalize="none">
-        <select id="add-role" aria-label="What it does"><option value="donor">it lends itself</option><option value="project">it sends work</option></select>
-        <button type="submit">Let in</button>
-      </form>
-    </details>
-    <div class="foot"><p class="small" id="print"></p><p class="small" id="strangers"></p><p class="small" id="room"></p></div>
+    <button type="button" class="wait" id="knock" hidden></button>
+    <section id="now">
+      <h2 data-text="jobs"><span id="jobs-count"></span></h2>
+      <div class="panel" id="jobs"></div>
+      <p class="small under" data-text="sealed" data-top="nectary top" data-logs="nectary jobs logs &lt;job&gt;" data-stop="nectary jobs stop &lt;job&gt;"></p>
+    </section>
+    <section id="here">
+      <div class="here">
+        <div><h2 data-text="workers"><span id="donors-count"></span></h2><div class="panel" id="donors"></div></div>
+        <div><h2 data-text="queens"><span id="projects-count"></span></h2><div class="panel" id="projects"></div></div>
+      </div>
+      <p class="small under" id="room"></p>
+    </section>
+    <section id="access">
+      <h2 data-text="who_may_connect"></h2>
+      <p class="small" id="start" data-text="start" hidden></p>
+      <div class="panel box under" id="where" hidden>
+        <p id="where-why"></p>
+        <form id="where-form"><input id="where-address" data-label="where_label" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go" data-text="where_use"></button></form>
+        <p class="small" data-text="where_see"></p>
+      </div>
+      <div id="asking" hidden>
+        <h3 data-text="asking"><span id="waiting-count"></span></h3>
+        <div class="panel" id="waiting"></div>
+      </div>
+      <div class="adds under" id="adds">
+        <button type="button" class="add" id="add-sender"><b data-text="add_queen"></b><span class="small" data-text="add_queen_what"></span></button>
+        <button type="button" class="add" id="add-lender"><b data-text="add_worker"></b><span class="small" data-text="add_worker_what"></span></button>
+      </div>
+      <div class="panel box under" id="sender" hidden>
+        <form id="invite"><input id="invite-name" data-label="invite_label" data-hint="invite_hint" autocomplete="off" spellcheck="false" autocapitalize="none"><button type="submit" class="go" data-text="make_line"></button></form>
+        <div id="made"></div>
+      </div>
+      <div class="panel box under" id="lender" hidden>
+        <p id="lender-how"></p>
+        <p class="small" data-text="lender_why"></p>
+      </div>
+      <details class="under"><summary data-text="invitations"><span id="invitations-count"></span></summary><div class="panel" id="invitations"></div></details>
+      <details id="by-hand"><summary data-text="by_hand"></summary>
+        <form id="add">
+          <input id="add-key" data-label="key_label" data-hint="key_hint" autocomplete="off" spellcheck="false" autocapitalize="none">
+          <select id="add-role" data-label="role_label"><option value="donor" data-text="a_worker"></option><option value="project" data-text="a_queen"></option></select>
+          <button type="submit" data-text="let_in"></button>
+        </form>
+      </details>
+    </section>
+    <div class="foot"><p class="small" id="print"></p><p class="small" id="strangers"></p></div>
   </div>
 </main>
 <script>
 'use strict';
 /* face */
+/** What this page says and the others do not. */
+const TEXTS = {
+  texts: {
+    title: { en: 'Nectary · the node', es: 'Nectary · el nodo' },
+    the_node: { en: 'the node', es: 'el nodo' },
+    first_title: { en: 'This node is yours: set its password', es: 'Este nodo es tuyo: ponle una contraseña' },
+    first_code: { en: 'The node printed it when it started. In Docker: docker logs nectary', es: 'El nodo lo mostró al arrancar. En Docker: docker logs nectary' },
+    first_password: { en: 'Ten characters or more. It is for whoever runs this node: machines do not use it', es: 'Diez caracteres o más. Es para quien lleva este nodo: las máquinas no la usan' },
+    address: { en: 'Address', es: 'Dirección' },
+    address_here: { en: 'What other machines call this one on your network: ipconfig getifaddr en0 on a Mac, hostname -I on Linux. Empty: this machine only, and it can be said later', es: 'Cómo llaman a esta máquina las demás de tu red: ipconfig getifaddr en0 en un Mac, hostname -I en Linux. Vacío: solo esta máquina, y se puede decir más tarde' },
+    address_there: { en: 'Where other machines reach this node. It is the one you came by', es: 'Por dónde llegan otras máquinas a este nodo. Es por la que has llegado tú' },
+    such_as: { en: 'such as {url}', es: 'por ejemplo {url}' },
+    enter_title: { en: 'The page of this node', es: 'La página de este nodo' },
+    forgotten: { en: 'Forgotten? On the machine of the node: nectary node reset-password. In Docker: docker exec nectary nectary node reset-password', es: '¿La has olvidado? En la máquina del nodo: nectary node reset-password. En Docker: docker exec nectary nectary node reset-password' },
+    silent: { en: 'The node does not answer.', es: 'El nodo no responde.' },
+
+    count_running: { en: '{n} running', es: '{n} en marcha' },
+    count_leased: { en: '{n} leased', es: ['{n} asignado', '{n} asignados'] },
+    count_queued: { en: '{n} queued', es: '{n} en cola' },
+    count_done: { en: '{n} done', es: ['{n} terminado', '{n} terminados'] },
+    count_failed: { en: '{n} failed', es: ['{n} fallido', '{n} fallidos'] },
+    count_lost: { en: '{n} lost', es: ['{n} perdido', '{n} perdidos'] },
+    count_expired: { en: '{n} expired', es: ['{n} caducado', '{n} caducados'] },
+    count_cancelled: { en: '{n} cancelled', es: ['{n} cancelado', '{n} cancelados'] },
+    count_closed: { en: '{n} closed', es: ['{n} cerrado', '{n} cerrados'] },
+    no_jobs: { en: 'Nothing runs or waits now.', es: 'Ahora no hay nada en marcha ni en espera.' },
+    ended: { en: 'Ended. In all: {counts}', es: 'Acabados. En total: {counts}' },
+    ended_lately: { en: 'Ended lately. In all: {counts}', es: 'Acabados hace poco. En total: {counts}' },
+    show_more: { en: 'Show {n} more', es: 'Ver {n} más' },
+    show_fewer: { en: 'Show fewer', es: 'Ver menos' },
+    not_listed: { en: 'And {n} more, not listed', es: 'Y {n} más, sin listar' },
+    stalled: { en: 'stalled', es: 'atascado' },
+    how_leased: { en: 'Taken, and not started yet', es: 'Asignado, y aún sin empezar' },
+    how_lost: { en: 'Its worker went silent or ran past the time it had', es: 'Su worker dejó de responder o se pasó del tiempo que tenía' },
+    how_expired: { en: 'No worker took it in time', es: 'Ningún worker lo cogió a tiempo' },
+    how_cancelled: { en: 'Stopped by its queen', es: 'Lo paró su queen' },
+    how_closed: { en: 'Its queen is done with it, and its result is gone', es: 'Su queen ya no lo necesita, y su resultado se ha borrado' },
+    printed_nothing: { en: 'Printed nothing for {time}', es: 'No imprime nada desde hace {time}' },
+    last_printed: { en: 'Last printed {time} ago', es: 'Imprimió por última vez hace {time}' },
+    sent: { en: '{size} sent', es: '{size} enviados' },
+    back: { en: '{size} back', es: '{size} devueltos' },
+    sealed: { en: 'What a job prints and brings back is sealed, and only its queen reads it: in her terminal, with {top} or {logs}. Stopping a job takes her signature, so that is done there too: {stop}', es: 'Lo que un job imprime y devuelve está sellado y solo lo lee su queen: en su terminal, con {top} o {logs}. Para parar un job hace falta su firma, así que también se hace allí: {stop}' },
+
+    wait_kept: { en: 'Kept for {name}, which had it and went silent, for another {time}', es: 'Reservado para {name}, que lo tenía y dejó de responder, durante {time} más' },
+    wait_nobody: { en: 'No worker of its queen has come yet', es: 'Aún no ha llegado ningún worker de su queen' },
+    wait_stuck: { en: 'No worker can run it as things stand. {each}', es: 'Tal como están las cosas, ningún worker puede ejecutarlo. {each}' },
+    wait_busy: { en: 'busy', es: ['ocupado', 'ocupados'] },
+    wait_offline: { en: 'offline', es: ['desconectado', 'desconectados'] },
+    wait_ready: { en: 'about to take it', es: 'a punto de cogerlo' },
+    wait_adapter_paused: { en: 'its agent paused for now', es: 'con su agente en pausa por ahora' },
+    wait_refused_before: { en: 'refused it already', es: ['ya lo rechazó', 'ya lo rechazaron'] },
+    wait_denied_by_job: { en: 'not one it may go to', es: ['no es de los que puede usar', 'no son de los que puede usar'] },
+    wait_project_not_accepted: { en: 'does not work for its queen', es: ['no trabaja para su queen', 'no trabajan para su queen'] },
+    wait_kind_not_offered: { en: 'does not run this kind of job', es: ['no ejecuta este tipo de job', 'no ejecutan este tipo de job'] },
+    wait_no_such_adapter: { en: 'has not the agent it asks for', es: ['no tiene el agente que pide', 'no tienen el agente que pide'] },
+    wait_sandbox_not_offered: { en: 'has not the sandbox it needs', es: ['no tiene el sandbox que necesita', 'no tienen el sandbox que necesita'] },
+    wait_no_such_image: { en: 'has not the image it needs', es: ['no tiene la imagen que necesita', 'no tienen la imagen que necesita'] },
+    wait_setup_not_allowed: { en: 'has not said yes to its setup', es: ['no ha dado permiso a su setup', 'no han dado permiso a su setup'] },
+    wait_docker_not_given: { en: 'gives it no Docker of its own', es: ['no le da un Docker propio', 'no le dan un Docker propio'] },
+    wait_not_enough_resources: { en: 'has not the hardware it needs', es: ['no tiene el hardware que necesita', 'no tienen el hardware que necesita'] },
+    wait_over_limits: { en: 'gives a job less time or room than it asks for', es: ['da a un job menos tiempo o espacio del que pide', 'dan a un job menos tiempo o espacio del que pide'] },
+    wait_host_not_allowed: { en: 'does not let it reach the hosts it needs', es: ['no le deja llegar a los hosts que necesita', 'no le dejan llegar a los hosts que necesita'] },
+
+    workers: { en: 'Workers', es: 'Workers' },
+    queens: { en: 'Queens', es: 'Queens' },
+    workers_connected: { en: '{on} of {n} connected', es: ['{on} de {n} conectado', '{on} de {n} conectados'] },
+    queens_connected: { en: '{on} of {n} connected', es: ['{on} de {n} conectada', '{on} de {n} conectadas'] },
+    no_workers: { en: 'None yet. A queen invites them: see Who may connect.', es: 'Aún ninguno. Los invita una queen: mira en Quién puede conectarse.' },
+    no_queens: { en: 'None yet: add the machine your agent is on.', es: 'Aún ninguna: añade la máquina donde está tu agente.' },
+    offline_seen: { en: 'offline, seen {time} ago', es: 'desconectado, visto hace {time}' },
+    works_on: { en: 'Works on {job}', es: 'Trabaja en {job}' },
+    works_on_of: { en: 'Works on {job} of {of}, {state} for {time}', es: 'Trabaja en {job} de {of}, {state} desde hace {time}' },
+    runs: { en: 'runs {what}', es: 'ejecuta {what}' },
+    runs_nothing: { en: 'runs nothing', es: 'no ejecuta nada' },
+    inside: { en: 'in {where}', es: 'en {where}' },
+    inside_nothing: { en: 'in nothing', es: 'sin sandbox' },
+    cpus: { en: '{n} CPUs', es: '{n} CPU' },
+    paused: { en: '{what} paused: {why}', es: '{what} en pausa: {why}' },
+    pause_rate_limited: { en: 'rate limited', es: 'llegó a su límite de uso' },
+    pause_not_logged_in: { en: 'not logged in', es: 'sin sesión iniciada' },
+    works_for: { en: 'works for {names}', es: 'trabaja para {names}' },
+    works_for_nobody: { en: 'works for nobody', es: 'no trabaja para nadie' },
+    image_says: { en: 'Says of its image: {notes}', es: 'Dice de su imagen: {notes}' },
+    connected: { en: 'connected', es: 'conectada' },
+    not_heard: { en: 'not heard since the node started, {time} ago', es: 'sin noticias desde que arrancó el nodo, hace {time}' },
+    last_heard: { en: 'last heard {time} ago', es: 'últimas noticias hace {time}' },
+    usage: { en: '{open} of {most_open} open jobs · {kept} of {most_kept} kept · {size} of {most_size}', es: '{open} de {most_open} jobs abiertos · {kept} de {most_kept} guardados · {size} de {most_size}' },
+    room: { en: 'Files kept: {size}', es: 'Archivos guardados: {size}' },
+    room_of: { en: 'Files kept: {size} of {most}', es: 'Archivos guardados: {size} de {most}' },
+    block: { en: 'Block', es: 'Bloquear' },
+    block_sure: { en: 'Block now?', es: '¿Bloquear ya?' },
+
+    who_may_connect: { en: 'Who may connect', es: 'Quién puede conectarse' },
+    start: { en: 'Nothing runs here yet. First add a queen, the machine your agent or your terminal is on. Then she invites the workers.', es: 'Aquí aún no hay nada en marcha. Primero añade una queen, la máquina donde está tu agente o tu terminal. Luego ella invita a los workers.' },
+    where_unknown: { en: 'At which address do other machines reach this node? The lines for them carry it.', es: '¿Por qué dirección llegan otras máquinas a este nodo? Va dentro de las líneas que se les dan.' },
+    where_alone: { en: 'Only this machine reaches {url}. For others, say what they call it on your network:', es: 'A {url} solo llega esta máquina. Para las demás, di cómo la llaman en tu red:' },
+    where_label: { en: 'Address of this node for other machines', es: 'Dirección de este nodo para otras máquinas' },
+    where_use: { en: 'Use this address', es: 'Usar esta dirección' },
+    where_see: { en: 'To see it, on the machine of the node: ipconfig getifaddr en0 on a Mac, hostname -I on Linux.', es: 'Para verla, en la máquina del nodo: ipconfig getifaddr en0 en un Mac, hostname -I en Linux.' },
+    asking: { en: 'Asking to come in', es: 'Piden entrar' },
+    knock: { en: ['{n} asks to come in: see who', '{n} ask to come in: see who'], es: ['{n} pide entrar: mira quién', '{n} piden entrar: mira quiénes'] },
+    nobody: { en: 'Nobody', es: 'Nadie' },
+    nobody_invited: { en: 'Nobody: a key that comes with no invitation is refused', es: 'Nadie: una clave que llega sin invitación se rechaza' },
+    asks_queen: { en: 'asks to be a queen', es: 'pide ser una queen' },
+    asks_worker: { en: 'asks to be a worker', es: 'pide ser un worker' },
+    asks_worker_for: { en: 'asks to be a worker, for {name}', es: 'pide ser un worker, para {name}' },
+    asks_queen_for: { en: 'asks to be a queen, for {name}', es: 'pide ser una queen, para {name}' },
+    blocked: { en: 'blocked {time} ago', es: 'se bloqueó hace {time}' },
+    asked: { en: ['Asked {n} time, last {time} ago. Anyone can ask, and the name is its own word: compare {name} with what that machine printed.', 'Asked {n} times, last {time} ago. Anyone can ask, and the name is its own word: compare {name} with what that machine printed.'], es: ['Lo ha pedido {n} vez, hace {time}. Cualquiera puede pedirlo, y el nombre es el que dice tener: compara {name} con lo que mostró esa máquina.', 'Lo ha pedido {n} veces, la última hace {time}. Cualquiera puede pedirlo, y el nombre es el que dice tener: compara {name} con lo que mostró esa máquina.'] },
+    let_in: { en: 'Let in', es: 'Dejar entrar' },
+
+    add_queen: { en: '+ A queen', es: '+ Una queen' },
+    add_queen_what: { en: 'She sends the work: where your agent or your terminal is. One line, pasted there.', es: 'Manda el trabajo: es donde está tu agente o tu terminal. Una línea, que se pega allí.' },
+    add_worker: { en: '+ A worker', es: '+ Un worker' },
+    add_worker_what: { en: 'It runs the jobs. Its line comes from the queen it is to work for.', es: 'Ejecuta los jobs. Su línea la da la queen para la que va a trabajar.' },
+    invite_label: { en: 'Name of the queen', es: 'Nombre de la queen' },
+    invite_hint: { en: 'a name for it, such as laptop', es: 'un nombre para ella, por ejemplo laptop' },
+    lender_first: { en: 'First add the queen it is to work for.', es: 'Primero añade la queen para la que va a trabajar.' },
+    lender_how: { en: 'In a terminal of its queen, {names}, run nectary invite worker <name>. It prints the line to paste on the worker.', es: 'En un terminal de su queen, {names}, ejecuta nectary invite worker <name>. Muestra la línea que hay que pegar en el worker.' },
+    lender_why: { en: 'Inviting a worker takes the signature of its queen, and this node only carries. If somebody broke into it, they could not put in a worker to read your jobs.', es: 'Para invitar a un worker hace falta la firma de su queen, y este nodo solo hace de mensajero. Si alguien se colara en él, no podría meter un worker que leyera tus jobs.' },
+    made_in: { en: '{name} is in.', es: '{name} ya está dentro.' },
+    made_in_unnamed: { en: 'That machine is in.', es: 'Esa máquina ya está dentro.' },
+    made_next: { en: ' There, nectary invite worker <name> prints the line for a worker.', es: ' Allí, nectary invite worker <name> muestra la línea para un worker.' },
+    made_over: { en: 'The line of {name} is good no more: {state}.', es: 'La línea de {name} ya no vale: {state}.' },
+    that_machine: { en: 'that machine', es: 'esa máquina' },
+    queen_to_be: { en: 'the machine that is to be the queen', es: 'la máquina que va a ser la queen' },
+    made_connects: { en: 'It connects that machine and gives Claude Code the tools. Good once, for an hour: whoever runs it first gets in. It is shown only here and now.', es: 'Conecta esa máquina y le da a Claude Code las herramientas. Vale una sola vez, durante una hora: entra quien la ejecute primero. Solo se muestra aquí y ahora.' },
+    made_installs: { en: 'It puts Nectary there, connects it and gives Claude Code the tools. Good once, for an hour: whoever runs it first gets in. It is shown only here and now.', es: 'Instala Nectary allí, conecta la máquina y le da a Claude Code las herramientas. Vale una sola vez, durante una hora: entra quien la ejecute primero. Solo se muestra aquí y ahora.' },
+    made_twice: { en: 'Where Nectary is already, nothing is installed twice; there, nectary join and the code at the end of the line do the same.', es: 'Si Nectary ya está allí, no se instala otra vez; en ese caso, nectary join con el código del final de la línea hace lo mismo.' },
+
+    invitations: { en: 'Invitations', es: 'Invitaciones' },
+    no_invitations: { en: 'None given.', es: 'No se ha dado ninguna.' },
+    a_queen: { en: 'a queen', es: 'una queen' },
+    a_worker: { en: 'a worker', es: 'un worker' },
+    a_worker_of: { en: 'a worker of {of}', es: 'un worker de {of}' },
+    invited_open: { en: 'open', es: 'abierta' },
+    invited_used: { en: 'used', es: 'usada' },
+    'invited_taken back': { en: 'taken back', es: 'retirada' },
+    'invited_past its time': { en: 'past its time', es: 'caducada' },
+    used_by: { en: 'Used {time} ago by {key}', es: 'La usó hace {time} {key}' },
+    good_for: { en: 'Good for {time} more', es: 'Vale durante {time} más' },
+    given: { en: 'Given {time} ago, never used', es: 'Se dio hace {time} y no se usó' },
+    by_hand: { en: 'Let a key in by hand', es: 'Dejar entrar una clave a mano' },
+    key_label: { en: 'Key id', es: 'Id de la clave' },
+    key_hint: { en: 'ed25519:… as nectary join printed it', es: 'ed25519:… tal como la mostró nectary join' },
+    role_label: { en: 'What it is', es: 'Qué es' },
+
+    print: { en: 'Its key, for a machine that connects with no line to compare: {key}', es: 'Su clave, para que la compare una máquina que se conecta sin línea: {key}' },
+    invited_only: { en: 'It takes machines that bring an invitation only. ', es: 'Solo admite máquinas que traen una invitación. ' },
+    refused: { en: 'Sessions refused: {minute} in the last minute, {hour} in the last hour, {total} in {time}', es: 'Sesiones rechazadas: {minute} en el último minuto, {hour} en la última hora, {total} en {time}' },
+  },
+  said: {
+    fixed: [{ en: 'the keys let in were given as flags, and stay: start the node with --admitted <file> to change them from here', es: 'las claves admitidas se dieron como opciones del comando, y no cambian: arranca el nodo con --admitted <file> para cambiarlas desde aquí' }],
+    deed: [
+      { en: 'calls over the limit', es: 'llamadas por encima del límite' },
+      { en: 'bodies too large', es: 'mensajes demasiado grandes' },
+      { en: 'calls over the quota', es: 'llamadas por encima de la cuota' },
+      { en: 'files that are not what they are named', es: 'archivos que no son lo que dice su nombre' },
+      { en: 'calls that make no sense', es: 'llamadas sin sentido' },
+      { en: 'messages with a wrong signature', es: 'mensajes con una firma incorrecta' },
+      { en: 'calls for what is not its own', es: 'llamadas para pedir lo que no es suyo' },
+      { en: 'sessions refused for a wrong signature (anyone can ask in its name)', es: 'sesiones rechazadas por una firma incorrecta (cualquiera puede pedirlas en su nombre)' },
+      { en: 'jobs dropped in silence', es: 'jobs abandonados sin avisar' },
+      { en: 'jobs past their time', es: 'jobs pasados de tiempo' },
+      { en: 'jobs failed ({cause})', es: 'jobs fallidos ({cause})' },
+      { en: 'jobs refused ({cause})', es: 'jobs rechazados ({cause})' },
+      { en: 'jobs timed out ({cause})', es: 'jobs sin tiempo para acabar ({cause})' },
+      { en: 'jobs failed', es: 'jobs fallidos' },
+      { en: 'jobs refused', es: 'jobs rechazados' },
+      { en: 'jobs timed out', es: 'jobs sin tiempo para acabar' },
+    ],
+    cause: [
+      { en: 'sealed unreadable', es: 'no se pudo abrir lo sellado' },
+      { en: 'policy project', es: 'la política no admite a la queen' },
+      { en: 'policy kind', es: 'la política no admite el tipo de job' },
+      { en: 'policy adapter', es: 'la política no admite el agente' },
+      { en: 'policy image', es: 'la política no admite la imagen' },
+      { en: 'policy sandbox', es: 'la política no admite el sandbox' },
+      { en: 'policy egress', es: 'la política no admite los hosts' },
+      { en: 'policy resources', es: 'la política no da ese hardware' },
+      { en: 'policy limits', es: 'por encima de los límites de la política' },
+      { en: 'input fetch failed', es: 'no se pudo descargar una entrada' },
+      { en: 'input hash mismatch', es: 'una entrada no coincide con su hash' },
+      { en: 'agent crashed', es: 'el agente se cayó' },
+      { en: 'agent no output', es: 'el agente no dejó nada' },
+      { en: 'command exit nonzero', es: 'el comando acabó con error' },
+      { en: 'out too large', es: 'out/ demasiado grande' },
+      { en: 'secret in output', es: 'un secreto en la salida' },
+      { en: 'cli not logged in', es: 'la CLI no tiene la sesión iniciada' },
+      { en: 'provider rate limited', es: 'el proveedor limitó el uso' },
+      { en: 'cancelled', es: 'cancelado' },
+      { en: 'donor error', es: 'fallo del worker' },
+      { en: 'wall time', es: 'se pasó de su límite de tiempo' },
+    ],
+  },
+};
 const INVITATION_MS = 3600000;
-/** By the page of a machine that sends, at the address it has unless its owner chose another. */
-const SENDER = 'http://127.0.0.1:7077';
+/** Jobs of each kind in sight until the rest are asked for: who is here must not be far below. */
+const IN_SIGHT = { open: 8, ended: 5 };
+const wide = new Set();
 let state = null;
 
 /** An address as people write it: with no https, and with no port when it is the one this page is at. */
@@ -90,9 +316,9 @@ function whole(text) {
   return `https://${bare}${/:\d+$/.test(bare) ? '' : port}`;
 }
 
-const { open, call, failed, isLocal } = doorway({
+const { open, call, failed } = doorway({
   command: 'nectary node page',
-  silent: 'The node does not answer.',
+  silent: 'silent',
   refresh: () => refresh(),
   more: () => {
     const address = at('first-address').value.trim();
@@ -101,12 +327,16 @@ const { open, call, failed, isLocal } = doorway({
   drawn: (first) => {
     if (!first || at('first-address').value !== '') return;
     at('first-address').value = isHere(location.hostname) ? '' : location.origin;
-    at('first-address').placeholder = `such as https://192.168.1.5${location.port === '' ? '' : `:${location.port}`}`;
-    at('first-hint').textContent = isHere(location.hostname)
-      ? 'What other machines call this one on your network: ipconfig getifaddr en0 on a Mac, hostname -I on Linux. Empty: this machine only, and it can be said later'
-      : 'Where other machines reach this node. It is the one you came by';
   },
 });
+
+const suchAs = () => say('such_as', { url: `https://192.168.1.5${location.port === '' ? '' : `:${location.port}`}` });
+
+/** Of the first visit, what depends on where the page was opened. */
+function drawFirst() {
+  at('first-address').placeholder = suchAs();
+  at('first-hint').textContent = say(isHere(location.hostname) ? 'address_here' : 'address_there');
+}
 
 // ---- changes ----
 
@@ -125,10 +355,10 @@ async function act(path, body) {
 
 const change = (action, role, key, name) => act('keys', { action, role, key, ...(name === undefined ? {} : { name }) });
 
-const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'go', 'Let in', () => change('let_in', one.role, one.key, one.called));
+const letIn = (one) => button(`let-in ${one.role} ${one.key}`, 'go', say('let_in'), () => change('let_in', one.role, one.key, one.called));
 
 /** Asks once more: a slip here stops the work of a machine. */
-const block = (role, key) => twice(`block ${role} ${key}`, 'Block', 'Block now?', () => change('block', role, key), draw);
+const block = (role, key) => twice(`block ${role} ${key}`, say('block'), say('block_sure'), () => change('block', role, key), draw);
 
 /** Those made here, by their id: the node knows no token, so this is the only place that can show one, once. */
 const made = new Map();
@@ -157,117 +387,174 @@ function part(id, count, items, nothing, row) {
 const small = (text, name = 'small') => (text === '' ? null : make('div', name, text));
 const row = (what, ...buttons) => make('div', 'row', make('div', 'grow', ...what), ...buttons);
 const named = (name, ...more) => make('div', 'line', make('span', 'what', name), ' ', ...more);
-const deeds = (list) => list.map((one) => small(`${one.text[0].toUpperCase()}${one.text.slice(1)}: ${one.count}`, one.odd ? 'odd' : 'small'));
+const deeds = (list) => list.map((one) => small(`${upper(retold(one.text, 'deed'))}: ${one.count}`, one.odd ? 'odd' : 'small'));
 
 function offer(one) {
   if (one.offer === null) return '';
   const { free_slots, kinds, sandboxes, adapters, models = {}, resources, paused = [], projects } = one.offer;
   const clis = adapters.map((name) => (models[name] === undefined ? name : `${name} (${[models[name]].flat().join(', ')})`));
   return [
-    `${free_slots} free slot${free_slots === 1 ? '' : 's'}`,
-    `runs ${[...kinds, ...clis].join(', ') || 'nothing'}`,
-    `in ${sandboxes.join(' or ') || 'nothing'}`,
-    [resources.cpu && `${resources.cpu} CPUs`, resources.memory_mb && bytes(resources.memory_mb * 1024 ** 2), resources.os, resources.arch].filter(Boolean).join(', '),
-    ...paused.map((pause) => `${pause.adapter} paused: ${pause.why.replaceAll('_', ' ')}`),
-    `works for ${projects.join(', ') || 'nobody'}`,
+    say('free_slots', { n: free_slots }),
+    kinds.length + clis.length === 0 ? say('runs_nothing') : say('runs', { what: [...kinds.map((kind) => wordFor('kind', kind)), ...clis].join(', ') }),
+    sandboxes.length === 0 ? say('inside_nothing') : say('inside', { where: sandboxes.join(say('or')) }),
+    [resources.cpu && say('cpus', { n: resources.cpu }), resources.memory_mb && bytes(resources.memory_mb * 1024 ** 2), resources.os, resources.arch].filter(Boolean).join(', '),
+    ...paused.map((pause) => say('paused', { what: pause.adapter, why: wordFor('pause', pause.why).replaceAll('_', ' ') })),
+    projects.length === 0 ? say('works_for_nobody') : say('works_for', { names: projects.join(', ') }),
   ].filter((text) => text !== '').join(' · ');
 }
 
 function madeRow({ id, name, code, install }) {
   const given = state.invitations.find((one) => one.id === id);
-  const whose = name === '' ? 'That machine' : name;
-  if (given?.state === 'used') return make('p', 'line', marked('good', `${whose} is in.`), ' On it, the page of its jobs has the line for a machine that lends itself.');
-  if (given !== undefined && given.state !== 'open') return make('p', 'line', marked('off', `The line of ${name || 'that machine'} is good no more: ${given.state}.`));
+  if (given?.state === 'used') return make('p', 'line', marked('good', name === '' ? say('made_in_unnamed') : say('made_in', { name })), say('made_next'));
+  if (given !== undefined && given.state !== 'open') return make('p', 'line', marked('off', say('made_over', { name: name || say('that_machine'), state: wordFor('invited', given.state) })));
   const join = `nectary join ${code}`;
   return make(
     'div',
     'made',
-    make('p', '', `Paste this in a terminal of ${name === '' ? 'the machine that is to send work' : name}, a Mac or Linux:`),
+    make('p', '', say('paste_this', { name: name || say('queen_to_be') })),
     toCopy(`line ${id}`, install === undefined ? join : `${install} ${code}`),
-    make('p', 'small', `${install === undefined ? 'It connects that machine' : 'It puts Nectary there, connects it'}, gives Claude Code the tools and opens the page of its jobs. Good once, for an hour: whoever runs it first gets in. It is shown only here and now.`),
-    install === undefined ? null : make('p', 'small', 'Where Nectary is already, nothing is installed twice; there, nectary join and the code at the end of the line do the same.'),
-    make('p', '', marked('wait', 'waiting for it to come in')),
+    make('p', 'small', say(install === undefined ? 'made_connects' : 'made_installs')),
+    install === undefined ? null : make('p', 'small', say('made_twice')),
+    make('p', '', marked('wait', say('coming'))),
   );
 }
 
-const jobRow = (job) => {
-  const link = make('a', 'small', 'detail');
-  link.href = `${SENDER}/?job=${job.job_id}`;
-  link.target = '_blank';
-  link.rel = 'noreferrer';
-  // Of one that ended, how: the rest is for the agent that reads it.
-  const says = state.jobs.lately.includes(job) ? job.summary.replace(/\. .*$/s, '.') : job.summary;
-  return row([make('div', 'line', job.stalled ? marked('bad', 'stalled') : stated(job.state), ` of ${job.of} · ${job.job_id.slice(0, 8)}`), small(says)], link);
+function waitSays({ kept_for, runnable, each }) {
+  if (kept_for !== undefined) return say('wait_kept', { name: kept_for.name, time: timeSaid(kept_for.left) });
+  if (each.length === 0) return say('wait_nobody');
+  const reasons = upper(each.map(({ reason, names }) => `${say(`wait_${reason}`, { n: names.length })}: ${names.join(', ')}`).join(' · '));
+  return runnable ? reasons : say('wait_stuck', { each: reasons });
+}
+
+/** Where the node was told no more of a job, how one ended, or what one that is open does. */
+const HOW = ['leased', 'lost', 'expired', 'cancelled', 'closed'];
+
+function jobSays({ state, stalled, waits, why, quiet_ms, sent_bytes, back_bytes }) {
+  const printed = quiet_ms === undefined ? '' : say(stalled ? 'printed_nothing' : 'last_printed', { time: took(quiet_ms) });
+  const told = waits !== undefined ? waitSays(waits) : why !== undefined ? upper(retold(why, 'cause')) : printed || (HOW.includes(state) ? say(`how_${state}`) : '');
+  return [told, say('sent', { size: bytes(sent_bytes) }), back_bytes === 0 ? '' : say('back', { size: bytes(back_bytes) })].filter((text) => text !== '').join(' · ');
+}
+
+const jobRow = (job, over) => {
+  const since = state.now_ms - job.since_ms;
+  return make(
+    'div',
+    over ? 'job over' : 'job',
+    make('div', 'state', job.stalled ? marked('bad', say('stalled')) : stated(job.state)),
+    make('div', 'who line', make('span', 'what', job.of), job.worker === undefined ? '' : ' → ', job.worker === undefined ? '' : make('span', 'what', job.worker)),
+    make('div', 'time small', over ? ago(since) : took(since)),
+    // Its id whole: the commands of its queen take no less.
+    make('div', 'more small', `${jobSays(job)} · ${job.job_id}`),
+  );
 };
+
+/** The first of a list, and a button for the rest. `total`: how many there are, when the page was given fewer. */
+function inSight(kind, list, total, over) {
+  const most = wide.has(kind) ? list.length : IN_SIGHT[kind];
+  const rows = list.slice(0, most).map((job) => jobRow(job, over));
+  const toggle = (text, act) => make('div', 'all', button(`all ${kind}`, '', text, () => (act(), draw())));
+  if (list.length > most) rows.push(toggle(say('show_more', { n: list.length - most }), () => wide.add(kind)));
+  else if (list.length > IN_SIGHT[kind]) rows.push(toggle(say('show_fewer'), () => wide.delete(kind)));
+  if (total > list.length && list.length <= most) rows.push(make('p', 'empty', say('not_listed', { n: total - list.length })));
+  return rows;
+}
+
+function drawJobs() {
+  const { open: count, shown, settled, lately } = state.jobs;
+  const of = (name) => shown.filter((job) => job.state === name).length;
+  const [running, leased] = [of('running'), of('leased')];
+  const each = [[running, 'running'], [leased, 'leased'], [count - running - leased, 'queued']].filter(([many]) => many > 0);
+  at('jobs-count').textContent = each.map(([many, name]) => say(`count_${name}`, { n: many })).join(' · ');
+  const ended = Object.entries(settled).map(([name, many]) => say(`count_${name}`, { n: many })).join(' · ');
+  place('jobs', [
+    ...(count === 0 ? [make('p', 'empty', say('no_jobs'))] : inSight('open', shown, count, false)),
+    ...(ended === '' ? [] : [make('div', 'group small', say(lately.length === 0 ? 'ended' : 'ended_lately', { counts: ended }))]),
+    ...inSight('ended', lately, lately.length, true),
+  ]);
+}
+
+/** Of a job a worker has: whose it is and since when, if it is among those the page was given. */
+function worksOn(id) {
+  const job = state.jobs.shown.find((one) => one.job_id === id);
+  if (job === undefined) return say('works_on', { job: id.slice(0, 8) });
+  return say('works_on_of', { job: id.slice(0, 8), of: job.of, state: wordFor('state', job.state), time: took(state.now_ms - job.since_ms) });
+}
 
 function drawWhere() {
   const missing = state.url === null;
   const alone = !missing && isHere(new URL(state.url).hostname);
   at('where').hidden = state.address_fixed !== null || !(missing || alone);
-  at('where-why').textContent = missing ? 'At which address do other machines reach this node? The lines for them carry it.' : `Only this machine reaches ${state.url.replace(/#.*/, '')}. For others, say what they call it on your network:`;
-  at('where-address').placeholder = `such as https://192.168.1.5${location.port === '' ? '' : `:${location.port}`}`;
+  at('where-why').textContent = missing ? say('where_unknown') : say('where_alone', { url: state.url.replace(/#.*/, '') });
+  at('where-address').placeholder = suchAs();
 }
 
 function draw() {
   const now = state.now_ms;
   const can = state.fixed === null;
   at('title').textContent = state.url === null ? '' : state.url.replace(/#.*/, '');
-  at('print').textContent = state.key_print === undefined ? '' : `Its key, for a machine that connects with no line to compare: ${state.key_print}`;
-  at('strangers').textContent = `${state.invited_only ? 'It takes machines that bring an invitation only. ' : ''}Sessions refused: ${state.strangers.minute} in the last minute, ${state.strangers.hour} in the last hour, ${state.strangers.total} in ${took(now - state.since_ms)}`;
-  at('room').textContent = `Files kept: ${bytes(state.room.bytes)}${state.room.max_bytes === null ? '' : ` of ${bytes(state.room.max_bytes)}`}`;
+  at('print').textContent = state.key_print === undefined ? '' : say('print', { key: state.key_print });
+  at('strangers').textContent = `${state.invited_only ? say('invited_only') : ''}${say('refused', { ...state.strangers, time: took(now - state.since_ms) })}`;
+  at('room').textContent = state.room.max_bytes === null ? say('room', { size: bytes(state.room.bytes) }) : say('room_of', { size: bytes(state.room.bytes), most: bytes(state.room.max_bytes) });
   at('by-hand').hidden = !can;
   at('add-sender').hidden = !can;
   at('content').hidden = false;
+  // To a newcomer there is one thing to do here, and nothing to look at yet.
+  const fresh = state.projects.length + state.donors.length + state.jobs.open + state.jobs.lately.length === 0;
+  at('now').hidden = fresh;
+  at('here').hidden = fresh;
+  at('start').hidden = !fresh;
+  at('knock').hidden = fresh || state.waiting.length === 0;
+  at('knock').textContent = `${MARKS.wait} ${say('knock', { n: state.waiting.length })}`;
   drawWhere();
+  drawJobs();
 
   at('asking').hidden = state.waiting.length === 0;
-  part('waiting', '', state.waiting, state.invited_only ? 'Nobody: a key that comes with no invitation is refused' : 'Nobody', (one) => row([
-    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, `wants to ${one.role === 'project' ? 'send work' : 'lend itself'}${one.for === undefined ? '' : `, for ${one.for}`}`, one.taken_out_ms === undefined ? '' : marked('bad', `blocked ${took(now - one.taken_out_ms)} ago`)),
+  part('waiting', '', state.waiting, say(state.invited_only ? 'nobody_invited' : 'nobody'), (one) => row([
+    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, say(`asks_${one.role === 'project' ? 'queen' : 'worker'}${one.for === undefined ? '' : '_for'}`, { name: one.for }), one.taken_out_ms === undefined ? '' : marked('bad', say('blocked', { time: took(now - one.taken_out_ms) }))),
     small(one.key),
-    small(`Asked ${one.times} time${one.times === 1 ? '' : 's'}, last ${took(now - one.last_ms)} ago. Anyone can ask, and the name is its own word: compare ${one.name} with what that machine printed.`),
+    small(say('asked', { n: one.times, time: took(now - one.last_ms), name: one.name })),
   ], can ? letIn(one) : ''));
 
   part('made', null, [...made.values()], '', madeRow);
-  at('lender-how').textContent = state.projects.length === 0 ? 'First add one that sends work.' : `On ${state.projects.map((one) => one.name).join(' or ')}, open the page of its jobs, or run there: nectary invite donor <name>. It gives the line to paste on the machine that lends itself.`;
+  at('lender-how').textContent = state.projects.length === 0 ? say('lender_first') : say('lender_how', { names: state.projects.map((one) => one.name).join(say('or')) });
 
-  part('projects', state.projects.length === 0 ? '' : String(state.projects.length), state.projects, 'None yet: add the machine your agent is on.', (one) => row([
-    named(one.name, make('span', 'small', `${one.usage.open_jobs} open job${one.usage.open_jobs === 1 ? '' : 's'} · ${one.usage.kept_jobs} kept, ${bytes(one.usage.bytes)} of ${bytes(one.usage.max_bytes)}`)),
-    small(one.key),
-    ...deeds(one.deeds),
-  ], can ? block('project', one.key) : ''));
-
-  part('donors', state.donors.length === 0 ? '' : `${state.donors.filter((one) => one.online).length} of ${state.donors.length} online`, state.donors, 'None yet.', (one) => row([
-    named(one.name, one.online ? (one.jobs.length === 0 ? marked('good', 'ready') : marked('run', 'busy')) : marked('off', one.seen_ms === null ? 'never seen' : `offline, seen ${took(now - one.seen_ms)} ago`)),
+  part('donors', state.donors.length === 0 ? '' : say('workers_connected', { on: state.donors.filter((one) => one.online).length, n: state.donors.length }), state.donors, say('no_workers'), (one) => row([
+    named(one.name, one.online ? (one.jobs.length === 0 ? marked('good', say('ready')) : marked('run', say('busy'))) : marked('off', one.seen_ms === null ? say('never_seen') : say('offline_seen', { time: took(now - one.seen_ms) }))),
+    ...one.jobs.map((id) => make('div', 'line', worksOn(id))),
     small(offer(one)),
-    small(one.offer !== null && one.offer.image_notes ? `Says of its image: ${one.offer.image_notes}` : ''),
-    small(one.jobs.length === 0 ? '' : `Works on ${one.jobs.map((id) => id.slice(0, 8)).join(', ')}`),
+    small(one.offer !== null && one.offer.image_notes ? say('image_says', { notes: one.offer.image_notes }) : ''),
     small(one.key),
     ...deeds(one.deeds),
   ], can ? block('donor', one.key) : ''));
 
-  const ended = Object.entries(state.jobs.settled).map(([name, count]) => `${count} ${name}`).join(', ');
-  part('jobs', `${state.jobs.open} open${ended === '' ? '' : ` · ${ended}`}`, [...state.jobs.shown, ...state.jobs.lately], 'None yet.', jobRow);
+  part('projects', state.projects.length === 0 ? '' : say('queens_connected', { on: state.projects.filter((one) => one.online).length, n: state.projects.length }), state.projects, say('no_queens'), (one) => row([
+    named(one.name, one.online ? marked('good', say('connected')) : marked('off', one.seen_ms === null ? say('not_heard', { time: took(now - state.since_ms) }) : say('last_heard', { time: took(now - one.seen_ms) }))),
+    small(say('usage', { open: one.usage.open_jobs, most_open: one.usage.max_open_jobs, kept: one.usage.kept_jobs, most_kept: one.usage.max_kept_jobs, size: bytes(one.usage.bytes), most_size: bytes(one.usage.max_bytes) })),
+    small(one.key),
+    ...deeds(one.deeds),
+  ], can ? block('project', one.key) : ''));
 
-  part('invitations', state.invitations.length === 0 ? '' : ` ${state.invitations.length}`, state.invitations, 'None given.', (one) => row([
-    named(one.name === undefined ? one.id.slice(0, 8) : one.name, one.of === undefined ? 'to send work' : `to lend itself to ${one.of}`, ', ', one.state === 'open' ? marked('wait', 'open') : one.state),
-    small(one.used_ms !== undefined ? `Used ${took(now - one.used_ms)} ago by ${one.used_by}` : one.state === 'open' ? `Good for ${took(one.until_ms - now)} more` : `Given ${took(now - one.given_ms)} ago, never used`),
-  ], can && one.state === 'open' ? button(`take-back ${one.id}`, '', 'Take back', () => act('invitations', { action: 'take_back', id: one.id })) : ''));
+  part('invitations', state.invitations.length === 0 ? '' : ` ${state.invitations.length}`, state.invitations, say('no_invitations'), (one) => row([
+    named(one.name === undefined ? one.id.slice(0, 8) : one.name, one.of === undefined ? say('a_queen') : say('a_worker_of', { of: one.of }), ', ', one.state === 'open' ? marked('wait', wordFor('invited', one.state)) : wordFor('invited', one.state)),
+    small(one.used_ms !== undefined ? say('used_by', { time: took(now - one.used_ms), key: one.used_by }) : one.state === 'open' ? say('good_for', { time: took(one.until_ms - now) }) : say('given', { time: took(now - one.given_ms) })),
+  ], can && one.state === 'open' ? button(`take-back ${one.id}`, '', say('take_back'), () => act('invitations', { action: 'take_back', id: one.id })) : ''));
 }
 
 async function refresh() {
   try {
     if (!(await open())) return;
     state = await call('GET', 'state');
-    notice(state.fixed === null ? '' : state.fixed);
+    notice(state.fixed === null ? '' : retold(state.fixed, 'fixed'));
     draw();
   } catch (error) {
     await failed();
     notice(error.message);
   }
-  if (isLocal()) await around('node', call);
 }
 
 // ---- what is done by hand ----
+
+at('knock').addEventListener('click', () => at('asking').scrollIntoView());
 
 const flows = ['sender', 'lender'];
 for (const name of flows) {
@@ -297,6 +584,12 @@ at('add').addEventListener('submit', async (event) => {
   if (key !== '' && (await change('let_in', at('add-role').value, key))) at('add-key').value = '';
 });
 
+speak(TEXTS, () => {
+  drawFirst();
+  if (state !== null) draw();
+  return refresh();
+});
+drawFirst();
 keepOn(refresh);
 </script>
 </body>

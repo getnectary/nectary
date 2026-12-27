@@ -117,7 +117,7 @@ interface Plan {
 }
 
 /** Docker Desktop keeps no sight of a folder that was deleted and made again under the same name, as when the donor is installed anew. */
-const unseen = (stderr: string): string => (/bind source path does not exist/.test(stderr) ? "Docker does not see this donor's folder, though it is there; if it was deleted and made again, start Docker Desktop again. Docker says: " : '');
+const unseen = (stderr: string): string => (/bind source path does not exist/.test(stderr) ? "Docker does not see this worker's folder, though it is there; if it was deleted and made again, start Docker Desktop again. Docker says: " : '');
 
 type Print = (chunk: string, from: 'stdout' | 'stderr') => void;
 
@@ -413,7 +413,7 @@ export class DockerRunner implements Runner {
       }
       const taken = this.caches.take(job.project, name);
       if (taken === null) {
-        onOutput(`nectary: cache ${name}: this donor keeps none, and the job runs without it\n`);
+        onOutput(`nectary: cache ${name}: this worker keeps none, and the job runs without it\n`);
         return [];
       }
       kept.push(name);
@@ -434,7 +434,7 @@ export class DockerRunner implements Runner {
       return { image, contained: null, ready: () => ({ image, argv, env: {}, stdin: null, agent: null }) };
     }
     const able = dockerAdaptersFor(job, policy);
-    if (able.length === 0) throw new Error(`this donor has no image to run ${job.run.adapters.join(', ')} in`);
+    if (able.length === 0) throw new Error(`this worker has no image to run ${job.run.adapters.join(', ')} in`);
     const { adapter, turn: asked } = turnFor(job, this.adapters().filter(({ name }) => able.includes(name)), space, 'docker', agentToolsFor(policy, job), followup);
     const contained = adapter.contained?.() ?? `${adapter.name} cannot run in a container`;
     if (typeof contained === 'string') throw new Error(contained);
@@ -492,7 +492,7 @@ export class DockerRunner implements Runner {
     const state = await this.state(box);
     if (state === null || state.Status !== 'exited') {
       const late = this.clock.nowMs() - from >= the.limitMs;
-      return drop().then(() => ({ kind: 'failed', why: late ? `the setup took longer than the ${the.limitMs / 1000} s this donor gives one` : `lost the container of the setup${state === null ? '' : ` (${state.Status})`}` }));
+      return drop().then(() => ({ kind: 'failed', why: late ? `the setup took longer than the ${the.limitMs / 1000} s this worker gives one` : `lost the container of the setup${state === null ? '' : ` (${state.Status})`}` }));
     }
     if (state.ExitCode !== 0) {
       exited(state.ExitCode);
@@ -732,7 +732,7 @@ function guarded(outcome: RunOutcome, guard: SecretGuard, workspace: Workspace, 
     ...(outcome.fetch_ms === undefined ? {} : { fetch_ms: outcome.fetch_ms }),
     kind: 'crashed',
     reason: 'secret_in_output',
-    error: `the login of this donor's agent CLI is in ${where}, so nothing of this run is sent`,
+    error: `the login of this worker's agent CLI is in ${where}, so nothing of this run is sent`,
     withheld: true,
   };
 }
@@ -809,7 +809,7 @@ export class SandboxRunner implements Runner {
       .then((ended): RunOutcome => {
         // What is withheld stays so, however large the folder grew.
         if (watch?.over() !== true || ended.withheld === true) return { ...ended, sandbox };
-        const error = `the job took more than the ${limit} bytes of disk this donor gives one job, so it was stopped`;
+        const error = `the job took more than the ${limit} bytes of disk this worker gives one job, so it was stopped`;
         return { ...(ended.fetch_ms === undefined ? {} : { fetch_ms: ended.fetch_ms }), kind: 'crashed', reason: 'out_too_large', error, sandbox };
       });
     return { outcome, stop: () => handle.stop() };

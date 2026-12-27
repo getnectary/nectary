@@ -255,7 +255,7 @@ export async function queen(words: string[], home: string, program: string): Pro
   const [word = 'page', ...more] = words;
   const json = more.includes('--json');
   if (!['page', 'status', 'stop', 'run'].includes(word) || more.some((one) => one !== '--json') || (json && word !== 'status')) {
-    failUsage('  nectary queen           opens the page of the jobs this machine sends\n  nectary queen status    whether its service runs, and where; --json for a program\n  nectary queen stop      ends it; the next command that needs it starts it again');
+    failUsage('  nectary queen           opens the page of the queen, this machine that sends work: her jobs\n  nectary queen status    whether its service runs, and where; --json for a program\n  nectary queen stop      ends it; the next command that needs it starts it again');
   }
   if (!hasService()) fail('there is no service here: on Windows, or with NECTARY_QUEEN=off, each command works by itself');
   if (word === 'run') return run(home);
@@ -274,7 +274,7 @@ export async function queen(words: string[], home: string, program: string): Pro
       [
         `runs for ${duration(Math.max(0, Math.round((systemClock.nowMs() - there.since_ms) / 1000)) * 1000)}, process ${there.pid}`,
         `  page     ${'url' in there.page ? there.page.url : there.page.problem}`,
-        ...there.projects.map((one) => `  project  ${one.dir}${one.error === undefined ? `, through ${new URL(one.node!).origin}` : `: ${one.error}`}`),
+        ...there.projects.map((one) => `  queen    ${one.dir}${one.error === undefined ? `, through ${new URL(one.node!).origin}` : `: ${one.error}`}`),
         `  log      ${place.log}`,
       ].join('\n'),
     );

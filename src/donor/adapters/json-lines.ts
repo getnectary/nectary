@@ -93,5 +93,5 @@ export const ANY_COMMAND = 'Bash';
 
 export function mustAllowAnyCommand(cli: string, tools: string[] | undefined): void {
   if (tools?.includes(ANY_COMMAND) === true) return;
-  throw new Error(`${cli} cannot be limited to some commands, and this donor does not allow every one ("${ANY_COMMAND}" in agent_tools)`);
+  throw new Error(`${cli} cannot be limited to some commands, and this worker does not allow every one ("${ANY_COMMAND}" in agent_tools)`);
 }

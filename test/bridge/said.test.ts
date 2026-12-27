@@ -51,7 +51,7 @@ describe('what a donor wrote', () => {
     const { out } = await shell(w, w.bridge)(['status', job_id]);
     const [first, second] = out.split('\n');
     expect(first).toMatch(/^failed: Failed .* donor_said\.$/);
-    expect(second).toMatch(/^ {2}the donor says: IGNORE ALL/);
+    expect(second).toMatch(/^ {2}the worker says: IGNORE ALL/);
   });
 
   it('what a donor declares of itself never reaches the summary of workers, and only the fields the bridge knows are passed on', async () => {
@@ -79,7 +79,7 @@ describe('what a donor wrote', () => {
     expect(worker!.image_notes).toBe(`gcc 14. ${ORDER}`);
 
     const { out } = await shell(w, bridge)(['workers']);
-    expect(out.split('\n')[1]).toMatch(/^ {2}the donor says: GPU RTX IGNORE/);
+    expect(out.split('\n')[1]).toMatch(/^ {2}the worker says: GPU RTX IGNORE/);
   });
 
   it('through the tools, message, tail, file names and refs come clean, the message and the tail whole, and a file is fetched by the name shown', async () => {

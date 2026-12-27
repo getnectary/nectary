@@ -156,7 +156,7 @@ describe('the start commands', () => {
     expect(first).toBe(`Usage: node src/cli/${command}.ts [flags]`);
     // Every row names a flag and says something of it.
     for (const row of rows) expect(row).toMatch(/^  --[a-z-]+( <[^>]+>)? {2,}\S/);
-    expect(rows.map((row) => row.trim().split(' ')[0]).sort()).toEqual([...Object.keys(options), 'help'].map((name) => `--${name}`).sort());
+    expect(rows.map((row) => row.trim().split(' ')[0]).sort()).toEqual([...Object.keys(options), 'help'].map((name) => `--${name === 'donor' ? 'worker' : name}`).sort());
   });
 
   it.each([
@@ -443,9 +443,9 @@ describe('the start commands', () => {
     // Neither is on a terminal here: plain lines, one per event, and no escape code.
     const id = jobId.slice(0, 8);
     expect(donor.lines).toEqual([
-      expect.stringMatching(/^nectary donor .* working for /),
+      expect.stringMatching(/^nectary worker .* working for /),
       expect.stringMatching(/^\d\d:\d\d:\d\d connected to the node$/),
-      expect.stringMatching(new RegExp(`job ${id} started, for project `)),
+      expect.stringMatching(new RegExp(`job ${id} started, for queen `)),
       expect.stringMatching(new RegExp(`job ${id} done in `)),
     ]);
     const states = node.proc.lines.slice(1).map((line) => line.replace(/^\d\d:\d\d:\d\d job \w+ of \w+ /, ''));
@@ -481,7 +481,7 @@ describe('the start commands', () => {
 
     await startNode(dir, project.id, donorKey.id, `127.0.0.1:${port}`);
     const again = start('donor', donorArgs);
-    await again.line(/carried over from before the donor stopped/);
+    await again.line(/carried over from before the worker stopped/);
     let view = (await tool('wait', { job_id: jobId, max_s: 5 })).structuredContent;
     for (let tries = 0; view.settled !== true && tries < 5; tries += 1) view = (await tool('wait', { job_id: jobId, max_s: 5 })).structuredContent;
     expect(view).toMatchObject({ state: 'done' });
@@ -643,7 +643,7 @@ describe('the start commands', () => {
     expect(await names()).toEqual([one.id, two.id]);
     writeFileSync(join(state, 'bridge.json'), JSON.stringify({ node: url, donors: [two.id] }));
     expect(await names()).toEqual([two.id]);
-    expect(bridge.errors.join('\n')).toMatch(/still using the previous accepted donors[\s\S]*accepted donors reloaded/);
+    expect(bridge.errors.join('\n')).toMatch(/still using the previous accepted workers[\s\S]*accepted workers reloaded/);
     bridge.child.stdin!.end();
     expect(await bridge.exit()).toBe(0);
 

@@ -25,7 +25,7 @@ describe('a key that asks to be let in', () => {
     const { waiting } = await w.state();
     expect(waiting).toHaveLength(2);
     expect(waiting).toEqual(expect.arrayContaining([expect.objectContaining({ key: donor.id, role: 'donor', called: 'linux', for: 'laptop' }), expect.objectContaining({ key: stranger.id, role: 'project', called: 'laptop' })]));
-    expect(stateLines(await w.state()).join('\n')).toContain(`donor linux, ${fingerprint(donor.id)}, to work for laptop`);
+    expect(stateLines(await w.state()).join('\n')).toContain(`worker linux, ${fingerprint(donor.id)}, to work for laptop`);
 
     const letIn = (key: KeyId, role: 'project' | 'donor', name: string) => w.letIn(role, key, name);
     expect(await letIn(stranger.id, 'project', 'laptop')).toEqual({ changed: true });

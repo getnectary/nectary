@@ -97,7 +97,7 @@ describe('a guest image is measured before it counts as allowed', () => {
     writeFileSync(s.file, JSON.stringify({ [GCC]: { used_ms: 1, bytes: 0 } }));
     s.here.add(s.digest(GCC));
     const guests = s.guests();
-    expect(await s.take(guests, GCC)).toEqual({ kind: 'refused', why: `${GCC} takes 4000 bytes and this donor takes images of at most 1000` });
+    expect(await s.take(guests, GCC)).toEqual({ kind: 'refused', why: `${GCC} takes 4000 bytes and this worker takes images of at most 1000` });
     await guests.release(GCC);
     expect(s.here.size).toBe(0);
     expect(s.noted()).toEqual({});
@@ -120,7 +120,7 @@ describe('a guest image is measured before it counts as allowed', () => {
   it('one whose size docker does not say is refused, not counted as nothing', async () => {
     const s = setUp({ [GCC]: { disk: null } });
     const guests = s.guests();
-    expect(await s.take(guests, GCC)).toEqual({ kind: 'refused', why: `this donor could not measure ${GCC} on its disk, so it does not run it` });
+    expect(await s.take(guests, GCC)).toEqual({ kind: 'refused', why: `this worker could not measure ${GCC} on its disk, so it does not run it` });
     await guests.release(GCC);
     expect(s.here.size).toBe(0);
   });
@@ -157,7 +157,7 @@ describe('a pull has its limits', () => {
     const s = setUp({ [GCC]: { disk: 700, slow: true } }, { min_free_bytes: 500 });
     const guests = s.guests();
     s.setFree(400);
-    const why = `this donor keeps 500 bytes of its disk free, and pulling ${GCC} would go under that`;
+    const why = `this worker keeps 500 bytes of its disk free, and pulling ${GCC} would go under that`;
     expect(await s.take(guests, GCC)).toEqual({ kind: 'refused', why });
     expect(s.calls.filter(([one]) => one === 'pull')).toHaveLength(0);
     await guests.release(GCC);
@@ -188,7 +188,7 @@ describe('a pull has its limits', () => {
   it("what docker said when a pull failed stays in the donor's log: the project gets the donor's own words", async () => {
     const s = setUp({ [GCC]: { disk: 700, fails: 'unauthorized: token eyJhbGciOi for user owner@example.org' } });
     const guests = s.guests();
-    expect(await s.take(guests, GCC)).toEqual({ kind: 'failed', why: `the donor could not pull ${GCC}; its own log says why` });
+    expect(await s.take(guests, GCC)).toEqual({ kind: 'failed', why: `the worker could not pull ${GCC}; its own log says why` });
     expect(s.logged).toEqual([`docker could not pull ${GCC}: unauthorized: token eyJhbGciOi for user owner@example.org`]);
     await guests.release(GCC);
     expect(s.noted()).toEqual({});

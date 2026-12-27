@@ -2,13 +2,13 @@
 // the pages, so a state reads the same wherever it is shown. A colour never carries a state alone:
 // each has its mark and its word beside it.
 
-import { printable, type Face, type OpenJob, type WorkerView } from '../bridge/index.ts';
+import { printable, shownName, type Face, type OpenJob, type WorkerView } from '../bridge/index.ts';
 import type { JobState } from '../protocol/index.ts';
 
-/** The colours, as the pages have them. */
-export const PALETTE = { ink: '#E9EDDF', mute: '#A3AB93', accent: '#C8F23A', run: '#6FD3F2', wait: '#F0C24A', bad: '#FF7A66' } as const;
+/** The colours, as the pages have them in the dark: those of the bee. Honey is the accent, cyan what runs, pink what waits. */
+export const PALETTE = { ink: '#ECEEF2', mute: '#8D94A1', accent: '#F2B33D', run: '#5CC8E0', wait: '#FF4FD8', bad: '#FF7A66', dark: '#3A3F4B' } as const;
 
-export type Style = 'title' | 'bold' | 'brand' | 'section' | 'dim' | 'good' | 'bad' | 'run' | 'wait';
+export type Style = 'title' | 'bold' | 'brand' | 'section' | 'dim' | 'good' | 'bad' | 'run' | 'wait' | 'dark';
 export type Mark = 'run' | 'wait' | 'good' | 'bad' | 'off';
 /** `true`: the terminal shows any colour; `basic`: its own sixteen; `none`: text alone. */
 export type Depth = 'true' | 'basic' | 'none';
@@ -16,8 +16,8 @@ export type Depth = 'true' | 'basic' | 'none';
 export const MARKS: Record<Mark, string> = { run: '●', wait: '◌', good: '✓', bad: '✕', off: '·' };
 const MARK_STYLE: Record<Mark, Style> = { run: 'run', wait: 'wait', good: 'good', bad: 'bad', off: 'dim' };
 
-const BASIC: Record<Style, string> = { title: '1', bold: '1', brand: '1;32', section: '32', dim: '2', good: '32', bad: '31', run: '36', wait: '33' };
-const COLOUR: Record<Exclude<Style, 'bold'>, keyof typeof PALETTE> = { title: 'ink', brand: 'accent', section: 'accent', dim: 'mute', good: 'accent', bad: 'bad', run: 'run', wait: 'wait' };
+const BASIC: Record<Style, string> = { title: '1', bold: '1', brand: '1;33', section: '33', dim: '2', good: '33', bad: '31', run: '36', wait: '35', dark: '90' };
+const COLOUR: Record<Exclude<Style, 'bold'>, keyof typeof PALETTE> = { title: 'ink', brand: 'accent', section: 'accent', dim: 'mute', good: 'accent', bad: 'bad', run: 'run', wait: 'wait', dark: 'dark' };
 const BOLD: ReadonlySet<Style> = new Set(['title', 'brand']);
 
 function code(style: Style, depth: Exclude<Depth, 'none'>): string {
@@ -139,9 +139,9 @@ function workerRows(worker: WorkerView, depth: Depth, width: number): string {
   const mark: Mark = !worker.online ? 'off' : worker.free_slots > 0 ? 'good' : 'run';
   const state = !worker.online ? 'offline' : worker.free_slots > 0 ? 'ready' : 'busy';
   const rows = [
-    `${paint(`${MARKS[mark]} ${state.padEnd(7)}`, MARK_STYLE[mark], depth)}  ${paint(cut(worker.name.replace(/,$/, ''), Math.max(10, width - 11)), 'bold', depth)}`,
+    `${paint(`${MARKS[mark]} ${state.padEnd(7)}`, MARK_STYLE[mark], depth)}  ${paint(cut(shownName(worker).replace(/,$/, ''), Math.max(10, width - 11)), 'bold', depth)}`,
     ...folded(worker.summary, '    ', width),
-    ...(worker.donor_said === undefined ? [] : folded(`The donor says: ${worker.donor_said}`, '    ', width).map((line) => paint(line, 'dim', depth))),
+    ...(worker.donor_said === undefined ? [] : folded(`The worker says: ${worker.donor_said}`, '    ', width).map((line) => paint(line, 'dim', depth))),
   ];
   return `${rows.join('\n')}\n`;
 }

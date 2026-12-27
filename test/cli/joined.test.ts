@@ -47,7 +47,7 @@ describe('a donor that came by an invitation of the project', () => {
     const p = await invited();
     expect(await p.look()).toEqual([]);
     await p.w.donor(donorA).session.join(LINUX, proofOf(secretFor(project, p.id), donorA.id));
-    expect(await p.look()).toEqual([expect.stringMatching(/^linux, donor \w{12}, joined with invitation/)]);
+    expect(await p.look()).toEqual([expect.stringMatching(/^linux, worker \w{12}, joined with invitation/)]);
     expect(await p.look()).toEqual([]);
     expect(p.donors()).toEqual([donorA.id]);
     expect(namesIn(p.dir)).toEqual({ [donorA.id]: 'linux' });

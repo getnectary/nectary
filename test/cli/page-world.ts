@@ -128,7 +128,7 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
     /** As the page lets in one that asked, under the name it gave. */
     letIn: (role: KeyChange['role'], key: KeyId, name: string) => callPage(access, '/keys', { action: 'let_in', role, key, name }),
     invite: (change: InvitationChange) => callPage(access, '/invitations', change),
-    browser: () => openPage(HTML, `${at}/#${tickets.give()}`),
+    browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser),
     /** The page at the address of the node, as a browser of another machine opens it. */
     visit: (browser?: Browser, hash = '') => openPage(HTML, `${url}/${hash}`, browser),
     donor: (key: TestKey) => new HttpNodeLink({ url, key }),

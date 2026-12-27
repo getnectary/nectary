@@ -262,7 +262,7 @@ describe('commands: start to close', () => {
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const run = shell(w, { cwd: dir, stdin: 'Add a title.' });
     await w.clock.advanceAsync(25_000);
-    expect((await run(['status', job_id])).out).toMatch(/^running: Running on donor /);
+    expect((await run(['status', job_id])).out).toMatch(/^running: Running on worker /);
     expect((await run(['logs', job_id])).out).toBe('reading notes\n');
     await w.clock.advanceAsync(60_000);
     expect((await run(['result', job_id])).out).toMatch(/Summary written\.\n[\s\S]*summary\.md {2}12 bytes/);

@@ -29,7 +29,7 @@ export function readConfig(dir: string): { node: string; donors: string[] } | nu
   try {
     return parseConfig(readFileSync(path, 'utf8'));
   } catch {
-    throw new NectaryError('bad_request', `${path}: not {"node", "donors"}; delete it and give --node and --donor`);
+    throw new NectaryError('bad_request', `${path}: not {"node", "donors"}; delete it and give --node and --worker`);
   }
 }
 

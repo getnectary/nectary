@@ -1,4 +1,4 @@
-// The line for one machine that is to work for a project: what `nectary invite donor` prints, and what the page of the
+// The line for one machine that is to work for a project: what `nectary invite worker` prints, and what the page of the
 // machine that sends work gives. It is made there and nowhere else: whom a donor works for is for the project to say.
 
 import { join } from 'node:path';
@@ -94,7 +94,7 @@ export interface Lines {
 export const linesOf = (dir: string, node: string, shown: () => string): Lines => ({
   invite: (request, name) => lendLine({ dir, key: loadKey(join(dir, 'project.key'), systemRandom), node, shown: shown(), request, forMs: DEFAULT_VALID_MS, name }),
   takeBack: (id) => {
-    if (takeBack(dir, id) === null) throw new NectaryError('not_found', 'no such invitation of this project');
+    if (takeBack(dir, id) === null) throw new NectaryError('not_found', 'no such invitation of this queen');
   },
   invitations: () => givenIn(dir, systemClock.nowMs()),
 });

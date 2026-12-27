@@ -46,7 +46,7 @@ export async function askControl<T>(socket: string, word: string): Promise<T | n
       res.on('end', () => resolve(text));
       res.on('error', reject);
     });
-    req.on('error', (error: NodeJS.ErrnoException) => (['ENOENT', 'ECONNREFUSED'].includes(error.code ?? '') ? resolve(null) : reject(new NectaryError('unavailable', `the donor of this machine does not answer: ${error.message}`))));
+    req.on('error', (error: NodeJS.ErrnoException) => (['ENOENT', 'ECONNREFUSED'].includes(error.code ?? '') ? resolve(null) : reject(new NectaryError('unavailable', `the worker of this machine does not answer: ${error.message}`))));
     req.end();
   });
   if (answer === null) return null;

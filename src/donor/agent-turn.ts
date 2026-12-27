@@ -40,7 +40,7 @@ export function turnFor(job: Job, adapters: AgentAdapter[], space: DiskWorkspace
   const serving = (model: string | undefined): AgentAdapter[] =>
     run.adapters.flatMap((name) => adapters.find((adapter) => adapter.name === name && (model === undefined || adapter.models === undefined || adapter.models.includes(model))) ?? []);
   const accepted = serving(run.model);
-  if (accepted.length === 0) throw new Error(`this donor has no adapter for ${run.adapters.join(', ')}${run.model === undefined ? '' : ` with the model ${run.model}`}`);
+  if (accepted.length === 0) throw new Error(`this worker has no adapter for ${run.adapters.join(', ')}${run.model === undefined ? '' : ` with the model ${run.model}`}`);
   let adapter = accepted[0]!;
   let model = run.model ?? adapter.models?.[0];
   let session: string | null = null;

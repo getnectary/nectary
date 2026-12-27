@@ -135,7 +135,7 @@ export function containable(policy: Policy, adapters: AgentAdapter[]): { policy:
     for (const { called, contained } of each) {
       if (contained === undefined || typeof contained === 'string') continue;
       if ('secrets' in contained) {
-        notes.push(`${called} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for projects you trust`);
+        notes.push(`${called} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for queens you trust`);
       }
       if (contained.left.length > 0) notes.push(`${called} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
     }
@@ -195,7 +195,7 @@ export function hostPolicyProblem(policy: Policy): string | null {
       return `projects.${project}.sandboxes offers docker, but images is empty: list at least one image; a job that names none runs in the first`;
     }
     if (allowed.kinds.includes('agent') && !allowed.sandboxes.includes('host') && !policy.adapters.some((adapter) => (policy.agent_images?.[adapter] ?? []).length > 0)) {
-      return `projects.${project}: no agent CLI of this donor can run in Docker: list in agent_images an image that carries one, for a CLI that has its key in an env file; or take "agent" out of kinds, or add "host" to sandboxes if you trust the project that far`;
+      return `projects.${project}: no agent CLI of this worker can run in Docker: list in agent_images an image that carries one, for a CLI that has its key in an env file; or take "agent" out of kinds, or add "host" to sandboxes if you trust that queen that far`;
     }
   }
   const pinned: Array<[string, string[]]> = [
@@ -213,7 +213,7 @@ export function hostPolicyProblem(policy: Policy): string | null {
   const idle = Object.keys(policy.providers ?? {}).find((name) => !policy.adapters.includes(name));
   if (idle !== undefined) return `providers.${idle}: ${idle} is not among adapters`;
   const unknown = policy.adapters.find((adapter) => !HOST_ADAPTERS.includes(adapter));
-  if (unknown !== undefined) return `adapters: this donor drives ${HOST_ADAPTERS.join(', ')} only, not ${unknown}`;
+  if (unknown !== undefined) return `adapters: this worker drives ${HOST_ADAPTERS.join(', ')} only, not ${unknown}`;
   const loose = policy.adapters.find((adapter) => RUN_ANY_COMMAND.includes(adapter));
   for (const [project, allowed] of Object.entries(policy.projects)) {
     if (loose === undefined || !allowed.kinds.includes('agent') || allowed.agent_tools?.includes(ANY_COMMAND) === true) continue;
@@ -306,8 +306,8 @@ function readEnvFile(path: string | undefined): Record<string, string> {
 
 export const OPTIONS = {
   node: { type: 'string', value: '<url>', help: 'the node to work through (required)' },
-  key: { type: 'string', default: 'donor.key', value: '<file>', help: 'the donor key, made if missing (default donor.key)' },
-  policy: { type: 'string', default: 'policy.json', value: '<file>', help: 'what this donor takes, and from whom (default policy.json)' },
+  key: { type: 'string', default: 'donor.key', value: '<file>', help: 'the worker key, made if missing (default donor.key)' },
+  policy: { type: 'string', default: 'policy.json', value: '<file>', help: 'what this worker, the machine that runs jobs, takes, and from whom (default policy.json)' },
   runner: { type: 'string', value: '<module>', help: 'a module whose runner replaces the built-in one (tests use a fake)' },
   work: { type: 'string', default: 'nectary-work', value: '<dir>', help: 'where jobs work, one folder each (default nectary-work)' },
   claude: { type: 'string', default: 'claude', value: '<program>', help: 'the Claude Code CLI (default claude)' },
@@ -336,7 +336,7 @@ export interface DonorPlace {
   place: Place;
   /** What `nectary` is here, to start it again. */
   program: string;
-  /** Started by `nectary donor start`: in no terminal, and nobody else starts it again. */
+  /** Started by `nectary worker start`: in no terminal, and nobody else starts it again. */
   alone: boolean;
   settings: string;
   keepPage: (page: string) => void;
@@ -365,9 +365,9 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
     policyFile: values.policy,
     asked: () => asking.session.call({ method: 'GET', path: '/v1/asks' }),
     clock: systemClock,
-    onAsk: (ask) => note(`job ${ask.job_id.slice(0, 8)} waits, for project ${fingerprint(ask.project)}: it asks to ${wants(ask)}. Yes is said ${at === undefined ? 'with nectary allow' : 'on its page, nectary donor page, or with nectary allow'}`),
+    onAsk: (ask) => note(`job ${ask.job_id.slice(0, 8)} waits, for queen ${fingerprint(ask.project)}: it asks to ${wants(ask)}. Yes is said ${at === undefined ? 'with nectary allow' : 'on its page, nectary worker page, or with nectary allow'}`),
     onChange: (ask, how) => {
-      note(`${how === 'once' ? `job ${ask.job_id.slice(0, 8)} alone` : `every job from now on`}, for project ${fingerprint(ask.project)}, may ${letWords(ask, how, false)}: said on its page`);
+      note(`${how === 'once' ? `job ${ask.job_id.slice(0, 8)} alone` : `every job from now on`}, for queen ${fingerprint(ask.project)}, may ${letWords(ask, how, false)}: said on its page`);
       takeUp();
     },
   });
@@ -377,10 +377,10 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
     // Before anything is touched: another donor may be at work in this folder.
     desk = await openDesk({ ...at, page: values.page, openPage: values['open-page'], say: note, node, view, stop: end, renew: () => renew() });
   }
-  else if (values['open-page'] !== undefined && values['open-page'] !== 'off') fail('--open-page goes with nectary donor, which keeps the page');
+  else if (values['open-page'] !== undefined && values['open-page'] !== 'off') fail('--open-page goes with nectary worker, which keeps the page');
   leave = async () => desk?.close();
   onSignal(() => leave());
-  if (desk !== null) process.stdout.write('url' in desk.page ? `its page is on ${desk.page.url}: nectary donor page opens it\n` : `${desk.page.problem}\n`);
+  if (desk !== null) process.stdout.write('url' in desk.page ? `its page is on ${desk.page.url}: nectary worker page opens it\n` : `${desk.page.problem}\n`);
   if (desk !== null && desk.opened !== null) process.stdout.write(`${openedLines(desk.opened).join('\n')}\n`);
   let behind = false;
   if (values.runner === undefined) {
@@ -430,7 +430,7 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
       read: () => readFileSync(values.policy, 'utf8'),
       parse: (text) => {
         const written = parsePolicy(JSON.parse(text));
-        if (written.auto === true) say(`${values.policy}: auto: every project it works for gets what its jobs ask for, a Docker of its own too: this machine is in their hands`);
+        if (written.auto === true) say(`${values.policy}: auto: every queen it works for gets what her jobs ask for, a Docker of its own too: this machine is in their hands`);
         if (!host) return written;
         const made = hostAdapters(agents, written, (path) => envFile(resolve(besidePolicy, path)));
         const { policy, notes } = containable(written, made);
@@ -457,8 +457,8 @@ export async function main(argv: string[], at?: DonorPlace): Promise<void> {
   } else {
     runner = ((await import(pathToFileURL(resolve(values.runner)).href)) as { default: RunnerFactory }).default;
   }
-  process.stdout.write(`nectary donor ${key.id} working for ${node}\n`);
-  if (Object.keys(file.current.projects).length === 0) onProblem(`it takes no job yet: ${values.policy} names no project`);
+  process.stdout.write(`nectary worker ${key.id} working for ${node}\n`);
+  if (Object.keys(file.current.projects).length === 0) onProblem(`it takes no job yet: ${values.policy} names no queen`);
   let contact: ReturnType<typeof watchLink>['contact'] | null = null;
   // Events come before there is a donor to ask.
   let lookAwake = (): void => undefined;

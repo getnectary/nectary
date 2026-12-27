@@ -14,8 +14,8 @@ body:
       multiple: true
       options:
         - The node
-        - The machine that sends work (jobs, the MCP tools, its page)
-        - A machine that lends itself (donor)
+        - A queen, the machine that sends work (jobs, top, the MCP tools, her page)
+        - A worker (a machine that runs jobs)
         - Setting it up (the pasted line, connect, join)
         - The documentation
     validations:

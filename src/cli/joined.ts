@@ -127,7 +127,7 @@ export function take(dir: string, donors: Array<{ id: string; donor: KeyId }>): 
 }
 
 export const newDonorWords = ({ donor, name, id }: NewDonor): string =>
-  `${name === undefined ? '' : `${printable(name)}, `}donor ${fingerprint(donor)}, joined with invitation ${id.slice(0, 8)} of this project, and gets its jobs from now on`;
+  `${name === undefined ? '' : `${printable(name)}, `}worker ${fingerprint(donor)}, joined with invitation ${id.slice(0, 8)} of this queen, and gets her jobs from now on`;
 
 /**
  * Takes those who came since, when an invitation is out; the node is not asked otherwise. Answers what to tell

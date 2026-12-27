@@ -121,7 +121,7 @@ export class GuestImages {
     const max = this.policy().max_image_bytes ?? DEFAULT_MAX_IMAGE_BYTES;
     const said = (await this.docker(['image', 'inspect', '--format', '{{.Size}}', tag])).stdout.trim();
     const bytes = /^[1-9]\d*$/.test(said) ? Number(said) : null;
-    const why = bytes === null ? 'this donor could not measure what the setup made on its disk, so it does not run in it' : bytes > max ? `what the setup makes takes ${bytes} bytes and this donor takes images of at most ${max}` : null;
+    const why = bytes === null ? 'this worker could not measure what the setup made on its disk, so it does not run in it' : bytes > max ? `what the setup makes takes ${bytes} bytes and this worker takes images of at most ${max}` : null;
     if (why !== null) {
       this.refused.set(key, why);
       return { kind: 'refused', why };
@@ -149,7 +149,7 @@ export class GuestImages {
     await this.removing.get(key);
     const policy = this.policy();
     const max = policy.max_image_bytes ?? DEFAULT_MAX_IMAGE_BYTES;
-    const over = (bytes: number): string => `${image} takes ${bytes} bytes and this donor takes images of at most ${max}`;
+    const over = (bytes: number): string => `${image} takes ${bytes} bytes and this worker takes images of at most ${max}`;
     const known = this.refused.get(key);
     if (known !== undefined) return { kind: 'refused', why: known };
     const here = (await call(['image', 'inspect', '--format', '{{.Id}}', image])).code === 0;
@@ -172,7 +172,7 @@ export class GuestImages {
       if (!here || noted !== undefined) {
         const bytes = await this.bytesOf(image);
         // What a registry says is the packed size, as the image's author wrote it: only the disk says what it takes.
-        const why = bytes === null ? `this donor could not measure ${image} on its disk, so it does not run it` : bytes > max ? over(bytes) : null;
+        const why = bytes === null ? `this worker could not measure ${image} on its disk, so it does not run it` : bytes > max ? over(bytes) : null;
         if (why !== null) {
           this.refused.set(key, why);
           return { kind: 'refused', why };
@@ -184,11 +184,11 @@ export class GuestImages {
     const read = await call(['image', 'inspect', '--format', '{{json .Config.Volumes}}', image]);
     if (read.code !== 0) {
       this.log(`docker could not read the image ${image}: ${read.stderr.trim()}`);
-      return { kind: 'failed', why: `the donor lost the image ${image}; its own log says how` };
+      return { kind: 'failed', why: `the worker lost the image ${image}; its own log says how` };
     }
     const volumes = Object.keys((JSON.parse(read.stdout) as Record<string, unknown> | null) ?? {});
     const odd = volumes.find((path) => !/^\/[A-Za-z0-9._/-]+$/.test(path));
-    if (odd !== undefined) return { kind: 'refused', why: `${image} declares a volume this donor cannot bound: ${JSON.stringify(odd)}` };
+    if (odd !== undefined) return { kind: 'refused', why: `${image} declares a volume this worker cannot bound: ${JSON.stringify(odd)}` };
     return { kind: 'ready', volumes };
   }
 
@@ -203,7 +203,7 @@ export class GuestImages {
       const free = this.freeBytes();
       return free !== null && free < floor;
     };
-    const full: Taken = { kind: 'refused', why: `this donor keeps ${floor} bytes of its disk free, and pulling ${image} would go under that` };
+    const full: Taken = { kind: 'refused', why: `this worker keeps ${floor} bytes of its disk free, and pulling ${image} would go under that` };
     if (low()) return full;
     let kill: () => void = () => undefined;
     let stopped = false;
@@ -226,8 +226,8 @@ export class GuestImages {
     if (stopped) return full;
     if (pull.code === 0) return null;
     this.log(`docker could not pull ${image}: ${pull.stderr.trim()}`);
-    if (this.clock.nowMs() - from >= limitMs) return { kind: 'failed', why: `pulling ${image} took longer than the ${limitMs / 1000} s this donor gives a pull` };
-    return { kind: 'failed', why: `the donor could not pull ${image}; its own log says why` };
+    if (this.clock.nowMs() - from >= limitMs) return { kind: 'failed', why: `pulling ${image} took longer than the ${limitMs / 1000} s this worker gives a pull` };
+    return { kind: 'failed', why: `the worker could not pull ${image}; its own log says why` };
   }
 
   async release(image: string): Promise<void> {

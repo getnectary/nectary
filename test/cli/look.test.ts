@@ -16,8 +16,8 @@ describe('the look of the terminal', () => {
 
   it('paints with the terminal\'s own colours, with the exact ones when it can, and not at all when asked', () => {
     expect(paint('x', 'bad', 'basic')).toBe('\x1b[31mx\x1b[0m');
-    expect(paint('x', 'brand', 'true')).toBe('\x1b[1;38;2;200;242;58mx\x1b[0m');
-    expect(paint('x', 'run', 'true')).toBe('\x1b[38;2;111;211;242mx\x1b[0m');
+    expect(paint('x', 'brand', 'true')).toBe('\x1b[1;38;2;242;179;61mx\x1b[0m');
+    expect(paint('x', 'run', 'true')).toBe('\x1b[38;2;92;200;224mx\x1b[0m');
     expect(paint('x', 'bad', 'none')).toBe('x');
     expect(paint('x', undefined, 'true')).toBe('x');
     expect(paint('', 'bad', 'basic')).toBe('');
@@ -35,7 +35,7 @@ describe('the look of the terminal', () => {
     const lines = [done('connected'), next('  nectary accept x'), aside('kept there'), 'as it is'];
     expect(lines.map((line) => worded(line, null))).toEqual(['connected', '  nectary accept x', 'kept there', 'as it is']);
     expect(lines.map((line) => worded(line, 'none'))).toEqual(['✓ connected', '  nectary accept x', 'kept there', 'as it is']);
-    expect(lines.map((line) => worded(line, 'basic'))).toEqual(['\x1b[32m✓\x1b[0m connected', '\x1b[32m  nectary accept x\x1b[0m', '\x1b[2mkept there\x1b[0m', 'as it is']);
+    expect(lines.map((line) => worded(line, 'basic'))).toEqual(['\x1b[33m✓\x1b[0m connected', '\x1b[33m  nectary accept x\x1b[0m', '\x1b[2mkept there\x1b[0m', 'as it is']);
     expect(refused('no such job\ntry again', null)).toBe('no such job\ntry again');
     expect(refused('no such job\ntry again', 'basic')).toBe('\x1b[31m✕\x1b[0m no such job\ntry again');
     expect(depthOn({}, { COLORTERM: 'truecolor' })).toBeNull();
@@ -48,17 +48,17 @@ describe('the look of the terminal', () => {
     const shown = helpWords(help, 'basic');
     expect(shown.replace(/\x1b\[[\d;]*m/g, '')).toBe(help);
     for (const typed of ['nectary <command>', 'node page', 'connect <node> [name]', '--here']) expect(shown).toContain(`\x1b[1m${typed}\x1b[0m`);
-    expect(shown).toContain('\x1b[32mTHE NODE\x1b[0m');
+    expect(shown).toContain('\x1b[33mTHE NODE\x1b[0m');
     expect(shown).toContain('\n                             and no other\nAs it was, in prose.\n');
   });
 
   it('shows a donor under its name and whether work can go there now, folded to the width', () => {
     const worker = { donor: 'ed25519:x' as never, name: 'linux, donor 6173a40e73c2', online: true, last_seen_ms: 0, free_slots: 1, kinds: ['command'], adapters: [], paused: [], summary: `linux is online. ${'Many words of it. '.repeat(12)}`, donor_said: 'small\x1b[2J image' };
     const rows = faceOf('none', () => 60).worker(worker).trimEnd().split('\n');
-    expect(rows[0]).toBe('✓ ready    linux, donor 6173a40e73c2');
+    expect(rows[0]).toBe('✓ ready    linux, worker 6173a40e73c2');
     for (const row of rows) expect([...row].length).toBeLessThanOrEqual(60);
     for (const row of rows.slice(1)) expect(row).toMatch(/^ {4}\S/);
-    expect(rows.at(-1)).toContain('The donor says: small');
+    expect(rows.at(-1)).toContain('The worker says: small');
     expect(rows.join('')).not.toContain('\x1b');
     const first = (more: object): string => faceOf('none', () => 60).worker({ ...worker, ...more }).split('\n')[0]!;
     expect(first({ free_slots: 0 })).toMatch(/^● busy /);
@@ -75,13 +75,13 @@ describe('the look of the terminal', () => {
 
   it('shows the open jobs as rows that fit the width, with what each last printed under it', () => {
     const jobs = [
-      { job_id: 'aaaaaaaa11111111', state: 'running' as const, summary: 'Running on donor x for 6m.', reason: 'running', last_line: 'Task :jvmTest\n' },
+      { job_id: 'aaaaaaaa11111111', state: 'running' as const, summary: 'Running on worker x for 6m.', reason: 'running', last_line: 'Task :jvmTest\n' },
       { job_id: 'bbbbbbbb22222222', state: 'queued' as const, summary: `Queued for 4m: ${'long '.repeat(40)}`, reason: 'donors_busy', last_line: '' },
     ];
     const shown = openTable(jobs, 'none', 60);
     const rows = shown.split('\n');
     expect(rows[0]).toBe('nectary · 2 open');
-    expect(rows[2]).toBe('● running   aaaaaaaa  Running on donor x for 6m.');
+    expect(rows[2]).toBe('● running   aaaaaaaa  Running on worker x for 6m.');
     expect(rows[3]).toBe(`${' '.repeat(22)}Task :jvmTest`);
     expect(rows[4]).toMatch(/^◌ queued {4}bbbbbbbb {2}Queued for 4m: long .*…$/);
     for (const row of rows) expect([...row].length).toBeLessThanOrEqual(60);
@@ -119,7 +119,7 @@ describe('the job commands at a terminal', () => {
   it('status and stop say the state with its mark, in the bridge\'s own words', async () => {
     const w = world();
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    expect((await terminal(w)(['status', job_id])).out).toMatch(/^◌ queued {2}Queued for 0ms\. No donor that accepts this project has been seen yet\.\ncontext: none\n$/);
+    expect((await terminal(w)(['status', job_id])).out).toMatch(/^◌ queued {2}Queued for 0ms\. No worker of this queen has been seen yet\.\ncontext: none\n$/);
     expect((await terminal(w)(['stop', job_id])).out).toMatch(/^· cancelled {2}Cancelled /);
     expect((await terminal(w, 'basic')(['status', job_id])).out).toMatch(/^\x1b\[2m· cancelled\x1b\[0m {2}Cancelled /);
   });
@@ -132,7 +132,7 @@ describe('the job commands at a terminal', () => {
     expect(code).toBe(0);
     const lines = out.trimEnd().split('\n');
     expect(lines[0]).toMatch(/^\[\+0ms\] ◌ queued {2}Queued /);
-    expect(lines).toContainEqual(expect.stringMatching(/^\[\+\S+( \S+)?\] ● running {2}Running on donor /));
+    expect(lines).toContainEqual(expect.stringMatching(/^\[\+\S+( \S+)?\] ● running {2}Running on worker /));
     expect(lines).toContain('  | reading notes');
     expect(lines.at(-1)).toMatch(/^\[\+\S+( \S+)?\] ✓ done {2}Done /);
     const coloured = world();
@@ -147,7 +147,7 @@ describe('the job commands at a terminal', () => {
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const { out, err } = await terminal(w, 'basic')(['wait', job_id], { json: true }, 120_000);
     expect(JSON.parse(out)).toMatchObject({ job_id, state: 'done', settled: true });
-    expect(err).toMatch(/^\[\+0ms\] leased: Taken by donor /);
+    expect(err).toMatch(/^\[\+0ms\] leased: Taken by worker /);
     expect(err).not.toContain('\x1b');
     expect((await terminal(w, 'basic')(['status', job_id], { json: true })).out).not.toContain('\x1b');
   });
@@ -162,7 +162,7 @@ describe('the job commands at a terminal', () => {
     expect(out).toContain('\nSummary written.\n');
     expect(out).toMatch(/\nFiles:\n( {2}\S+ {2}\d+ bytes {2}[0-9a-f]{12}\n){3}$/);
     const coloured = (await terminal(w, 'basic')(['result', job_id])).out;
-    expect(coloured).toContain('\x1b[32mFiles:\x1b[0m');
+    expect(coloured).toContain('\x1b[33mFiles:\x1b[0m');
     expect(coloured).toMatch(/ {2}summary\.md {2}\x1b\[2m12 bytes {2}[0-9a-f]{12}\x1b\[0m\n/);
   });
 

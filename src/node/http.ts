@@ -476,6 +476,7 @@ export class NodeServer {
     // Admission can be withdrawn while a token lives.
     this.mustBeAdmitted(session.key, session.role);
     this.known.set(req, session.key);
+    this.node.conduct.heard(session.key, session.role);
     this.countCall(session.key);
     return session;
   }
@@ -725,7 +726,7 @@ function ownEnvelope(session: Session, raw: unknown, jobId?: string): unknown {
 
 function projectOf(query: URLSearchParams): KeyId {
   const project = query.get('project');
-  if (!isKeyId(project)) throw new NectaryError('bad_request', 'a donor names the project of a blob: ?project=<key id>');
+  if (!isKeyId(project)) throw new NectaryError('bad_request', 'a worker names the queen a blob is of: ?project=<key id>');
   return project;
 }
 

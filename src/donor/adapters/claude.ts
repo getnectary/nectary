@@ -64,7 +64,7 @@ export function parseClaudeEnv(text: string): Record<string, string> {
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
     if (match === null) throw new Error(`${at}: not NAME=value`);
     const [, name, rest] = match as unknown as [string, string, string];
-    if (RESERVED_ENV.includes(name)) throw new Error(`${at}: ${name} is set by the donor itself, not by this file`);
+    if (RESERVED_ENV.includes(name)) throw new Error(`${at}: ${name} is set by the worker itself, not by this file`);
     if (Object.hasOwn(env, name)) throw new Error(`${at}: ${name} is given twice`);
     const quoted = /^(["'])(.*)\1$/.exec(rest);
     env[name] = quoted === null ? rest : quoted[2]!;

@@ -194,7 +194,7 @@ describe('host runner: a command on the donor\'s machine', () => {
   it('refuses what it cannot run: an agent job, a job for Docker, a follow-up', async () => {
     const s = setup();
     const agent = JobSchema.parse({ ...commandJob(project, ids), run: { kind: 'agent', instructions: 'x', adapters: ['claude'] } });
-    expect(await s.run(agent).outcome).toMatchObject({ kind: 'crashed', error: 'this donor has no adapter for claude' });
+    expect(await s.run(agent).outcome).toMatchObject({ kind: 'crashed', error: 'this worker has no adapter for claude' });
     const docker = job('', { needs: { sandbox: 'docker' } });
     expect(await s.run(docker).outcome).toMatchObject({ kind: 'crashed', error: expect.stringMatching(/not in Docker/) });
   });
@@ -477,7 +477,7 @@ describe('disk workspaces: url and git inputs', () => {
     expect(await within(runner.run(notNamed, workspacesFor(rewrite).create(notNamed.job_id), () => undefined).outcome)).toMatchObject({
       kind: 'crashed',
       reason: 'input_fetch_failed',
-      error: expect.stringMatching(/not in the job's egress and the donor's/),
+      error: expect.stringMatching(/not in the job's egress and the worker's/),
     });
     const strict = new DiskWorkspaces({ root: root(), blobs: blobs().source, random: systemRandom, egress: ['other.test'], rewriteUrl: rewrite });
     const named = urlJob(input);
@@ -791,7 +791,7 @@ describe('disk workspaces', () => {
     const lying = new HostRunner({ clock: systemClock });
     const target = job('', { inputs: [input('notes.md', notes)] });
     const bad = await within(lying.run(target, workspaces.create(target.job_id), () => undefined).outcome);
-    expect(bad).toMatchObject({ kind: 'crashed', reason: 'input_hash_mismatch', error: expect.stringMatching(/not what the project signed/) });
+    expect(bad).toMatchObject({ kind: 'crashed', reason: 'input_hash_mismatch', error: expect.stringMatching(/not what the queen signed/) });
     const git: Input = { kind: 'git', url: 'https://example.org/repo.git', commit: 'a'.repeat(40), path: 'repo' };
     expect(await s.run(job('', { inputs: [git] })).outcome).toMatchObject({ kind: 'crashed', reason: 'input_fetch_failed', error: expect.stringMatching(/not in the job's egress/) });
   });

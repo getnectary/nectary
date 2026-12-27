@@ -151,7 +151,7 @@ export class FileInvitations implements Invitations {
     });
     if (!changed) return;
     const file = this.options.now();
-    this.options.say(`let in by invitation ${id.slice(0, 8)}: ${roleOf(file.invitations.find((given) => given.id === id)!) === 'project' ? 'queen' : 'donor'} ${calledIn(file, key)} ${key}`);
+    this.options.say(`let in by invitation ${id.slice(0, 8)}: ${roleOf(file.invitations.find((given) => given.id === id)!) === 'project' ? 'queen' : 'worker'} ${calledIn(file, key)} ${key}`);
   }
 
   joined(project: KeyId): Joined[] {
@@ -178,7 +178,7 @@ export class FileInvitations implements Invitations {
       return { invitations: [...kept, given] };
     });
     const whom = name === undefined ? '' : ` ${name}`;
-    if (changed) this.options.say(`invitation ${id.slice(0, 8)} given, for ${project === null ? `a queen${whom}` : `a donor${whom} of ${calledIn(this.options.now(), project)}`}`);
+    if (changed) this.options.say(`invitation ${id.slice(0, 8)} given, for ${project === null ? `a queen${whom}` : `a worker${whom} of ${calledIn(this.options.now(), project)}`}`);
     return changed;
   }
 
@@ -189,7 +189,7 @@ export class FileInvitations implements Invitations {
     const changed = this.edit((file) => {
       const one = file.invitations.find((given) => given.id === change.id);
       if (one === undefined) throw new NectaryError('not_found', 'no such invitation');
-      if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.key}: block that ${roleOf(one) === 'project' ? 'queen' : 'donor'} instead`);
+      if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.key}: block that ${roleOf(one) === 'project' ? 'queen' : 'worker'} instead`);
       return one.taken_back_ms !== undefined ? null : { invitations: file.invitations.map((given) => (given === one ? { ...one, taken_back_ms: now } : given)) };
     });
     if (changed) this.options.say(`invitation ${change.id.slice(0, 8)} taken back`);
@@ -204,7 +204,7 @@ export class FileInvitations implements Invitations {
     const state = stateOf(one, this.options.clock.nowMs());
     if (state === 'used') return 'the invitation was used by another machine, and lets in one: ask for another';
     if (state !== 'open') return `the invitation is ${state}: ask for another`;
-    return one.project === undefined || file.projects.includes(one.project) ? null : 'the project of the invitation is no longer let in to the node';
+    return one.project === undefined || file.projects.includes(one.project) ? null : 'the queen of the invitation is no longer let in to the node';
   }
 
   private edit(next: (now: AdmittedFile) => Partial<AdmittedFile> | null): boolean {

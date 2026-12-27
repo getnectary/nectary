@@ -4,8 +4,20 @@ What changes for whoever uses Nectary, newest first. The versions are those of t
 `ghcr.io/getnectary/nectary`; they follow [semantic versioning](https://semver.org), and before 1.0 a minor version may break
 something, which is said here when it does.
 
-A node, a donor and a machine that sends work may be of different versions. When two do not understand each other, the one that
+A node, a worker and a queen may be of different versions. When two do not understand each other, the one that
 asks is told to update, and says so.
+
+## Next
+
+- Two words changed in all that a person reads: the pages, the commands, the MCP tools, the skills, the errors and the docs. The machine
+  that sends work, known by the key that signs it, is a **queen**, where some texts said "project"; a machine that runs jobs is a
+  **worker**, where they said "donor". Node, bridge, job and result are as they were. A worker still decides for its machine: nothing of
+  its policy, nor of its owner's yes, is another.
+- The commands say it too: `nectary worker` with all its words, `nectary invite worker`, and `--worker` for the node, `bridge` and `jobs`.
+  `nectary donor`, `nectary invite donor` and `--donor` are still understood and do the same.
+- What programs read keeps its names, so nothing has to be moved or edited: the files (`project.key`, `donor.key`, `~/.nectary/donor`,
+  `policy.json` and its `"projects"`), the fields of `--json` and of the MCP tools (`donor`, `project`, `donor_said`), `--project`, and
+  the codes of errors and reasons.
 
 ## 0.1.0
 

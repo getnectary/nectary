@@ -179,7 +179,7 @@ export function projectIntake(store: Store, limit: number, nodeLimit: number, pr
     const fresh = !there || uploads.some((upload) => upload.sha256 === sha256);
     const used = store.blobBytes(project) - sum(uploads);
     if (!fresh || used + others.own + bytes <= limit) return;
-    throw new NectaryError('quota_exceeded', `the project keeps ${used} bytes on this node and may keep ${limit}: close jobs that are done with`, {
+    throw new NectaryError('quota_exceeded', `the queen keeps ${used} bytes on this node and may keep ${limit}: close jobs that are done with`, {
       details: { limit, used },
     });
   };
@@ -200,13 +200,13 @@ export function donorIntake(store: Store, allowance: number, ceiling: number, no
     if (!counts) return;
     const waiting = sum(store.listUploads(project, donor));
     if (waiting + others.own + bytes > allowance) {
-      throw new NectaryError('quota_exceeded', `this donor has ${waiting} bytes here that no result names, and its jobs may bring back ${allowance}`, {
+      throw new NectaryError('quota_exceeded', `this worker has ${waiting} bytes here that no result names, and its jobs may bring back ${allowance}`, {
         details: { limit: allowance, used: waiting },
       });
     }
     const used = store.blobBytes(project);
     if (used + others.all + bytes > ceiling) {
-      throw new NectaryError('quota_exceeded', `the project and its results take ${used} bytes on this node, of ${ceiling} at most`, {
+      throw new NectaryError('quota_exceeded', `the queen's files and results take ${used} bytes on this node, of ${ceiling} at most`, {
         details: { limit: ceiling, used },
       });
     }

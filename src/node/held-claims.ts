@@ -151,7 +151,7 @@ export class HeldClaims {
       }
     } catch (thrown) {
       // The claims are still held: each ends in its time, and its donor asks again.
-      this.onProblem(`looking for a donor that waits for a job: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
+      this.onProblem(`looking for a worker that waits for a job: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
     }
   }
 

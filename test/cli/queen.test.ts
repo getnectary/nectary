@@ -66,7 +66,7 @@ describe('the service of a machine that sends work', () => {
     expect(run('jobs', 'page').out).toContain(page.url);
 
     expect(status(home).pid).toBe(pid);
-    expect(run('queen', 'status').out).toMatch(new RegExp(`^runs for .*, process ${pid}\n  page     ${page.url}\n  project  ${home}`));
+    expect(run('queen', 'status').out).toMatch(new RegExp(`^runs for .*, process ${pid}\n  page     ${page.url}\n  queen    ${home}`));
     // Ended, and ended again; what it was doing goes on with the next one, at the same address for the same browser.
     writeFileSync(join(home, 'queen', 'queen.json'), JSON.stringify({ page: new URL(page.url).host }));
     expect(run('queen', 'stop').out).toContain(`stopped, process ${pid}`);
@@ -99,6 +99,19 @@ describe('the service of a machine that sends work', () => {
     expect(said()).toContain('cancelled');
     expect(said()).not.toContain('does not answer');
     await expect.poll(() => gone(before.pid), { timeout: 10_000 }).toBe(true);
+  }, 60_000);
+
+  it('is seen from a terminal with nectary top, and in a pipe as bare text that ends', async () => {
+    const { home, run } = await working();
+    const id = run('jobs', 'start', '--', 'echo', 'hello').out.trim();
+    expect(run('jobs', 'wait', id, '--max-s', '15').code).toBe(0);
+    const said = run('top');
+    expect(said.code, said.err).toBe(0);
+    expect(said.out).toMatch(/^queen this machine\nnode http:\/\/127\.0\.0\.1:\d+: answers\nworkers: 1\n/);
+    expect(said.out).toMatch(new RegExp(`jobs that wait or run: 0\njobs that ended lately: 1\n  ${id.slice(0, 8)}  done .* echo hello\n`));
+    expect(said.out).not.toContain('\x1b');
+    expect(JSON.parse(run('top', '--json').out)).toMatchObject({ projects: [{ dir: join(home, 'project'), answers: true, ended: [{ id, state: 'done', what: 'echo hello' }] }] });
+    expect(run('top', '--loud')).toMatchObject({ code: 2, err: expect.stringContaining('--loud') });
   }, 60_000);
 
   it('killed in the middle, the next command starts another and nothing is lost', async () => {

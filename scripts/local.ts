@@ -55,14 +55,14 @@ const policy = {
 };
 const policyPath = join(donorDir, 'policy.json');
 if (!writeOnce(policyPath, JSON.stringify(policy, null, 2) + '\n')) {
-  process.stderr.write(`kept ${policyPath}: check it still names project ${project.id}\n`);
+  process.stderr.write(`kept ${policyPath}: check it still names queen ${project.id}\n`);
 }
 
 const envPath = join(donorDir, 'claude.env');
 writeOnce(
   envPath,
   [
-    '# Variables for the donor\'s claude CLI. Empty: claude uses its own login.',
+    '# Variables for the worker\'s claude CLI. Empty: claude uses its own login.',
     '# DeepSeek through its Anthropic-compatible API (check names and models against its docs):',
     '# ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic',
     '# ANTHROPIC_AUTH_TOKEN=sk-...',
@@ -78,22 +78,22 @@ chmodSync(envPath, 0o600);
 
 const mcp = {
   mcpServers: {
-    nectary: { command: 'node', args: [join(REPO, 'src/cli/bridge.ts'), '--node', url, '--donor', donor.id] },
+    nectary: { command: 'node', args: [join(REPO, 'src/cli/bridge.ts'), '--node', url, '--worker', donor.id] },
   },
 };
 const mcpPath = join(REPO, '.mcp.json');
 if (!writeOnce(mcpPath, JSON.stringify(mcp, null, 2) + '\n')) {
-  process.stderr.write(`kept ${mcpPath}: its nectary server must say --node ${url} --donor ${donor.id}\n`);
+  process.stderr.write(`kept ${mcpPath}: its nectary server must say --node ${url} --worker ${donor.id}\n`);
 }
 
 process.stdout.write(
   [
-    `project ${project.id}`,
-    `donor   ${donor.id}`,
+    `queen  ${project.id}`,
+    `worker ${donor.id}`,
     '',
     'Terminal 1, the node:',
-    `  node ${join(REPO, 'src/cli/node.ts')} --listen 127.0.0.1:${values.port} --project ${project.id} --donor ${donor.id} --store ${join(home, 'node', 'node.db')}`,
-    'Terminal 2, the donor (fill claude.env first to use another provider):',
+    `  node ${join(REPO, 'src/cli/node.ts')} --listen 127.0.0.1:${values.port} --project ${project.id} --worker ${donor.id} --store ${join(home, 'node', 'node.db')}`,
+    'Terminal 2, the worker (fill claude.env first to use another provider):',
     `  node ${join(REPO, 'src/cli/donor.ts')} --node ${url} --key ${join(donorDir, 'donor.key')} --policy ${policyPath} --work ${join(home, 'donor', 'work')} --claude-env ${envPath}`,
     'Then restart Claude Code in this repo and approve the nectary MCP server.',
     `The same jobs from a shell, once it has started: node ${join(REPO, 'src/cli/jobs.ts')} --help`,

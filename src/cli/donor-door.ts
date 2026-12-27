@@ -47,7 +47,7 @@ export async function openDoor({ at, dir, view, say }: DoorPlace): Promise<OpenD
   try {
     const file = new DoorFile(join(dir, DOOR_FILE));
     const door = new Door({
-      of: { it: 'this machine', machine: 'that machine', page: 'nectary donor page' },
+      of: { it: 'this machine', machine: 'that machine', page: 'nectary worker page' },
       clock: systemClock,
       random: systemRandom,
       kept: () => file.password,
@@ -71,7 +71,7 @@ export function openedLines(opened: Opened): string[] {
   const { urls, code } = opened;
   return [
     `from another machine: ${urls.join('  or  ')}`,
-    code === null ? '  it asks for its password; forgotten: nectary donor reset-password' : `  the first visit asks for this code, and sets the password: ${code}`,
+    code === null ? '  it asks for its password; forgotten: nectary worker reset-password' : `  the first visit asks for this code, and sets the password: ${code}`,
     '  the browser warns once, since nobody but this machine vouches for its certificate: go on. If nothing opens, look at the firewall here',
   ];
 }

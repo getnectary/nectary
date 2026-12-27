@@ -154,11 +154,51 @@ describe('nectary, one command for every piece', { timeout: 30_000 }, () => {
     for (const said of ['start, stop', 'reset-password', '--open-page <address>', '--policy <file>']) expect(donor).toContain(said);
     expect(donor).not.toContain('switchboard');
     expect(helpOf('connect')).toMatch(/connect <node> \[name\]\n[\s\S]*connect <node> \[name\] --for <queen>[\s\S]*--wait/);
-    for (const command of ['try', 'queen', 'image', 'init', 'invite', 'join', 'accept', 'allow']) expect(helpOf(command).split('\n').length, command).toBeGreaterThan(3);
+    for (const command of ['try', 'queen', 'top', 'image', 'init', 'invite', 'join', 'accept', 'allow']) expect(helpOf(command).split('\n').length, command).toBeGreaterThan(3);
+  });
+
+  it('takes worker and donor for the same command: one help, one refusal, one folder and key', () => {
+    const help = nectary(['worker', '--help']);
+    expect(help.code, help.err).toBe(0);
+    expect(help.out).toContain('  worker    this machine');
+    expect(help.out).toContain('jobs that wait for its owner to say yes');
+    expect(nectary(['donor', '--help'])).toEqual(help);
+    expect(nectary(['worker', 'strat'])).toEqual(nectary(['donor', 'strat']));
+
+    const home = folder();
+    const made = nectary(['worker', '--home', home, '--node', URL_HERE]);
+    expect(made.code, made.err).toBe(0);
+    // Asked how it is and not run again: once it has a node, the bare command goes on for good.
+    expect(existsSync(join(home, 'donor', 'donor.key'))).toBe(true);
+    expect(existsSync(join(home, 'worker'))).toBe(false);
+    expect(nectary(['worker', 'status', '--home', home, '--json'])).toEqual(nectary(['donor', 'status', '--home', home, '--json']));
+  });
+
+  it('shows the new words in its help, and says once that the old ones are understood', () => {
+    const { out } = nectary(['--help']);
+    expect(out).toContain('invite worker [name]');
+    expect(out.match(/still understood/g)).toHaveLength(1);
+    expect(out.replaceAll('~/.nectary/donor', '').match(/donor(?!\.(ts|json))/g)).toHaveLength(4);
+  });
+
+  it('takes --worker beside --donor, both in one line too', () => {
+    const home = folder();
+    writeFileSync(join(home, 'admitted.json'), '{"projects":[],"donors":[]}');
+    const refused = (...flags: string[]) => nectary(['node', '--home', home, '--admitted', join(home, 'admitted.json'), ...flags]);
+    const key = 'ed25519:' + 'A'.repeat(43);
+    expect(refused('--worker', key)).toMatchObject({ code: 2, err: expect.stringContaining('add them there') });
+    expect(refused('--donor', key)).toEqual(refused('--worker', key));
+
+    // Each flag names one worker, and neither hides the other.
+    const repo = folder();
+    const workers = [1, 2].map((n) => /ed25519:\S+/.exec(nectary(['worker', '--home', join(home, `${n}`), '--node', URL_HERE]).out)![0]);
+    const bridge = spawnSync(process.execPath, [NECTARY, 'bridge', '--node', URL_HERE, '--worker', workers[0]!, '--donor', workers[1]!], { cwd: repo, env: env(usual), input: '', encoding: 'utf8', timeout: 20_000 });
+    expect(bridge.status, bridge.stderr).toBe(0);
+    expect((json(join(repo, '.nectary', 'bridge.json')).donors as string[]).toSorted()).toEqual(workers.toSorted());
   });
 
   it('names the words there are to whoever mistypes one of a node or a donor', () => {
-    expect(nectary(['donor', 'strat'])).toMatchObject({ code: 2, err: 'no strat in nectary donor: start, stop, status, page, reset-password, or nothing, which runs it here\n' });
+    expect(nectary(['donor', 'strat'])).toMatchObject({ code: 2, err: 'no strat in nectary worker: start, stop, status, top, page, reset-password, or nothing, which runs it here\n' });
     expect(nectary(['node', 'letin'])).toMatchObject({ code: 2, err: expect.stringContaining('page, show, let-in, block, take-back, reset-password') });
   });
 
