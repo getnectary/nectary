@@ -1,14 +1,17 @@
+<p align="center"><img src="docs/images/logo.svg" width="168" height="168" alt="The logo of Nectary: a bee in a cell of a hive"></p>
+
 # Nectary
 
-Hand the heavy work of your coding agent to machines you already have and trust, and get the result back: a task for another
-agent (Claude Code, Codex, Kimi, Gemini CLI, OpenCode, Qwen Code) with the login that machine already has, or a command in a container. The whole check of
-your code runs there too, tests that need `docker compose` included, so nobody runs it again on the laptop.
+Hand the heavy work of your coding agent to machines you already have and trust, and get the result back: a command in a
+container, or a task for another agent, with the login that machine already has. The whole check of your code runs there too,
+tests that need `docker compose` included, so nobody runs it again on the laptop.
 
 Files go in, what the job leaves in `out/` comes back. The job goes on while your laptop is closed, and at any moment you can
 ask what it is doing, why, and since when.
 
 **Early.** It is one person's work and has run on two machines. Nobody from outside has audited it. Read
-[Who it is not for](#who-it-is-not-for) before you let anybody in.
+[Who it is not for](#who-it-is-not-for) before you let anybody in, and [what has been tried](#what-has-been-tried) before you count
+on an agent that is not Claude Code.
 
 ## The pieces
 
@@ -18,13 +21,38 @@ ask what it is doing, why, and since when.
  checks what comes back       ◀──     cannot read them       ──▶  signs what it sends back
 ```
 
-- **Queen:** the machine that sends work, where your agent (through MCP) or you (with `nectary jobs`) give the work. She is known by the key
-  that signs her jobs.
+- **Queen:** the machine that sends work, where your agent (through MCP) or you (with `nectary jobs`) give the work. She is
+  known by the key that signs her jobs.
 - **Worker:** a machine that runs jobs. It decides for itself: it works for the queens its owner names, within the limits its owner
   sets.
 - **Node:** the program between them, which you run on your machine or on a server. There is no service of ours and no account.
 
 Each word, and the states a job goes through: [docs/concepts.md](docs/concepts.md).
+
+## What has been tried
+
+An agent can be on either side: as a queen it sends the work, as a worker it does it. Claude Code is the one in real use. The
+others are written and tested, and most have not met a real account yet:
+
+| | As a queen: it sends the work | As a worker: it runs the job |
+|---|---|---|
+| **Claude Code** | ✅ In real use | ✅ In real use, with a subscription, in Docker. Tried with DeepSeek behind it too |
+| **OpenCode** | ❌ Not tried | 🟡 Tried with one real provider, DeepSeek, on `host` |
+| **Qwen Code** | ❌ Not tried | 🟡 Tried with one real provider, DeepSeek, on `host` |
+| **Codex** | ❌ Not tried | ⚪ Simulated provider only, on `host` and in Docker |
+| **Kimi** | ❌ Not tried | ⚪ Simulated provider only, on `host` and in Docker |
+| **Gemini CLI** | ❌ Not tried | ⚪ Simulated provider only, on `host` |
+| No agent: a terminal, a command | ✅ In real use, with `nectary jobs` | ✅ In real use: builds and whole test suites |
+
+- ✅ **In real use:** it does real work, with a real account.
+- 🟡 **Tried:** a real provider answered. It read and wrote files and took a follow-up, and nobody has done real work
+  with it since.
+- ⚪ **Simulated:** the real CLI ran against a provider scripted on the same machine, with no account. It should work, and nobody
+  has seen it do so with yours.
+- ❌ **Not tried:** any agent that speaks MCP should do as a queen, since `nectary bridge` is a plain MCP server. Nobody has checked.
+
+If you try one, [open an issue](https://github.com/getnectary/nectary/issues) and say how it went: this table changes with that. The
+versions, and what is known to be missing in each: [docs/agent-clis.md](docs/agent-clis.md).
 
 ## Have a look: one minute
 
@@ -56,24 +84,24 @@ nobody but the node vouches for its certificate: go on. Give the code and set a 
 that page is the one panel of it all, with the jobs of every queen as far as the node knows them, the workers, the queens, and who
 may connect.
 
-![The page of the node: queens, workers, and the buttons that add one](docs/images/node.png)
+![The page of the node: the jobs of two queens, two workers, and the buttons that add a queen or a worker](docs/images/node.png)
 
 ### 2. The queen: the machine you work on
 
 On that page, **+ A queen** gives a line. Paste it in a terminal of the machine where you, or your agent, work. It puts
-Nectary there and gives Claude Code the tools if it is there. From then on `nectary top` shows the queen in a terminal: her node,
-her workers, and each job with what it prints.
+Nectary there, gives Claude Code the tools if it is there, and opens the queen's page: her workers, and each job with what it
+prints. `nectary queen` opens it again, and `nectary top` says the same in the terminal.
 
 ### 3. A worker
 
-On the queen's machine, press `i` in `nectary top`, or make the line for the worker with:
+On the queen's machine, make the line for the worker, with **+ A worker** on her page, `i` in `nectary top`, or:
 
 ```sh
 nectary invite worker <name>
 ```
 
 Paste it on the machine that is to run jobs. They run in Docker; if it has none, add `--host` at the end of the line, and they run
-directly on that machine. Within seconds `nectary top` shows it.
+directly on that machine. Within seconds the queen's page shows it.
 
 ### 4. The first job
 
@@ -92,13 +120,19 @@ nectary jobs --help         # files, images, hosts, limits
 
 Every word and flag of it: [docs/sending-jobs.md](docs/sending-jobs.md).
 
-`nectary top` shows it from start to end. The first jobs run in a small image; a bigger one, with compilers, git and Python, is built on
-that machine meanwhile: some minutes, and 1.7 GB of its disk.
+The queen's page shows it from start to end, and so does `nectary top`:
+
+![nectary top in a terminal: two jobs that wait and say for what, one that runs, one that is done, and the two workers](docs/images/top.png)
+
+It keeps itself up to date and takes keys: read what a job prints, stop it, invite a worker.
+
+The first jobs run in a small image; a bigger one, with compilers, git and Python, is built on that machine meanwhile: some
+minutes, and 1.7 GB of its disk.
 
 ### When a job asks for more
 
 A worker gives a job no network and no image but its own, unless its owner says so. A job that needs more waits, and says for what. On
-the worker, `nectary worker page` shows it to its owner, who lets that job alone or all that come like it
+the worker, `nectary worker page` shows it to its owner, who lets through that job alone or all that come like it
 ([docs/policy.md](docs/policy.md#when-a-job-asks-for-more)):
 
 ![The page of a worker: two jobs wait for its owner to say yes, one to a host and one to a script that installs what it needs](docs/images/approve.png)
@@ -121,10 +155,11 @@ A worker keeps its machine from going to sleep while a job runs on it, and lets 
 ### And then
 
 - `nectary worker start`, `stop` and `status` are for a worker. After a restart it waits for its owner to start it.
-- The queen has a page too, on her own machine: `nectary queen` opens it, at `http://127.0.0.1:7077`. It shows her workers and her jobs,
-  and has a form that makes the line of a worker:
+- The queen's page is on her own machine alone, at `http://127.0.0.1:7077`:
 
-  ![The page of a queen: which workers she has, her jobs, and what the one that runs last printed](docs/images/jobs.png)
+  ![The page of a queen: her two workers, her jobs, and what the one that runs last printed](docs/images/jobs.png)
+- The pages are in English and in Spanish: they follow the browser, and a word at the top changes it.
+- `nectary worker top` is the screen of a worker in its terminal: what runs there, what it lends, and the jobs that wait for a yes.
 - With no Docker for the node: `npm install -g @getnectary/cli`, with Node 24 or newer, and
   `nectary node --listen <address>:7443`. `nectary try` works there too. Every way to install, what is written where, and how to
   take it out: [docs/install.md](docs/install.md).
@@ -136,8 +171,8 @@ A worker keeps its machine from going to sleep while a job runs on it, and lets 
 
 ## From Claude Code, or any agent that speaks MCP
 
-The line of a queen adds the tools to Claude Code, and prints the one that starts them for any other agent. After
-that, ask for it in your own words:
+The line of a queen adds the tools to Claude Code, and prints the one that starts them for any other agent. Claude Code is the
+one it has been used with ([what has been tried](#what-has-been-tried)). After that, ask for it in your own words:
 
 > Build this on the Linux machine with nectary, and bring me the binary.
 
@@ -150,7 +185,8 @@ Two recipes, with what to look out for: [a long build](docs/recipes/long-build.m
 
 ## Jobs for an agent
 
-A worker can give its agent CLI too, with the login it already has: add `--agent claude` at the end of its line. Then:
+A worker can give its agent CLI too, with the login it already has: add `--agent claude` at the end of its line. It also takes
+`codex`, `kimi`, `gemini`, `opencode` and `qwen`; see first [how far each has been tried](#what-has-been-tried). Then:
 
 ```sh
 nectary jobs start --agent claude --instructions task.md --context AGENTS.md --file src
@@ -228,10 +264,13 @@ adds: an empty job took about a second from start to result on the same network.
 - More than a handful of machines on one node.
 - A node reached through a tunnel service such as cloudflared or ngrok.
 - More people than one: every machine so far belonged to whoever wrote this.
-- A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Testcontainers, rootless Docker and
-  Podman on the worker.
-- Gemini CLI with a real account, and OpenCode and Qwen Code beyond one provider: what a provider says when a limit is hit is
-  from their source ([docs/agent-clis.md](docs/agent-clis.md)).
+- A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Rootless Docker and Podman on the
+  worker.
+- Testcontainers beyond one Java project, which needed two settings by hand: `localhost` in `-Dhttp.nonProxyHosts`, and
+  `TESTCONTAINERS_HOST_OVERRIDE=localhost`.
+- An agent other than Claude Code as a queen.
+- Codex, Kimi and Gemini CLI with a real account, and OpenCode and Qwen Code beyond one provider: what a provider says when a
+  limit is hit is from their source or their documentation ([docs/agent-clis.md](docs/agent-clis.md)).
 - The public line that installs with no node ([docs/install.md](docs/install.md#the-public-line)): it has no address yet.
 
 There is no telemetry, so the only way to know that you use it, or where you got stuck, is that you say so: open an issue. For a

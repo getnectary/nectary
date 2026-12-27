@@ -58,13 +58,19 @@ of the machine. In Docker the key is not there to be sent. Lend them on `host` o
 
 ## What was tried, and what was not
 
+Claude Code is the one in real use: with a subscription, in Docker, and tried with DeepSeek behind it. The rest is less than that.
+
+Codex and Kimi ran only against a provider scripted on the same machine, with no account: a turn and a follow-up, on `host` and in a
+container with a key. With a real account, or a login of their own, nobody has run them through Nectary. Kimi does not say that its
+quota ran out, so such a job ends `agent_crashed` and that CLI is not paused on the worker.
+
 OpenCode and Qwen Code ran through the worker's code against one real provider (DeepSeek, by its OpenAI interface, on Linux): a
 turn that reads and writes files, a follow-up on the same session, and a refused key, read as not logged in. Gemini CLI ran
 only against a provider scripted on the same machine, with no account. What is from their source alone, and so may be wrong:
 
 - for Gemini CLI, anything Google itself says;
-- the words a real provider uses for a rate limit and a used-up quota (a job would then end `failed` with the CLI's words,
+- the words a real provider uses for a rate limit and a used-up quota, for Codex and Kimi too (a job would then end `failed` with the CLI's words,
   where it should have paused the CLI on that worker);
 - a login made in the CLI itself (Google, Qwen, OpenCode's console) and what it says when it runs out;
 - how long a real rate limit holds a job: Qwen Code tries again for more than ten minutes before it gives up;
-- any of the three inside a container.
+- any of these three (Gemini CLI, OpenCode, Qwen Code) inside a container.

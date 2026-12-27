@@ -15,7 +15,7 @@ nectary jobs close <job>
 ```
 
 To see it all in one place, and kept up to date, `nectary top`: the node, the workers, the jobs that wait, run or ended, and what each
-prints. A job can be stopped from there and a worker invited.
+prints. A job can be stopped from there and a worker invited. `nectary queen` opens the page of the same.
 
 ## Which queen
 

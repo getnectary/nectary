@@ -18,6 +18,15 @@ asks is told to update, and says so.
 - What programs read keeps its names, so nothing has to be moved or edited: the files (`project.key`, `donor.key`, `~/.nectary/donor`,
   `policy.json` and its `"projects"`), the fields of `--json` and of the MCP tools (`donor`, `project`, `donor_said`), `--project`, and
   the codes of errors and reasons.
+- The page of the node is the one panel: the jobs of every queen by what a node knows of them, the workers and what each is busy with,
+  the queens, and who may connect.
+- `nectary top` shows a queen in her terminal, and `nectary worker top` a worker in its own, both kept up to date and with keys: read what
+  a job prints, stop it, invite a worker, say yes to a job that waits. In a pipe they say it once. The copy that a line installs has
+  them too: it carries what draws them, and is 1.5 MB instead of 0.6.
+- The three pages are in Spanish too. They follow the language of the browser, and a word at the top changes it.
+- Nectary has a new mark, a bee in a cell, and its colours: honey, cyan for what runs, pink for what waits. The pages and the terminal
+  share them.
+- `nectary try` ends once its node, its queen and its worker have, so that none is left running nor writes again in its folder.
 
 ## 0.1.0
 

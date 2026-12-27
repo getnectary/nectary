@@ -20,9 +20,9 @@ stay awake: on a Mac, `caffeinate -s nectary node`, with the power plugged in.
 ## Each queen
 
 On the page of the node, **+ A queen** makes a line to paste on that machine, a Mac or Linux. It puts Nectary there (in
-`~/.nectary`, with a Node of its own if there is none), connects it and gives Claude Code the tools. From then on `nectary top` shows
-the queen in a terminal: the node, her workers, and the jobs that wait, run or ended. She has a page of the same, on her machine only:
-the line opens it, and `nectary queen` opens it again, at `http://127.0.0.1:7077`. Behind both is one service, which the first command
+`~/.nectary`, with a Node of its own if there is none), connects it and gives Claude Code the tools. She has a page, on
+her machine only, with her workers and the jobs that wait, run or ended: the line opens it, and `nectary queen` opens it again, at
+`http://127.0.0.1:7077`. `nectary top` shows the same in a terminal, and keeps it up to date. Behind both is one service, which the first command
 that needs it starts; `nectary queen status` and `stop` are for it.
 
 One key serves every folder. `nectary join <code> --here` gives a folder one of its own: for work that other workers are to do, or
@@ -30,8 +30,8 @@ with other permissions.
 
 ## Each worker
 
-On the queen's machine, `nectary invite worker <name>` makes the line for it; `i` in `nectary top` does the same, and so does
-**+ A worker** on her page, which also asks what it may run. It is made there and not at the node, because whom a worker works for is
+On the queen's machine, `nectary invite worker <name>` makes the line for it. So does **+ A worker** on her page, which also asks what
+it may run, and `i` in the screen of `nectary top`. It is made there and not at the node, because whom a worker works for is
 between the two of them, and the node could otherwise put in a machine of its own. What the machine allows goes at the end of the line:
 
 | | |

@@ -30,7 +30,8 @@ A later version renews them. One you changed is yours and stays: delete it to ge
 `--no-claude` none is put. Another agent that reads rules from a file can be given the same words: they are in the repository,
 under `src/cli/skills`.
 
-**Any other MCP client.** The server speaks MCP over stdin and stdout. Tell the client to start it with the command `nectary` and
+**Any other MCP client.** Claude Code is the only one it has been used with; nothing in the server is made for it alone, but nobody has
+tried another. The server speaks MCP over stdin and stdout. Tell the client to start it with the command `nectary` and
 the one argument `bridge`. In the usual JSON form:
 
 ```json

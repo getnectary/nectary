@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Nectary: a bee in a cell of a hive">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15171C"/><stop offset="1" stop-color="#0B0C0F"/>
+    </linearGradient>
+    <linearGradient id="honey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD36B"/><stop offset="1" stop-color="#E89A1E"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9BE2F0" stop-opacity=".55"/><stop offset="1" stop-color="#5CC8E0" stop-opacity=".18"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="body"><ellipse cx="270" cy="300" rx="118" ry="86"/></clipPath>
+  </defs>
+
+  <!-- hive cell -->
+  <polygon points="256,20 460,138 460,374 256,492 52,374 52,138" fill="url(#bg)" stroke="#F2B33D" stroke-width="6" stroke-opacity=".9" filter="url(#soft)"/>
+  <polygon points="256,44 438,150 438,362 256,468 74,362 74,150" fill="none" stroke="#5CC8E0" stroke-width="1.5" stroke-opacity=".35"/>
+  <!-- scanlines -->
+  <g stroke="#5CC8E0" stroke-opacity=".06" stroke-width="2">
+    <line x1="74" y1="180" x2="438" y2="180"/><line x1="74" y1="220" x2="438" y2="220"/><line x1="74" y1="260" x2="438" y2="260"/>
+    <line x1="74" y1="300" x2="438" y2="300"/><line x1="74" y1="340" x2="438" y2="340"/>
+  </g>
+
+  <!-- wings: neon panels with circuit traces -->
+  <g filter="url(#soft)">
+    <path d="M232 232 C170 120 250 70 300 118 C330 148 300 205 252 236 Z" fill="url(#wing)" stroke="#5CC8E0" stroke-width="4"/>
+    <path d="M262 236 C300 132 392 118 404 176 C412 220 346 246 276 246 Z" fill="url(#wing)" stroke="#5CC8E0" stroke-width="4"/>
+  </g>
+  <g fill="none" stroke="#9BE2F0" stroke-width="2.5" stroke-linecap="round" stroke-opacity=".85">
+    <path d="M250 222 L232 168 L262 140"/><circle cx="262" cy="140" r="4" fill="#9BE2F0"/>
+    <path d="M286 236 L338 196 L372 196"/><circle cx="372" cy="196" r="4" fill="#9BE2F0"/>
+  </g>
+
+  <!-- stinger -->
+  <path d="M386 300 L444 312 L386 324 Z" fill="#E89A1E" stroke="#F2B33D" stroke-width="3" filter="url(#soft)"/>
+
+  <!-- abdomen with stripes -->
+  <ellipse cx="270" cy="300" rx="118" ry="86" fill="url(#honey)" filter="url(#glow)"/>
+  <g clip-path="url(#body)" fill="#16181D">
+    <rect x="236" y="200" width="30" height="200" transform="skewX(-8)"/>
+    <rect x="300" y="200" width="30" height="200" transform="skewX(-8)"/>
+    <rect x="362" y="200" width="30" height="200" transform="skewX(-8)"/>
+  </g>
+  <!-- circuit on the stripes -->
+  <g stroke="#5CC8E0" stroke-width="2" fill="none" stroke-linecap="round" stroke-opacity=".9" clip-path="url(#body)">
+    <path d="M236 270 h18 v34 h10"/><path d="M300 330 h16 v-28 h10"/><path d="M360 284 h14 v26"/>
+  </g>
+
+  <!-- head -->
+  <circle cx="160" cy="292" r="62" fill="#1C1F26" stroke="#F2B33D" stroke-width="5"/>
+  <!-- visor -->
+  <path d="M110 276 Q160 248 206 276 L200 306 Q160 322 116 306 Z" fill="#FF4FD8" fill-opacity=".9" filter="url(#glow)"/>
+  <path d="M120 284 Q160 266 196 284" stroke="#FFD1F6" stroke-width="3" fill="none" stroke-linecap="round" stroke-opacity=".8"/>
+  <!-- antennae -->
+  <g stroke="#F2B33D" stroke-width="4" fill="none" stroke-linecap="round">
+    <path d="M142 236 Q120 186 92 176"/><path d="M174 234 Q184 180 214 162"/>
+  </g>
+  <circle cx="92" cy="176" r="8" fill="#5CC8E0" filter="url(#glow)"/>
+  <circle cx="214" cy="162" r="8" fill="#FF4FD8" filter="url(#glow)"/>
+  <!-- legs -->
+  <g stroke="#F2B33D" stroke-width="4" stroke-linecap="round" fill="none" stroke-opacity=".85">
+    <path d="M220 372 l-14 34"/><path d="M262 384 l-6 36"/><path d="M304 380 l4 34"/>
+  </g>
+</svg>
