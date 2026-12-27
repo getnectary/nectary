@@ -36,7 +36,8 @@ const dirs: string[] = [];
 
 afterEach(() => {
   for (const proc of running.splice(0)) proc.child.kill('SIGKILL');
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // A killed process may write one more file before it is gone: the folder is then not empty for a moment.
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 function start(command: string, args: string[], env: Record<string, string> = {}): Proc {
