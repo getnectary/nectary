@@ -1,8 +1,7 @@
 // This very program, whole, as a machine with nothing but Node can run it: what the node hands to a machine that joins.
-// So all of them run the same version with nothing published anywhere. Its one dependency goes inside.
+// So all of them run the same version with nothing published anywhere. What it depends on goes inside.
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { sha256Hex, utf8 } from '../protocol/index.ts';
@@ -18,6 +17,12 @@ export interface Package {
 /** The folder that has the code, `src` here and `lib` in the npm package, and its parent. */
 const CODE = join(import.meta.dirname, '..');
 const ROOT = join(CODE, '..');
+/** Without it nothing runs. */
+const NEEDED = ['zod'];
+/** What draws the screens in the terminal: a copy that was made without it says them once, and hands on the same. */
+const FOR_SCREENS = ['ink', 'react'];
+/** What Node loads, with each licence, and not the types nor the sources. */
+const LOADED = /(\.([cm]?js|json|wasm)|(^|\/)licen[cs]e[^/]*)$/i;
 
 export function packageHere(): Package {
   const code = CODE.slice(ROOT.length + 1);
@@ -30,15 +35,46 @@ export function packageHere(): Package {
   };
   add(CODE, code, (name) => !name.startsWith('testkit'));
   if (existsSync(join(ROOT, 'images', 'general'))) add(join(ROOT, 'images', 'general'), 'images/general');
-  const zod = dirname(createRequire(import.meta.url).resolve('zod/package.json'));
-  // What Node loads, and not its types nor its sources.
-  add(zod, 'node_modules/zod', (name) => !name.startsWith('src') && /(\.js|^package\.json|^LICENSE)$/.test(name));
+  for (const [to, from] of dependencies()) add(from, to, (name) => LOADED.test(name) && !/^(src|node_modules)\//.test(name));
 
   const sorted = [...files].sort(([one], [other]) => (one < other ? -1 : 1));
   const parts = sorted.flatMap(([name, path]) => entryOf(name, readFileSync(path)));
   parts.push(...entryOf('package.json', utf8(`${JSON.stringify({ name: 'nectary', private: true, license: 'Apache-2.0', type: 'module' })}\n`)));
   const bytes = gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]), { level: 9 });
   return { bytes, sha256: sha256Hex(bytes), entry: `${code}/cli/nectary${code === 'src' ? '.ts' : '.js'}` };
+}
+
+/**
+ * The packages to carry, each by the folder it goes to, laid out so that Node finds them with no links: the first of a name
+ * at the top, and another version of it inside whoever asked for that one.
+ */
+function dependencies(): Map<string, string> {
+  const placed = new Map<string, string>();
+  const place = (name: string, asker: string, inside: string, needed: boolean): void => {
+    const from = folderOf(name, asker);
+    if (from === null) {
+      if (needed) throw new Error(`${name} is not installed beside ${asker}`);
+      return;
+    }
+    const top = `node_modules/${name}`;
+    const to = (placed.get(top) ?? from) === from ? top : `${inside}/node_modules/${name}`;
+    if (placed.has(to)) return;
+    placed.set(to, from);
+    const { dependencies: more = {} } = JSON.parse(readFileSync(join(from, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+    for (const one of Object.keys(more)) place(one, from, to, true);
+  };
+  for (const name of NEEDED) place(name, ROOT, '', true);
+  for (const name of FOR_SCREENS) place(name, ROOT, '', false);
+  return placed;
+}
+
+/** Where a package is for whoever asks for it from `asker`, as Node looks for it: from there upwards. */
+function folderOf(name: string, asker: string): string | null {
+  for (let at = asker; ; at = dirname(at)) {
+    const here = join(at, 'node_modules', name);
+    if (existsSync(join(here, 'package.json'))) return realpathSync(here);
+    if (at === dirname(at)) return null;
+  }
 }
 
 /** One file as tar has it. Nothing of this machine goes in: neither its dates nor its users. */

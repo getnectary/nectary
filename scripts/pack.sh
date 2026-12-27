@@ -12,7 +12,8 @@ trap 'rm -rf "$made"' EXIT
 mkdir -p "$made/nectary/node_modules" "$root/dist"
 cd "$root"
 cp -R src images docs package.json "$made/nectary/"
-cp -RL node_modules/zod "$made/nectary/node_modules/zod"
+# What it depends on, as a node hands it out.
+node --input-type=module -e "process.stdout.write((await import('$root/src/cli/package.ts')).packageHere().bytes)" | tar -xzf - -C "$made/nectary" node_modules
 cat > "$made/nectary/nectary" <<'IN'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)

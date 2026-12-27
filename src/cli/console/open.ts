@@ -22,7 +22,7 @@ export function wanted(args: string[]): Wanted {
 
 type Drawing = typeof import('./draw.ts');
 
-/** Null when this copy came without Ink: one that a node or a queen handed out has nothing but its own code. */
+/** Null when this copy came without Ink: it was handed out by one that had none. */
 async function drawing(): Promise<Drawing | null> {
   try {
     return await import('./draw.ts');
