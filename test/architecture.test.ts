@@ -81,6 +81,6 @@ describe('architecture', () => {
 
   it('has no vendor SDK among its dependencies', () => {
     const manifest = JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
-    expect(Object.keys(manifest.dependencies ?? {})).toEqual(['zod']);
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual(['ink', 'react', 'zod']);
   });
 });

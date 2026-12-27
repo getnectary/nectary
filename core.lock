@@ -2,7 +2,7 @@
   "files": {
     ".claude/settings.json": "c8ed1472d80391e7048bcf71cbaa91a3dc112a0cd91642a7804d631cbb3b08e6",
     ".githooks/pre-commit": "34f7cdf6a9a13a34ca14cabd1e44920ca1b6ee8e577eb231b6662382ffcc9b41",
-    "package.json": "fd346b3449bae15d2eaa56c6774ecc009c1df0372d593047f7b499a3b79288ef",
+    "package.json": "a7da439fffbf347fda23520a89433643c74cddd9c4ecb865b53355588e5d2a2a",
     "pnpm-workspace.yaml": "f5aa5c6f92ef4f38d18e60e1c44faf981dc534531a345f4791ef0445de09dcc3",
     "scripts/core-lock.mjs": "a795795f237e00ed0961fdf99fb7f3e2c6797f61a8042d99d0339a4955248531",
     "src/ports.ts": "d5e5c66d4d2e8beba1430816dfae780d006547fa3999bfc9a50c6691530678e1",
@@ -19,7 +19,7 @@
     "src/protocol/states.ts": "c58d1ad5d6ce9270a69de5247d80a5ca9f20d151cfbe2df4d04c2a91376ef27e",
     "src/runtime/index.ts": "2393195f369409cf71536269cacd23fc01cb048c183b71c6887699b057b203ea",
     "src/runtime/system.ts": "c0e38a4c580bc2de0cf2afa3cde345dff124fde000a0f8bed07ef6c317748915",
-    "test/architecture.test.ts": "753957476594ff22a3cf43a828c2f1f829194220d5a395597144d20ec5fe672b",
+    "test/architecture.test.ts": "f4bb79e46588e5106274d102cdb4e315dc055a1ef7f03ab4d80e98a3a664cd8a",
     "test/core-lock.test.ts": "2aa9506eb1df53e3ca2af8ef769757535c20e0257455c61b6293dee65cc66e3e",
     "test/protocol/archive.test.ts": "c88b448cf9326789abb8cd0c315afa1bbec3f3bfc8228e94df86c8f2ca5c937a",
     "test/protocol/envelope.test.ts": "6dfe7cf72536cc9dc20427ffa2d30011502228950effcb5bf6496a9277b48ec7",
