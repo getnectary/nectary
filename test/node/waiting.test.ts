@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LEASE_MS, jobPayload, MemoryStore, misfit, Node, OfferSchema, setupId, wantsDocker, type Offer, type WaitReason } from '../../src/node/index.ts';
+import { explain } from '../../src/bridge/index.ts';
 import { DEFAULT_WALL_S, type JobDraft } from '../../src/protocol/index.ts';
 import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
@@ -126,7 +127,7 @@ describe('why a queued job waits, per known donor', () => {
       runnable_by: 1,
       donors: [
         { donor: donorB.id, reason: 'ready', last_seen_ms: T0 },
-        { donor: donorA.id, reason: 'refused_before', last_seen_ms: T0 },
+        { donor: donorA.id, reason: 'refused_before', refused: 'policy_kind', last_seen_ms: T0 },
       ],
     });
   });
@@ -322,6 +323,49 @@ describe('status of a job a donor holds', () => {
     clock.advance(1_000);
     expect(node.leases.heartbeat(donorA.id, lease_id, beat)).toEqual(first);
     expect(node.jobs.status(project.id, job.job_id).worker!.last_beat_ms).toBe(T0);
+  });
+});
+
+describe('a job that asks for more time or output than a donor allows', () => {
+  const SHORT: Partial<Offer> = { limits: { max_wall_s: 7200, max_out_bytes: 1_000_000 } };
+  const LONG: Partial<Offer> = { limits: { max_wall_s: 28_800, max_out_bytes: 1_000_000 } };
+
+  it('is not handed to that donor, and status says at once which limit and by how much', () => {
+    const { node } = setup();
+    introduce(node, donorA, SHORT);
+    const job = submit(node, { needs: { sandbox: 'any', max_wall_s: 28_800, max_out_bytes: 2_000_000 } });
+    expect(node.jobs.status(project.id, job.job_id).waiting).toEqual({
+      runnable_by: 0,
+      donors: [
+        {
+          donor: donorA.id,
+          reason: 'over_limits',
+          over: [
+            { need: 'max_wall_s', asked: 28_800, most: 7200 },
+            { need: 'max_out_bytes', asked: 2_000_000, most: 1_000_000 },
+          ],
+          last_seen_ms: T0,
+        },
+      ],
+    });
+    expect(node.leases.claim(donorA.id, 'a', offer(SHORT)).lease).toBeNull();
+    expect(node.jobs.status(project.id, job.job_id).attempts_used).toBe(0);
+  });
+
+  it('goes to one that allows as much, and one that asks for just the limit fits', () => {
+    const { node } = setup();
+    submit(node, { needs: { sandbox: 'any', max_wall_s: 28_800, max_out_bytes: 1_000_000 } });
+    expect(node.leases.claim(donorA.id, 'a', offer(SHORT)).lease).toBeNull();
+    expect(node.leases.claim(donorB.id, 'b', offer(LONG)).lease).not.toBeNull();
+  });
+
+  it('is still handed to a donor of before, which says no limits: that one refuses it, and the reason is told', () => {
+    const { node } = setup();
+    const job = submit(node, { attempts: 2, needs: { sandbox: 'any', max_wall_s: 28_800 } });
+    const { lease_id } = node.leases.claim(donorA.id, 'a', offer()).lease!;
+    node.leases.result(lease_id, sealed('result', doneResult(donorA, job, { status: 'refused', reason: 'policy_limits', files: [] }), donorA));
+    expect(node.jobs.status(project.id, job.job_id).waiting!.donors).toEqual([{ donor: donorA.id, reason: 'refused_before', refused: 'policy_limits', last_seen_ms: T0 }]);
+    expect(explain(node.jobs.status(project.id, job.job_id), null, null).summary).toMatch(/already refused this job: the job asks for more time or output than the donor allows\.$/);
   });
 });
 

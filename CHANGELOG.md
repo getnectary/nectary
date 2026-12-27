@@ -9,6 +9,10 @@ asks is told to update, and says so.
 
 ## 0.1.0
 
+- A job that asks for more time than a donor allows, or to send back more, is no longer handed to it to be refused: it waits, and
+  `status` says which donor, which limit and by how much. `workers` says each donor's limits before any job is started. Where a donor
+  did refuse a job, `status` says why. An older donor says no limits, and an older `nectary` on the machine that sends work does not
+  read the new reason: update both with the node.
 - An agent job that fails (its provider's usage limit, its memory, its time) keeps its folder on the donor, as one that ends well does:
   `nectary jobs send` goes on in it, and `status` says where it is kept and until about when. The folder goes when the job is closed
   or stopped, or after the donor's `keep_idle_ms`. The node, the donor and the machine that sends work must all be of this version.

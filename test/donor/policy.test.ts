@@ -134,6 +134,7 @@ describe('donor policy', () => {
       setups_for: { [project.id]: [] },
       caches: [project.id],
       context: true,
+      limits: { max_wall_s: policy().max_wall_s, max_out_bytes: policy().max_out_bytes },
     });
     expect(offerFrom(policy(), 1, [])).not.toHaveProperty('docker');
     expect(offerFrom(policy(), -1, []).free_slots).toBe(0);

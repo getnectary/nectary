@@ -414,14 +414,14 @@ describe('donor loop: policy', () => {
     expect(payloadOf(tap.sent[0]!.envelope, stranger)).toMatchObject({ job_id: draft.job_id, status: 'refused', reason: 'policy_project', donor: donorKey.id });
   });
 
-  it('refuses through the node a job its policy does not allow, and the node does not hand it back', async () => {
+  it('is never handed a job that asks for more time than it allows: it says its limits, and the job waits with no attempt used', async () => {
     const w = world({ policy: { max_wall_s: 600 } });
     const job = w.submit(commandJob(project, keys, { needs: { max_wall_s: 3600 } }));
     w.donor.start();
     await w.clock.advanceAsync(CLAIM_MS * 3);
     expect(w.runner.runs).toEqual([]);
-    expect(w.results(job.job_id).map((result) => result.payload)).toMatchObject([{ status: 'refused', reason: 'policy_limits' }]);
-    expect(w.stateOf(job.job_id)).toBe('failed');
+    expect(w.results(job.job_id)).toEqual([]);
+    expect(w.stateOf(job.job_id)).toBe('queued');
   });
 
   it('never runs a job whose signature does not verify, and sends nothing for it', async () => {

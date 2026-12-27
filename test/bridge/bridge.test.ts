@@ -338,7 +338,7 @@ describe('bridge: status, wait, logs, workers', () => {
       [donorA.id, true],
       [donorB.id, false],
     ]);
-    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image.`);
+    expect(workers[0]?.summary).toBe(`donor ${fingerprint(donorA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A command job may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image. A job there may run for 2h at most (needs.max_wall_s 7200) and send back 95.4 MiB: one that asks for more waits.`);
     expect(workers[0]?.setup).toBe('ask');
     expect(workers[1]?.summary).toBe(`donor ${fingerprint(donorB.id)} has never reached the node.`);
   });
@@ -383,7 +383,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(1_000);
     const workers = await w.bridge.workers();
     expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: ['deepseek-chat'] }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
-    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\.(?: A job in Docker finds again [^.]*\.caches\.)? A job there has no network: [^.]*\. What it declares of itself .* is under donor_said\.$/);
+    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\.(?: A job in Docker finds again [^.]*\.caches\.)? A job there has no network: [^.]*\. A job there may run for 2h at most [^:]*: one that asks for more waits\. What it declares of itself .* is under donor_said\.$/);
     expect(workers[0]!.summary).not.toMatch(/deepseek|RTX|make/);
     expect(workers[0]!.donor_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake has deepseek-chat; its agents may run: Bash(make:*)');
     expect(JSON.stringify(workers)).not.toContain('their-tool');
@@ -460,6 +460,22 @@ describe('bridge: what a job needs of the machine', () => {
     expect(view.reason).toBe('no_donor_can_run');
     expect(view.summary).toContain(`donor ${fingerprint(donorA.id)} has not the hardware the job needs (what it lacks is under node_said)`);
     expect(view.node_said).toBe(`donor ${fingerprint(donorA.id)} does not offer an amd64 machine, a GPU with 16000 MB`);
+  });
+
+  it('status says which limit of a donor the job asks more than, and workers says the limits before any job is started', async () => {
+    const w = world();
+    w.donor({ key: donorA, policy: { max_wall_s: 7200, max_out_bytes: 64 * 1024 * 1024 } });
+    await w.clock.advanceAsync(1_000);
+    const [worker] = await w.bridge.workers();
+    expect(worker?.limits).toEqual({ max_wall_s: 7200, max_out_bytes: 64 * 1024 * 1024 });
+    expect(worker?.summary).toContain('A job there may run for 2h at most (needs.max_wall_s 7200) and send back 64 MiB: one that asks for more waits.');
+    const { job_id } = await w.bridge.start({ run: BUILD, needs: { max_wall_s: 28_800 } });
+    await w.clock.advanceAsync(1_000);
+    const view = await w.bridge.status(job_id);
+    expect(view).toMatchObject({ state: 'queued', reason: 'no_donor_can_run', attempts_used: 0 });
+    expect(view.summary).toContain(
+      `donor ${fingerprint(donorA.id)} lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h (28800): start it again asking for less, or its owner raises it in its policy`,
+    );
   });
 });
 

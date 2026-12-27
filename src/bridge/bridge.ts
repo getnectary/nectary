@@ -42,7 +42,7 @@ import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, ty
 import type { ProjectLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
 import { checkedLink, isMisshapen, manyLines, oneLine, said, saidWithin, shownNames } from './said.ts';
-import { asideCount, donorName, duration, explain, printable, reasonWords, timeWords } from './words.ts';
+import { asideCount, donorName, duration, explain, printable, reasonWords, sizeWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
   key: KeyPair;
@@ -223,6 +223,8 @@ export interface WorkerView {
   docker?: true;
   /** What a job that names no image finds there, as the donor declares it. */
   image_notes?: string;
+  /** The most a job may ask for there in `needs.max_wall_s` (seconds) and `needs.max_out_bytes`: one that asks for more waits. */
+  limits?: { max_wall_s: number; max_out_bytes: number };
   /** The hosts a job may name in `needs.egress` and still go there. Empty: a job there has no network. */
   egress?: 'any' | string[];
   /** The variables a command job of this project finds in its environment there: their names only, the values stay on the donor. */
@@ -1148,7 +1150,7 @@ export class Bridge {
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${limitWords(known.limits)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
       return {
         donor,
@@ -1168,6 +1170,7 @@ export class Bridge {
         ...(known.caches === true ? { caches: true as const } : {}),
         ...(known.docker === true ? { docker: true as const } : {}),
         ...(image_notes === undefined ? {} : { image_notes }),
+        ...(known.limits === undefined ? {} : { limits: known.limits }),
         ...(known.egress === undefined ? {} : { egress: known.egress }),
         ...(known.env === undefined ? {} : { env: known.env }),
         summary,
@@ -1514,6 +1517,11 @@ function asHashes(value: unknown): string[] {
  * Said before a job is started, so that nobody learns it from a job that waits: what the donor allows is its owner's
  * to widen, on that machine, and no job can ask for more.
  */
+function limitWords(limits: WorkerInfo['limits']): string {
+  if (limits === undefined) return '';
+  return ` A job there may run for ${duration(limits.max_wall_s * 1000)} at most (needs.max_wall_s ${limits.max_wall_s}) and send back ${sizeWords(limits.max_out_bytes)}: one that asks for more waits.`;
+}
+
 function egressWords(egress: WorkerInfo['egress'] | undefined): string {
   if (egress === undefined) return '';
   if (egress === 'any') return ' A job there may reach any host it names in needs.egress.';

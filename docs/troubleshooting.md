@@ -110,6 +110,8 @@ and then ends `expired`.
 | "... has not said yes to the setup the job brings" | The donor's owner reads a new setup before it runs. The same way. Or that donor runs no setup at all: `workers` says which. |
 | "... does not offer the sandbox the job needs" | The job asks for `host` and the donor gives Docker only, or the other way round. Leave `sandbox` out to take what the donor gives. |
 | "... has not the hardware the job needs" | More CPU or memory than the donor gives one job, another architecture or system, or a GPU. What it lacks is under `node_said`. Ask for less, or have its owner raise `resources`. |
+| "... lets a job run for 2h at most (needs.max_wall_s 7200) and this one asks for 8h" | The job asks for more time, or to send back more, than the donor allows a job. `workers` says each donor's limits before any job is started. Start it again asking for less, or have its owner raise `max_wall_s` or `max_out_bytes` in its policy. |
+| "... already refused this job: ..." | The donor was handed the job and refused it, for the reason that follows. It is not offered to that donor again: start it again with that mended. |
 | "... does not run this kind of job" | An agent job for a donor that lends commands only, or the other way round. |
 | "... has none of the agent CLIs the job asks for" | `--agent` names a CLI that the donor does not lend. `workers` says which it has. |
 | "... has the agent CLI, or the model, the job asks for paused for now" | The CLI on the donor was rate limited or is not logged in. `workers` says until when. Log in there, or wait. |

@@ -130,8 +130,8 @@ Taking it out puts every queen back to what her entry says.
 | `resources.gpu`, `resources.gpus` | none | `true`, or the cards lent, each `{"model": ..., "memory_mb": ...}`. A job that asks for a GPU gets the cards whole. With a list and more than one slot, `resources.share_gpus` must be `true`. |
 | `slots` | required | Jobs that may run at once. Each gets `resources`: two slots lend twice as much. |
 | `egress` | `[]` | Hosts any job may reach, or `"any"`. A job reaches a host only if it names it too. |
-| `max_wall_s` | required | The longest a job may ask to run. |
-| `max_out_bytes` | required | The most a job may ask to send back. |
+| `max_wall_s` | required | The longest a job may ask to run. Whoever sends work is told it, and a job that asks for more waits and is not sent here. |
+| `max_out_bytes` | required | The most a job may ask to send back. Told and kept to in the same way. |
 | `max_disk_bytes` | no limit | The most disk the folders of one job may take while it runs, inputs included. A job that passes it is stopped. |
 | `keep_idle_ms` | required | The most the folder of an agent job is kept once its result is in, for a follow-up, whether the job ended `done` or `failed`. It goes sooner when its queen closes the job, or stops it while a turn runs, or when the policy no longer takes it. A job that never began, and a command job, keep nothing. It takes disk and no slot. `0`: none is kept, and the work of an agent that fails half way is lost but for `out/`. |
 | `stay_awake` | `true` | While a job runs here the machine is kept from going to sleep by itself, with `systemd-inhibit` on Linux and `caffeinate` on a Mac, and sleeps as always once it ends. `false`: it may sleep, and the job stops with it. It does not wake a machine that sleeps when a job comes, and a lid that closes still sends a laptop to sleep. On Linux the system gives this to a donor started from its desktop or as a service of its user, and not to one started over SSH, which then says so. Not on Windows yet: set that one not to sleep. |

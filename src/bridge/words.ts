@@ -17,6 +17,7 @@ const WAIT_WORDS: Record<WaitReason, string> = {
   setup_not_allowed: 'has not said yes to the setup the job brings (its owner reads it and says yes, on that machine: nectary donor page, or nectary allow), or runs none: workers says which under setup',
   docker_not_given: 'gives the jobs of this project no Docker of their own (needs.docker): its owner can, in its policy; workers says which donors do under docker',
   not_enough_resources: 'has not the hardware the job needs',
+  over_limits: 'lets a job have less time, or send back less, than this one asks for',
   host_not_allowed: 'does not let a job reach the hosts this one needs (its owner can let it, on that machine: nectary donor page, or nectary allow)',
   adapter_paused: 'has the agent CLI, or the model, the job asks for paused for now (rate limited or not logged in; workers says until when)',
   refused_before: 'already refused this job',
@@ -167,6 +168,36 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
   }
 }
 
+/** A size in the unit that says it shortest. */
+export function sizeWords(bytes: number): string {
+  const units = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let [value, unit] = [bytes, 0];
+  while (value >= 1024 && unit < units.length - 1) [value, unit] = [value / 1024, unit + 1];
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+type DonorWait = NonNullable<JobStatus['waiting']>['donors'][number];
+
+/**
+ * Why that donor has not taken the job, with what the queen can do about it where the node says enough: which limit and
+ * by how much, or why it was refused. Found by trying, each try is a job that waits for nothing.
+ */
+function waitWords(donor: DonorWait): string {
+  if (donor.reason === 'over_limits' && donor.over !== undefined && donor.over.length > 0) {
+    const each = donor.over.map(({ need, asked, most }) =>
+      need === 'max_wall_s'
+        ? `lets a job run for ${duration(most * 1000)} at most (needs.max_wall_s ${most}) and this one asks for ${duration(asked * 1000)} (${asked})`
+        : `lets a job send back ${sizeWords(most)} at most (needs.max_out_bytes ${most}) and this one asks for ${sizeWords(asked)} (${asked})`,
+    );
+    return `${each.join(', and ')}: start it again asking for less, or its owner raises it in its policy`;
+  }
+  if (donor.reason === 'refused_before' && donor.refused !== undefined) {
+    const why = (REASON_WORDS as Record<string, string | undefined>)[donor.refused];
+    return `${WAIT_WORDS.refused_before}${why === undefined ? '' : `: ${why}`}`;
+  }
+  return WAIT_WORDS[donor.reason];
+}
+
 function queued(status: JobStatus, since: string): Explained {
   const waiting = status.waiting;
   if (waiting === undefined || waiting.donors.length === 0) {
@@ -175,7 +206,7 @@ function queued(status: JobStatus, since: string): Explained {
       reason: 'no_donor_seen',
     };
   }
-  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${WAIT_WORDS[donor.reason]}${donor.missing === undefined ? '' : ' (what it lacks is under node_said)'}`).join('; ');
+  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${waitWords(donor)}${donor.missing === undefined ? '' : ' (what it lacks is under node_said)'}`).join('; ');
   // Written by the node from the donor's offer: names of cards and the like, nobody's to vouch for.
   const lacks = waiting.donors.filter((donor) => donor.missing !== undefined).map((donor) => `${donorName(donor.donor)} does not offer ${donor.missing!.join(', ')}`);
   const said = lacks.length === 0 ? {} : { node_said: other(lacks.join('; ')) };
@@ -191,7 +222,7 @@ function queued(status: JobStatus, since: string): Explained {
     // The node's own clock on both sides: this machine's may differ.
     const left = Math.max(0, until_ms - (status.since_ms + status.in_state_ms));
     const others = waiting.donors.filter((donor) => donor.donor !== kept);
-    const rest = others.length === 0 ? '' : ` The others: ${others.map((donor) => `${donorName(donor.donor)} ${donor.reason === 'ready' ? 'is ready to take it then' : WAIT_WORDS[donor.reason]}`).join('; ')}.`;
+    const rest = others.length === 0 ? '' : ` The others: ${others.map((donor) => `${donorName(donor.donor)} ${donor.reason === 'ready' ? 'is ready to take it then' : waitWords(donor)}`).join('; ')}.`;
     return {
       summary: `Queued for ${since}. ${donorName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any donor may take it.${rest}`,
       reason: 'kept_for_donor',

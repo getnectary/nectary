@@ -19,6 +19,7 @@ export type MisfitReason =
   | 'setup_not_allowed'
   | 'docker_not_given'
   | 'not_enough_resources'
+  | 'over_limits'
   | 'host_not_allowed';
 
 /**
@@ -37,8 +38,19 @@ export interface DonorWait {
   reason: WaitReason;
   /** With `not_enough_resources`: what this donor does not have, in words. */
   missing?: string[];
+  /** With `over_limits`: each limit of the donor the job asks more than. */
+  over?: Over[];
+  /** With `refused_before`: the reason of the donor's refusal, as its result says it. */
+  refused?: string;
   /** The donor's last claim or heartbeat: how long an `offline` one has been gone. */
   last_seen_ms: number;
+}
+
+/** A limit of a donor that a job asks more than: seconds of `max_wall_s`, bytes of `max_out_bytes`. */
+export interface Over {
+  need: 'max_wall_s' | 'max_out_bytes';
+  asked: number;
+  most: number;
 }
 
 export interface Waiting {
@@ -99,6 +111,7 @@ export function misfit(job: JobView, donor: KeyId, offer: CheckedOffer): MisfitR
   if (wantsDocker(job.needs) && (sandbox === 'host' || !offer.sandboxes.includes('docker'))) return 'sandbox_not_offered';
   if (wantsDocker(job.needs) && offer.docker?.includes(job.project) !== true) return 'docker_not_given';
   if (missingFor(job, offer).length > 0) return 'not_enough_resources';
+  if (overLimits(job, offer).length > 0) return 'over_limits';
   const reach = reachOf(offer, job.project, job.job_id);
   if (reach !== 'any' && !egress.every((host) => reach.includes(host))) return 'host_not_allowed';
   return null;
@@ -206,6 +219,13 @@ function missingFor(job: JobView, offer: CheckedOffer): string[] {
   return missing;
 }
 
+/** The limits of the donor that the job asks more than; none for a donor that does not say them. */
+export function overLimits(job: JobView, offer: CheckedOffer): Over[] {
+  const { limits } = offer;
+  if (limits === undefined) return [];
+  return (['max_wall_s', 'max_out_bytes'] as const).flatMap((need) => (job.needs[need] > limits[need] ? [{ need, asked: job.needs[need], most: limits[need] }] : []));
+}
+
 /**
  * A donor that refused the job would refuse it again. One that only went silent may take it
  * back: it may still hold the work, and with a single donor nobody else ever would.
@@ -265,6 +285,12 @@ function concerns(payload: JobView, known: DonorRecord): boolean {
   return known.offer.projects.includes(payload.project) || payload.donors.allow.includes(known.donor);
 }
 
+/** The reason of the donor's last refusal of the job, when its result says one. */
+function refusalOf(store: Store, job: JobRecord, donor: KeyId): string | undefined {
+  const last = store.listResults(job.project, job.job_id).findLast((result) => result.donor === donor && result.status === 'refused');
+  return last === undefined ? undefined : readResult(last.envelope).view.reason;
+}
+
 export function waiting(store: Store, job: JobRecord, payload: JobView, nowMs: number, offlineAfterMs: number, admission: Admission): Waiting {
   const donors = store
     .listDonors()
@@ -272,7 +298,11 @@ export function waiting(store: Store, job: JobRecord, payload: JobView, nowMs: n
     .map((known): DonorWait => {
       const reason = waitReason(store, job, payload, known, nowMs, offlineAfterMs);
       const wait = { donor: known.donor, reason, last_seen_ms: known.seen_ms };
-      return reason === 'not_enough_resources' ? { ...wait, missing: missingFor(payload, known.offer) } : wait;
+      if (reason === 'not_enough_resources') return { ...wait, missing: missingFor(payload, known.offer) };
+      if (reason === 'over_limits') return { ...wait, over: overLimits(payload, known.offer) };
+      // Why, so that whoever sent the job can ask for less, or for what that donor gives, and not find it by trying.
+      const why = reason === 'refused_before' ? refusalOf(store, job, known.donor) : undefined;
+      return why === undefined ? wait : { ...wait, refused: why };
     });
   const runnable_by = donors.filter(({ reason }) => reason === 'offline' || reason === 'busy' || reason === 'ready' || reason === 'adapter_paused').length;
   const kept = keptFor(store, job, nowMs, offlineAfterMs, admission);

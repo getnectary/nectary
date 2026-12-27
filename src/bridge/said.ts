@@ -116,6 +116,7 @@ const WAIT_REASONS = [
   'setup_not_allowed',
   'docker_not_given',
   'not_enough_resources',
+  'over_limits',
   'host_not_allowed',
   'adapter_paused',
   'refused_before',
@@ -139,7 +140,17 @@ const StatusReply = z.object({
     .object({
       runnable_by: count,
       donors: z
-        .array(z.object({ donor: keyId, reason: z.enum(WAIT_REASONS), missing: z.array(z.string().max(256)).max(64).optional(), last_seen_ms: ms }))
+        .array(
+          z.object({
+            donor: keyId,
+            reason: z.enum(WAIT_REASONS),
+            missing: z.array(z.string().max(256)).max(64).optional(),
+            over: z.array(z.object({ need: z.enum(['max_wall_s', 'max_out_bytes']), asked: count, most: count })).max(8).optional(),
+            // A code, of a shape that holds no sentence: the words for it are the bridge's.
+            refused: z.string().regex(/^[a-z_]{1,64}$/).optional(),
+            last_seen_ms: ms,
+          }),
+        )
         .max(MAX_LIST),
       kept_for: z.object({ donor: keyId, until_ms: ms }).optional(),
     })
@@ -200,6 +211,7 @@ const WorkersReply = z
       caches: z.literal(true).optional(),
       docker: z.literal(true).optional(),
       image_notes: z.string().max(1024).optional(),
+      limits: z.object({ max_wall_s: count, max_out_bytes: count }).optional(),
       // A node from before it said this says nothing, and the bridge then says nothing of it either.
       egress: z.union([z.literal('any'), z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).max(MAX_LIST)]).optional(),
       env: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/)).max(64).optional(),

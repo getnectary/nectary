@@ -120,7 +120,7 @@ A compiler or a JDK brought this way: [A toolchain as an input](toolchains.md).
 | `egress` | `[]` | The hosts the job may reach, by name, 64 at most. With none, a job in Docker has no network at all. |
 | `caches` | `[]` | Folders the job finds again as an earlier job of the project left them: `[{"name": "gradle", "path": "/job/home/.gradle"}]`, 16 at most. In Docker, where `workers` says so; see below. |
 | `docker` | `false` | `true`: the job gets a Docker daemon of its own, so that it can start containers: `docker compose up`. In Docker, where `workers` says `docker`; see below. |
-| `max_wall_s` | 3600 | How long the job may run before it is stopped, whatever it is doing. A week at most. |
+| `max_wall_s` | 3600 | How long the job may run before it is stopped, whatever it is doing. A week at most. A donor that allows less does not take the job: `workers` says how much each allows, and `status` which donor it is over. |
 | `stall_s` | 300 | How long it may print nothing before `status` says it is stalled. It is not stopped. |
 | `max_out_bytes` | 52 428 800 | The most that `out/` may hold. Over it, no file comes back and the job fails with `out_too_large`. `out/` holds at most 1000 files. |
 

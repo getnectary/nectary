@@ -103,6 +103,8 @@ export interface WorkerInfo {
   docker?: true;
   /** What its default image carries, as it declares it. */
   image_notes?: string;
+  /** The most a job may ask for there, in `needs.max_wall_s` and `needs.max_out_bytes`. Absent: the donor does not say. */
+  limits?: { max_wall_s: number; max_out_bytes: number };
   /** The hosts a job may reach from there; a job that needs another does not go to it. */
   egress: 'any' | string[];
   /** The names of the variables this project's `command` jobs find there: lent by its owner, their values never leave it. */
@@ -443,6 +445,7 @@ export class Jobs {
         ...(known.offer.caches?.includes(project) === true ? { caches: true as const } : {}),
         ...(known.offer.docker?.includes(project) === true ? { docker: true as const } : {}),
         ...(known.offer.image_notes === undefined ? {} : { image_notes: known.offer.image_notes }),
+        ...(known.offer.limits === undefined ? {} : { limits: { ...known.offer.limits } }),
         egress: reachOf(known.offer, project),
         ...(known.offer.env_for?.[project] === undefined ? {} : { env: [...known.offer.env_for[project]] }),
       }));

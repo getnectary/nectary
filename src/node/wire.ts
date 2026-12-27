@@ -82,6 +82,11 @@ export const OfferSchema = z.object({
    * that is not here gets none: so does every project of a donor of before, and such a job is not handed to it.
    */
   docker: z.array(z.custom<KeyId>(isKeyId, 'not a key id')).max(MAX_LIST).optional(),
+  /**
+   * The most a job may ask for there, in `needs.max_wall_s` and `needs.max_out_bytes`: one that asks for more is not handed
+   * to it. A donor of before says nothing: it is handed such a job, and refuses it.
+   */
+  limits: z.object({ max_wall_s: z.number().int().positive(), max_out_bytes: z.number().int().positive() }).optional(),
   /** Its agents get the context a job brings (`run.context`, sealed: the node cannot tell which jobs do). A donor of before does not say it. */
   context: z.boolean().optional(),
   /** What a job that names no image finds in the donor's, as the donor declares it: nobody can check it. */

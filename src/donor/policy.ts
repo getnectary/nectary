@@ -379,6 +379,8 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
     ),
     ...(models.length === 0 ? {} : { models: Object.fromEntries(models) }),
     ...(policy.image_notes === undefined || policy.images.length === 0 ? {} : { image_notes: policy.image_notes }),
+    // Said, so that a job that asks for more waits with the reason named and is not handed over to be refused.
+    limits: { max_wall_s: policy.max_wall_s, max_out_bytes: policy.max_out_bytes },
     ...(any.length === 0 ? {} : { any_image: any }),
     ...(keeps.length === 0 ? {} : { caches: keeps }),
     ...(given.length === 0 ? {} : { docker: given }),
