@@ -194,6 +194,10 @@ The first time, the page takes the next free port by itself. Later it keeps the 
 A session of Claude Code sees them only if it was started after they were added. `claude mcp list` shows whether `nectary` is
 there; if not, [add it](mcp.md#give-the-tools-to-an-agent).
 
+**A job that the agent waits for is not a row in `/tasks`.**
+Claude Code remembers for 7 days that a server did not speak MCP `2026-07-28`: after an update of Nectary, start it once with
+`MCP_PROTOCOL_NEGOTIATION=auto` in its environment, and it asks again.
+
 **"--node <url> is required, or a project made with nectary join or nectary init".**
 This machine was never set up to send work, or `NECTARY_HOME` names another place than the one that was.
 

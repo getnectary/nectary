@@ -19,10 +19,12 @@ export const APP_ERROR = -32000;
 /** An error the peer gets as a JSON-RPC error with this code, not as an application error. */
 export class RpcError extends Error {
   readonly code: number;
+  readonly data: unknown;
 
-  constructor(code: number, message: string) {
+  constructor(code: number, message: string, data?: unknown) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -62,7 +64,7 @@ export async function serveLines(handlers: Record<string, Handler>, input: Reada
         (thrown: unknown) => {
           if (notification) return;
           if (thrown instanceof RpcError) {
-            write({ jsonrpc: '2.0', id, error: { code: thrown.code, message: thrown.message } });
+            write({ jsonrpc: '2.0', id, error: { code: thrown.code, message: thrown.message, ...(thrown.data === undefined ? {} : { data: thrown.data }) } });
             return;
           }
           const error = thrown instanceof NectaryError ? thrown : asNectaryError(thrown);

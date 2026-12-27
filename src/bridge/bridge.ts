@@ -139,6 +139,8 @@ export interface JobView {
   restarted_as?: string;
   /** What an agent job of this bridge brought for the agent to work by, by its path there. Empty: nothing. */
   context?: string[];
+  /** From `status` alone: the request id this bridge started it with. */
+  request_id?: string;
 }
 
 export interface WaitAnswer extends JobView {
@@ -518,7 +520,9 @@ export class Bridge {
   // ---- status, wait, logs ------------------------------------------------------------------------
 
   async status(jobId: string): Promise<JobView> {
-    return this.statusWithin(jobId, this.readMs);
+    const view = await this.statusWithin(jobId, this.readMs);
+    const requestId = [...this.requests].find(([, entry]) => entry.job.job_id === jobId)?.[0];
+    return requestId === undefined ? view : { ...view, request_id: requestId };
   }
 
   /** `status`, each of its questions to the node within `limitMs`: `wait` asks with more patience than a person. */

@@ -51,9 +51,10 @@ Rules of the split:
 
 ## 4. Send and follow
 
-- One `start` for each piece, with a `request_id` that names the piece. `context` with the project's rules, the same for all.
-- Follow all of them without holding the turn: `nectary jobs wait <job>` in a background shell for each. Tell the person the
-  job ids once.
+- One `start` for each piece, with a `request_id` that names the piece in its first 8 characters. `context` with the
+  project's rules, the same for all.
+- Follow all of them without holding the turn: one `wait` for each, which is enough where the client keeps MCP tasks; where it
+  answers `settled: false`, `nectary jobs wait <job>` in a background shell for each. Tell the person the job ids once.
 - While they run, do your own piece, if there is one.
 - A job that waits more than a minute: `status` says for what. If it is something a person has to allow (a host, a setup, an
   image), tell them which job, which donor and what it asks; do not work around it.

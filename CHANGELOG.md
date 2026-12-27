@@ -9,6 +9,9 @@ asks is told to update, and says so.
 
 ## 0.1.0
 
+- A job that an agent waits for is a row of its own in `/tasks` of Claude Code (2.1.304 or later, in a terminal), with its name and
+  how it goes, and the agent hears when it ends: one call of `wait`, and no `nectary jobs wait` in a background shell. Stopping the
+  row does not stop the job. The bridge speaks MCP `2026-07-28` for it, with the tasks extension; any other client is served as before.
 - A job that asks for more time than a donor allows, or to send back more, is no longer handed to it to be refused: it waits, and
   `status` says which donor, which limit and by how much. `workers` says each donor's limits before any job is started. Where a donor
   did refuse a job, `status` says why. An older donor says no limits, and an older `nectary` on the machine that sends work does not

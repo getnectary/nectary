@@ -97,13 +97,17 @@ Where it may not run commands, or has no git, ask instead for each changed file 
   - In the instructions, one line: "You have a Docker of your own: `docker` and `docker compose` work, and a container's
     published port is on localhost. Pull the images; do not build stand-ins for them."
 - Read `sent` and `skipped` in the answer: is all that it needs there?
-- Tell the person the job id, and follow it without holding the turn: `nectary jobs wait <job>` in a background shell. It
-  exits 0 done, 1 failed, 3 lost, 4 expired, 5 cancelled. `status` and `logs` say how it goes.
+- Tell the person the job id, and follow it without holding the turn: call `wait`, once. Where the client keeps MCP tasks (Claude
+  Code in a terminal does) it comes back at once as a task, and you are told when the job ends: that is enough. If it answers
+  `settled: false`, the client keeps none: `nectary jobs wait <job>` in a background shell, which exits 0 done, 1 failed, 3 lost,
+  4 expired, 5 cancelled. `status` and `logs` say how it goes.
 - Several at once: one job for each piece that stands alone, and no two on the same files.
-- **The person sees the jobs without asking.** A job followed from a background shell shows as a bare command and no more. Once
-  in a session, before the first job, look whether their status line names Nectary (`statusLine` in `~/.claude/settings.json`
-  and the script it runs). If it does not, say so in one line and offer to set it up; do it only if they say yes, and keep a
-  copy of each file you change:
+- **The person sees the jobs without asking.** As a task, each job is a row of `/tasks` with how it goes, named by its `request_id`:
+  make its first 8 characters tell, the list shows no more. There is nothing to set up, and stopping a row does not stop its job.
+  A job followed from a background shell shows as a bare command and no more. In that case, once in a session, before the
+  first job, look whether their status line names Nectary (`statusLine` in `~/.claude/settings.json` and the script it runs).
+  If it does not, say so in one line and offer to set it up; do it only if they say yes, and keep a copy of each file you
+  change:
   - at the end of their status line script (or in a new one, if they have none):
     ```sh
     if command -v nectary >/dev/null 2>&1; then

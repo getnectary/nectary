@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DirJournal, runCommand, tools, type Bridge } from '../../src/bridge/index.ts';
+import { DirJournal, JobTasks, runCommand, tools, type Bridge } from '../../src/bridge/index.ts';
 import { exchange, hello, Projects, QueenClient, QueenService, retire, ticketFor } from '../../src/queen/index.ts';
 import { sha256Hex } from '../../src/protocol/index.ts';
 import { SeededRandom } from '../../src/testkit/index.ts';
@@ -144,6 +144,16 @@ describe('the service of who sends work', () => {
     expect(await runCommand(client, ['open'], {}, null, io)).toBe(0);
     expect(out).toContain('no entry of the journal is left aside');
     expect(out).toContain(started.job_id.slice(0, 8));
+  });
+
+  it('a task is named by the request id through it too, and not by the one the client makes up for a start without any', async () => {
+    const w = await served();
+    const client = w.client();
+    const tasks = new JobTasks(client, () => ({}));
+    const named = await client.start({ ...MAKE, requestId: 'build-docs' });
+    expect((await tasks.follow(named.job_id)).taskId).toBe(`build-docs.${named.job_id}`);
+    const unnamed = await client.start(MAKE);
+    expect((await tasks.follow(unnamed.job_id)).taskId).toBe(unnamed.job_id);
   });
 
   it('every write sent twice is one: start with its id, stop, send, close', async () => {

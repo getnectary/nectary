@@ -40,7 +40,9 @@ the one argument `bridge`. In the usual JSON form:
 }
 ```
 
-It answers the protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`, and offers tools only: no resources, no prompts.
+It answers the protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`, which open with `initialize`, and `2026-07-28`, where
+each request says its version. It offers tools only, no resources and no prompts; with `2026-07-28`, also
+[tasks](#a-job-as-a-task).
 
 **What it works as.** The bridge is the project of the folder the agent was started in: that folder's own `.nectary` if it has one,
 else the project of the machine ([Concepts](concepts.md#the-pieces)). For another `NECTARY_HOME`, set that variable for the server;
@@ -60,9 +62,10 @@ jobs see the same jobs.
 ## How an agent is told to use them
 
 The server gives its instructions when it starts. In short: call `workers` before the first job and plan from what it says, not
-by trying; start the job, call `wait` until `settled` is true, read `result`, fetch files with `get_file`, then `close`. A job
-that needs more than a donor gives waits, and the agent tells you which job, on which donor and for what, so that its owner can
-[say yes](policy.md#when-a-job-asks-for-more). It is told never to reach a donor's machine another way.
+by trying; start the job, call `wait` (once where the client keeps [tasks](#a-job-as-a-task), else until `settled` is true), read
+`result`, fetch files with `get_file`, then `close`. A job that needs more than a donor gives waits, and the agent tells you which
+job, on which donor and for what, so that its owner can [say yes](policy.md#when-a-job-asks-for-more). It is told never to reach a
+donor's machine another way.
 
 Two rules hold for every answer:
 
@@ -138,6 +141,21 @@ Limits and rules of inputs are those of [`nectary jobs start`](sending-jobs.md#i
 
 `job_id`, and `max_s` (25 at most, which is also the default). It answers the same as `status`, with `settled`: `true` when the
 job ended; with `false`, call it again. It is short on purpose: an agent's tool call should not hang for an hour.
+
+#### A job as a task
+
+For a client that keeps the tasks of MCP (the extension `io.modelcontextprotocol/tasks`, on `2026-07-28`), `wait` answers at once
+with a task, and `max_s` does not count. One call is enough: the client asks how the job goes, and the agent gets the answer of
+`wait`, with `settled: true`, when the job ends. A terminal session of Claude Code does it from 2.1.304 on:
+
+- `/tasks` has a row for each job followed, with the `summary` of `status`. The row is named by the `request_id` of the job, then
+  its id. The list shows the first 8 characters of that name, and the details all of it.
+- A job that failed is a completed task: the agent reads its state in the answer.
+- While the node cannot be reached the row says so, and the task goes on.
+- **Stopping the row does not stop the job.** It only stops following it. `stop` ends the job; another `wait` follows it again.
+- The job does not need the session. After leaving Claude Code, `claude --resume` follows it again.
+
+If the row does not come, see [Trouble](troubleshooting.md#the-service-of-a-machine-that-sends-work).
 
 ### logs
 
