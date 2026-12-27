@@ -55,8 +55,8 @@ async function group(letter: string) {
   const donor = keyIn(joined.out);
   await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/);
   const jobs = (...args: string[]) => nectary(queen, ['jobs', ...args]);
-  // Told of the donor before a job goes to it.
-  expect(jobs('workers').err).toContain('new: donor');
+  // Told of the worker before a job goes to it.
+  expect(jobs('workers').err).toContain('new: worker');
   const job = (...words: string[]): string => {
     const started = jobs('start', '--', ...words);
     expect(started.code, started.err).toBe(0);

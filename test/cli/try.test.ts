@@ -1,6 +1,6 @@
 // `nectary try`: all of Nectary in one place, as real processes, from nothing to nothing.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -65,7 +65,14 @@ describe('nectary try', { timeout: 60_000 }, () => {
     expect(nectary(home, ['jobs', 'wait', id, '--max-s', '20']).code).toBe(0);
 
     const pids = ['queen', 'donor'].map((name) => (json(join(home, name, 'running.json')) as { pid: number }).pid);
+    // The node is its child, and notes its process nowhere.
+    const processes = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout.split('\n').map((line) => line.trim().split(/\s+/));
+    const node = processes.find(([, parent, ...command]) => Number(parent) === child.pid && command.includes('node') && command.some((word) => word.startsWith('--listen=')));
+    pids.push(Number(node?.[0]));
+    expect(pids.every((pid) => pid > 0)).toBe(true);
     const over = new Promise((resolve) => child.once('exit', resolve));
+    // Slow to end, as on a machine with much to do: it is waited for all the same, and made to in the end.
+    process.kill(pids.at(-1)!, 'SIGSTOP');
     child.kill('SIGINT');
     expect(await over).toBe(0);
     expect(existsSync(home)).toBe(false);

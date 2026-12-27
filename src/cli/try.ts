@@ -1,9 +1,9 @@
-// `nectary try`: all of it in one place, to be looked at before anything is installed. A node, a machine that sends work
-// and one that lends itself, as the same processes they are anywhere else, and a job that went from one to the other. In a
-// container it is one `docker run`; what it made goes with it.
+// `nectary try`: all of it in one place, to be looked at before anything is installed. A node, a queen and a
+// worker, as the same processes they are anywhere else, and a job that went from one to the other. In a container it is
+// one `docker run`; what it made goes with it.
 //
-// It is for a look and no more: what lends itself is beside the node and is its same user, so a job could read what the
-// node keeps.
+// It is for a look and no more: the worker is beside the node and is its same user, so a job could read what the node
+// keeps.
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -16,7 +16,7 @@ import { systemClock, systemRandom } from '../runtime/index.ts';
 import { onSignal, writeJson } from './common.ts';
 import { calledHere } from './install.ts';
 import { depthOn, paint, paintLine, type Style } from './look.ts';
-import { networkAddresses, readJson, sleep, TRY_TICKET } from './service.ts';
+import { alive, networkAddresses, readJson, sleep, TRY_TICKET } from './service.ts';
 
 /** Where the pages are in a container, side by side so that one flag of docker publishes the three. */
 const PAGES = { queen: 7077, donor: 7078, node: 7079 };
@@ -25,6 +25,8 @@ const PORT_STEP = 10;
 const START_MS = 20_000;
 const COMMAND_MS = 60_000;
 const LOOK_MS = 50;
+/** What each of the three has to end by itself before it is made to: nothing of it is kept. */
+const STOP_MS = 5_000;
 /** Says that what is in a folder was made by this, and may go. */
 const MARK = 'try.json';
 const JOB = 'echo "Hello from $(uname -sm)."; echo "This was run by the worker, and only the queen that sent it can read it."; date > out/when.txt';
@@ -63,8 +65,11 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     ending = true;
     // In a container all of it ends with this process.
     if (contained !== null) return;
+    // Known before they are told to stop, which takes away the file that says it.
+    const services = ['donor', 'queen'].map((name) => readJson<{ pid?: number }>(join(home, name, 'running.json'), {}).pid);
     await Promise.all([nectary('worker', 'stop'), nectary('queen', 'stop')].map((one) => one.catch(() => undefined)));
     node?.kill('SIGTERM');
+    await Promise.all([...services, node?.pid].map(gone));
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   onSignal(end);
@@ -176,6 +181,19 @@ async function freePort(from: number): Promise<number> {
     if (free) return port;
   }
   throw new NectaryError('unavailable', `no port free from ${from} on`);
+}
+
+/** Waits until a process has ended: while it lives it may write again in the folder that is about to go. */
+async function gone(pid: number | undefined): Promise<void> {
+  if (pid === undefined) return;
+  for (const over = systemClock.nowMs() + STOP_MS; alive(pid); await sleep(LOOK_MS)) {
+    if (systemClock.nowMs() <= over) continue;
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It ended by itself meanwhile.
+    }
+  }
 }
 
 async function until(is: () => boolean, otherwise: string): Promise<void> {

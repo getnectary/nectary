@@ -99,8 +99,8 @@ describe('from nothing to a job that is done', () => {
     const lent = linux.paste(lends);
     expect(lent.code, lent.err).toBe(0);
     expect(lent.out).toContain('this machine is a worker from now on');
-    await mine.refresh();
-    expect(mine.at('made').textContent).toContain('linux is in');
+    // The queen hears of it from the node, a moment later or on a slow machine more: the page looks again by itself.
+    await expect.poll(async () => (await mine.refresh(), mine.at('made').textContent), { timeout: 15_000 }).toContain('linux is in');
     await expect.poll(async () => (await mine.refresh(), mine.at('donors').textContent), { timeout: 15_000 }).toContain('linux✓ ready');
 
     const started = laptop.paste('nectary jobs start -- sh -c "echo hello from there"');
