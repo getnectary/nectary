@@ -89,7 +89,8 @@ function worker(overrides: Record<string, unknown> = {}, registry: Record<string
     letGo: () => rmSync(join(dir, 'hold')),
     edit: (change: Record<string, unknown>) => (policy = rules(change)),
     restart: () => (runner = make()),
-    calls: (name: string) => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '[]').trim().split('\n').map((line) => JSON.parse(line) as string[]).filter((call) => call[0] === name),
+    // The file is there, and empty, for a moment before its first line is.
+    calls: (name: string) => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '[]').split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as string[]).filter((call) => call[0] === name),
   };
 }
 
