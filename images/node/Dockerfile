@@ -1,7 +1,7 @@
 # A node in a container, built from this repository with nothing but docker: docs/node-image.md
 #
 # The base is the image workers already use for a job's way out (src/worker/docker-runner.ts).
-FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS base
 
 # Apart, so that pnpm and what it downloads stay out of the image. A test, which reaches no network, brings this
 # stage from a folder.
