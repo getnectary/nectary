@@ -152,7 +152,7 @@ describe('the public line', { timeout: 60_000 }, () => {
     serve('1.2.3');
     const laptop = machine();
     expect((await laptop.paste(line())).code).toBe(0);
-    const key = join(laptop.kept, 'project', 'project.key');
+    const key = join(laptop.kept, 'queen-key', 'queen.key');
     mkdirSync(dirname(key));
     writeFileSync(key, 'mine');
 
@@ -169,7 +169,7 @@ describe('the public line', { timeout: 60_000 }, () => {
     expect((await laptop.paste('nectary --help')).out).toContain('Newer: nectary <command>');
     expect(readFileSync(join(laptop.kept, 'app', '.sum'), 'utf8').trim()).toBe(sumsIn(served)['nectary-1.3.0.tar.gz']);
     expect(readFileSync(key, 'utf8')).toBe('mine');
-    expect(readdirSync(laptop.kept).sort()).toEqual(['app', 'bin', 'project']);
+    expect(readdirSync(laptop.kept).sort()).toEqual(['app', 'bin', 'queen-key']);
   });
 
   it('installs nothing when the program is another or is not there, and keeps the one it had', async () => {

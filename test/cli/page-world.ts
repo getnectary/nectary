@@ -9,8 +9,8 @@ import { FileInvitations, parseAdmitted } from '../../src/cli/admitted.ts';
 import { pageHtml } from '../../src/cli/pages.ts';
 import { callPage, frontPage, pageServer, type NodeState, type PageParts } from '../../src/cli/node-page.ts';
 import { Lately } from '../../src/cli/node-view.ts';
-import { HttpProjectLink } from '../../src/bridge/index.ts';
-import { HttpNodeLink } from '../../src/donor/index.ts';
+import { HttpQueenLink } from '../../src/bridge/index.ts';
+import { HttpNodeLink } from '../../src/worker/index.ts';
 import { Door, MemoryStore, Node, NodeServer, Tickets, type Admitted, type KeptPassword, type InvitationChange, type KeyChange, type PageServer } from '../../src/node/index.ts';
 import type { KeyId } from '../../src/protocol/index.ts';
 import { SeededRandom, T0, VirtualClock, type TestKey } from '../../src/testkit/index.ts';
@@ -131,8 +131,8 @@ export async function world(admitted: Admitted, options: WorldOptions = {}) {
     browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser),
     /** The page at the address of the node, as a browser of another machine opens it. */
     visit: (browser?: Browser, hash = '') => openPage(HTML, `${url}/${hash}`, browser),
-    donor: (key: TestKey) => new HttpNodeLink({ url, key }),
-    project: (key: TestKey) => new HttpProjectLink({ url, key }),
+    worker: (key: TestKey) => new HttpNodeLink({ url, key }),
+    queen: (key: TestKey) => new HttpQueenLink({ url, key }),
   };
 }
 

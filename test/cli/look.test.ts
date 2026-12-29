@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { JOB_STATES } from '../../src/protocol/index.ts';
 import { runCommand, type CommandFlags } from '../../src/bridge/index.ts';
 import { aside, depthOf, depthOn, done, faceOf, helpWords, markOf, MARKS, next, openTable, paint, paintLine, refused, worded, type Depth } from '../../src/cli/look.ts';
-import { donorA, SUMMARISE, world } from '../bridge/world.ts';
+import { workerA, SUMMARISE, world } from '../bridge/world.ts';
 
 describe('the look of the terminal', () => {
   it('takes the depth of colour from the environment, and NO_COLOR wins over everything', () => {
@@ -52,8 +52,8 @@ describe('the look of the terminal', () => {
     expect(shown).toContain('\n                             and no other\nAs it was, in prose.\n');
   });
 
-  it('shows a donor under its name and whether work can go there now, folded to the width', () => {
-    const worker = { donor: 'ed25519:x' as never, name: 'linux, donor 6173a40e73c2', online: true, last_seen_ms: 0, free_slots: 1, kinds: ['command'], adapters: [], paused: [], summary: `linux is online. ${'Many words of it. '.repeat(12)}`, donor_said: 'small\x1b[2J image' };
+  it('shows a worker under its name and whether work can go there now, folded to the width', () => {
+    const worker = { worker: 'ed25519:x' as never, name: 'linux, worker 6173a40e73c2', online: true, last_seen_ms: 0, free_slots: 1, kinds: ['command'], adapters: [], paused: [], summary: `linux is online. ${'Many words of it. '.repeat(12)}`, worker_said: 'small\x1b[2J image' };
     const rows = faceOf('none', () => 60).worker(worker).trimEnd().split('\n');
     expect(rows[0]).toBe('✓ ready    linux, worker 6173a40e73c2');
     for (const row of rows) expect([...row].length).toBeLessThanOrEqual(60);
@@ -76,7 +76,7 @@ describe('the look of the terminal', () => {
   it('shows the open jobs as rows that fit the width, with what each last printed under it', () => {
     const jobs = [
       { job_id: 'aaaaaaaa11111111', state: 'running' as const, summary: 'Running on worker x for 6m.', reason: 'running', last_line: 'Task :jvmTest\n' },
-      { job_id: 'bbbbbbbb22222222', state: 'queued' as const, summary: `Queued for 4m: ${'long '.repeat(40)}`, reason: 'donors_busy', last_line: '' },
+      { job_id: 'bbbbbbbb22222222', state: 'queued' as const, summary: `Queued for 4m: ${'long '.repeat(40)}`, reason: 'workers_busy', last_line: '' },
     ];
     const shown = openTable(jobs, 'none', 60);
     const rows = shown.split('\n');
@@ -126,7 +126,7 @@ describe('the job commands at a terminal', () => {
 
   it('wait marks each state as it comes and sets the time and the margin of the output back, and exits as ever', async () => {
     const w = world();
-    w.clock.after(10_000, () => w.donor(donorA));
+    w.clock.after(10_000, () => w.worker(workerA));
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const { code, out } = await terminal(w)(['wait', job_id], {}, 120_000);
     expect(code).toBe(0);
@@ -136,14 +136,14 @@ describe('the job commands at a terminal', () => {
     expect(lines).toContain('  | reading notes');
     expect(lines.at(-1)).toMatch(/^\[\+\S+( \S+)?\] ✓ done {2}Done /);
     const coloured = world();
-    coloured.donor(donorA);
+    coloured.worker(workerA);
     const again = await coloured.bridge.start({ run: SUMMARISE });
     expect((await terminal(coloured, 'basic')(['wait', again.job_id], {}, 120_000)).out).toContain('  \x1b[2m|\x1b[0m reading notes\n');
   });
 
   it('wait --json keeps its lines plain, on stderr, and its answer whole on stdout', async () => {
     const w = world();
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const { out, err } = await terminal(w, 'basic')(['wait', job_id], { json: true }, 120_000);
     expect(JSON.parse(out)).toMatchObject({ job_id, state: 'done', settled: true });
@@ -154,7 +154,7 @@ describe('the job commands at a terminal', () => {
 
   it('result marks how it ended and names its files, their sizes set back', async () => {
     const w = world();
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
     const { out } = await terminal(w)(['result', job_id]);
@@ -168,7 +168,7 @@ describe('the job commands at a terminal', () => {
 
   it('a failed job ends with the mark of a failure', async () => {
     const w = world({ script: { output: [], end: { kind: 'exit', at_ms: 1_000, code: 3 } } });
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: { kind: 'command', argv: ['make'] } });
     const waited = await terminal(w)(['wait', job_id], {}, 60_000);
     expect(waited.code).toBe(1);

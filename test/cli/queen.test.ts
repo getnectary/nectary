@@ -17,20 +17,20 @@ interface Status {
   pid: number;
   print: string;
   page: { url: string };
-  projects: Array<{ dir: string }>;
+  queens: Array<{ dir: string }>;
 }
 const status = (home: string, program?: string) => JSON.parse(nectary(home, ['queen', 'status', '--json'], program === undefined ? {} : { program }).out) as Status;
 
-/** A node, a project in `home` and a donor that runs jobs on this machine, all of one home. */
+/** A node, a queen in `home` and a worker that runs jobs on this machine, all of one home. */
 async function working(home = folder(), program?: string) {
   const with_ = program === undefined ? {} : { program };
   const node = await up(home, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/, program);
   writeFileSync(join(home, 'node', 'node.json'), JSON.stringify({ listen: new URL(node.line.slice(node.line.indexOf('http'))).host }));
   nectary(home, ['init'], with_);
-  await expect.poll(() => nectary(home, ['invite', 'donor'], with_).err, { timeout: 10_000 }).toContain('a secret');
+  await expect.poll(() => nectary(home, ['invite', 'worker'], with_).err, { timeout: 10_000 }).toContain('a secret');
   const worker = folder();
-  expect(nectary(worker, ['join', codeIn(nectary(home, ['invite', 'donor'], with_).out), '--host', '--no-start'], with_).code).toBe(0);
-  await up(worker, ['donor', '--claim-every-ms', '100', '--beat-every-ms', '200', '--plain'], /connected to the node/, program);
+  expect(nectary(worker, ['join', codeIn(nectary(home, ['invite', 'worker'], with_).out), '--host', '--no-start'], with_).code).toBe(0);
+  await up(worker, ['worker', '--claim-every-ms', '100', '--beat-every-ms', '200', '--plain'], /connected to the node/, program);
   await expect.poll(() => nectary(home, ['jobs', 'workers'], with_).out, { timeout: 10_000 }).toContain('is online');
   return { home, run: (...args: string[]) => nectary(home, args, with_) };
 }
@@ -38,10 +38,10 @@ async function working(home = folder(), program?: string) {
 describe('the service of a machine that sends work', () => {
   it('starts with the first command that needs it, is one for all of them, and shows on its page what they sent', async () => {
     const { home, run } = await working();
-    const { pid, page, projects } = status(home);
-    expect(projects.map(({ dir }) => dir)).toEqual([join(home, 'project')]);
-    // Whoever can open its socket can send work as this project.
-    expect(statSync(join(home, 'queen')).mode & 0o777).toBe(0o700);
+    const { pid, page, queens } = status(home);
+    expect(queens.map(({ dir }) => dir)).toEqual([join(home, 'queen-key')]);
+    // Whoever can open its socket can send work as this queen.
+    expect(statSync(join(home, 'queen-key')).mode & 0o777).toBe(0o700);
     expect(statSync(join(home, 'queen', 'socket')).mode & 0o777).toBe(0o600);
 
     writeFileSync(join(home, 'input.txt'), 'from here\n');
@@ -62,7 +62,7 @@ describe('the service of a machine that sends work', () => {
     const { token } = (await (await enter()).json()) as { token: string };
     expect((await enter()).status).toBe(401);
     const state = await fetch(`${page.url}/state`, { headers: { authorization: `Bearer ${token}` } });
-    expect(await state.json()).toMatchObject({ projects: [{ jobs: [{ job_id: id, state: 'done' }], donors: [{ online: true }] }] });
+    expect(await state.json()).toMatchObject({ queens: [{ jobs: [{ job_id: id, state: 'done' }], workers: [{ online: true }] }] });
     expect(run('jobs', 'page').out).toContain(page.url);
 
     expect(status(home).pid).toBe(pid);
@@ -110,7 +110,7 @@ describe('the service of a machine that sends work', () => {
     expect(said.out).toMatch(/^queen this machine\nnode http:\/\/127\.0\.0\.1:\d+: answers\nworkers: 1\n/);
     expect(said.out).toMatch(new RegExp(`jobs that wait or run: 0\njobs that ended lately: 1\n  ${id.slice(0, 8)}  done .* echo hello\n`));
     expect(said.out).not.toContain('\x1b');
-    expect(JSON.parse(run('top', '--json').out)).toMatchObject({ projects: [{ dir: join(home, 'project'), answers: true, ended: [{ id, state: 'done', what: 'echo hello' }] }] });
+    expect(JSON.parse(run('top', '--json').out)).toMatchObject({ queens: [{ dir: join(home, 'queen-key'), answers: true, ended: [{ id, state: 'done', what: 'echo hello' }] }] });
     expect(run('top', '--loud')).toMatchObject({ code: 2, err: expect.stringContaining('--loud') });
   }, 60_000);
 

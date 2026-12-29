@@ -1,15 +1,15 @@
-// A project's link to a node over HTTP. Sessions, and their renewal, are `HttpSession`'s.
+// A queen's link to a node over HTTP. Sessions, and their renewal, are `HttpSession`'s.
 
 import type { Envelope } from '../protocol/index.ts';
-import { HttpSession, type HttpSessionOptions } from '../donor/index.ts';
+import { HttpSession, type HttpSessionOptions } from '../worker/index.ts';
 import type { Arriving, Body, FollowupAnswer, JobStatus, Joined, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
-import type { ProjectLink } from './link.ts';
+import type { QueenLink } from './link.ts';
 
-export class HttpProjectLink implements ProjectLink {
+export class HttpQueenLink implements QueenLink {
   private readonly http: HttpSession;
 
   constructor(options: Omit<HttpSessionOptions, 'role'>) {
-    this.http = new HttpSession({ ...options, role: 'project' });
+    this.http = new HttpSession({ ...options, role: 'queen' });
   }
 
   get session(): HttpSession {
@@ -53,12 +53,12 @@ export class HttpProjectLink implements ProjectLink {
     return (await this.http.call({ method: 'GET', path: `/v1/events?cursor=${cursor}&wait_s=${waitS}`, holdMs: waitMs })) as NodeEvent[];
   }
 
-  /** Has the node let in one donor, by the token whose `invitationId` this is. The same again changes nothing. */
+  /** Has the node let in one worker, by the token whose `invitationId` this is. The same again changes nothing. */
   async invite(id: string, forMs: number, name?: string): Promise<void> {
     await this.http.call({ method: 'POST', path: '/v1/invitations', json: { id, for_ms: forMs, ...(name === undefined ? {} : { name }) } });
   }
 
-  /** The donors that came to the node by this project's invitations, as the node says. */
+  /** The workers that came to the node by this queen's invitations, as the node says. */
   async joined(): Promise<Joined[]> {
     return (await this.http.call({ method: 'GET', path: '/v1/joined' })) as Joined[];
   }

@@ -33,22 +33,22 @@ export function applyEvent(store: Store, clock: Clock, job: JobRecord, event: Jo
   };
   store.transaction(() => {
     store.putJob(next);
-    store.appendEvent(job.project, { at_ms, job_id: job.job_id, kind: 'state', event, from, to: outcome.state });
+    store.appendEvent(job.queen, { at_ms, job_id: job.job_id, kind: 'state', event, from, to: outcome.state });
   });
   return next;
 }
 
 /**
- * Whether another donor may still try the job. Never after a follow-up: the workspace it continues
- * exists only with the donor that had it.
+ * Whether another worker may still try the job. Never after a follow-up: the workspace it continues
+ * exists only with the worker that had it.
  */
 export function mayRetry(store: Store, job: JobRecord): boolean {
-  return job.attempts_used < jobPayload(job).attempts && store.listFollowups(job.project, job.job_id).length === 0;
+  return job.attempts_used < jobPayload(job).attempts && store.listFollowups(job.queen, job.job_id).length === 0;
 }
 
 /**
  * Reasons of a `failed` result that say the agent CLI could not reach its model: nothing is wrong with
- * the job, so it goes back to the queue, as one whose donor was lost does.
+ * the job, so it goes back to the queue, as one whose worker was lost does.
  */
 export const CLI_OUT_REASONS: readonly SealedReason[] = ['provider_rate_limited', 'cli_not_logged_in'];
 
@@ -122,7 +122,7 @@ export class Deadlines {
     this.arm(leaseKey(lease.lease_id), lease.deadline_ms, () => this.leaseDue(lease.lease_id));
   }
 
-  /** The lease ends now, as if its donor had gone silent for a whole period, but not held against it. */
+  /** The lease ends now, as if its worker had gone silent for a whole period, but not held against it. */
   endLease(leaseId: string): void {
     this.arm(leaseKey(leaseId), this.clock.nowMs(), () => this.leaseDue(leaseId, false));
   }
@@ -135,7 +135,7 @@ export class Deadlines {
   }
 
   /**
-   * The node's own end to the work, for a donor that does not enforce `max_wall_s`: one that beats
+   * The node's own end to the work, for a worker that does not enforce `max_wall_s`: one that beats
    * forever keeps its lease alive, so only this ends it. Armed from the stored instant, so a
    * restart never gives the work more time.
    */
@@ -154,7 +154,7 @@ export class Deadlines {
    */
   armStall(lease: LeaseRecord): void {
     if (lease.output_at_ms === null || lease.status !== 'active') return;
-    const job = this.store.getJob(lease.project, lease.job_id);
+    const job = this.store.getJob(lease.queen, lease.job_id);
     if (job === null) return;
     const atMs = lease.output_at_ms + stallMs(job);
     this.arm(stallKey(lease.lease_id), atMs, () => this.stallDue(lease.lease_id));
@@ -203,7 +203,7 @@ export class Deadlines {
   }
 
   private queueDue(job: JobRecord): void {
-    const current = this.store.getJob(job.project, job.job_id);
+    const current = this.store.getJob(job.queen, job.job_id);
     if (current?.state === 'queued') applyEvent(this.store, this.clock, current, 'queue_expired');
   }
 
@@ -212,30 +212,30 @@ export class Deadlines {
     const lease = this.store.getLease(leaseId);
     const outputAt = lease?.output_at_ms ?? null;
     if (lease === null || lease.status !== 'active' || lease.stalled || outputAt === null) return;
-    const job = this.store.getJob(lease.project, lease.job_id);
+    const job = this.store.getJob(lease.queen, lease.job_id);
     if (job?.state !== 'running') return;
     const at_ms = this.clock.nowMs();
     this.store.transaction(() => {
       this.store.putLease({ ...lease, stalled: true });
-      this.store.appendEvent(lease.project, {
+      this.store.appendEvent(lease.queen, {
         at_ms,
         job_id: lease.job_id,
         kind: 'stalled',
-        donor: lease.donor,
+        worker: lease.worker,
         quiet_ms: at_ms - outputAt,
       });
     });
   }
 
   /**
-   * The work overran. It is lost, never requeued: work that ran past its limit on one donor would
+   * The work overran. It is lost, never requeued: work that ran past its limit on one worker would
    * most likely do the same on the next, and running it twice is what the node must not do. A
    * result that still arrives is taken as a late one.
    */
   private holdDue(leaseId: string): void {
     const lease = this.store.getLease(leaseId);
     if (lease === null || lease.status !== 'active') return;
-    const job = this.store.getJob(lease.project, lease.job_id);
+    const job = this.store.getJob(lease.queen, lease.job_id);
     this.store.transaction(() => {
       this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null });
       if (job === null || (job.state !== 'leased' && job.state !== 'running')) return;
@@ -243,19 +243,19 @@ export class Deadlines {
     });
     // Only once stored: a write that failed must leave the lease its other timers.
     this.disarmLease(leaseId);
-    this.conduct.count(lease.donor, 'overran');
+    this.conduct.count(lease.worker, 'overran');
   }
 
   /**
-   * The donor went silent. While it was doing the work, the job goes back to the queue while
+   * The worker went silent. While it was doing the work, the job goes back to the queue while
    * attempts remain, else it is lost. While it only kept a finished job's workspace, the job stays
-   * as it is and a later follow-up finds no donor. Once a job has had a follow-up only this donor
+   * as it is and a later follow-up finds no worker. Once a job has had a follow-up only this worker
    * has its workspace, so the job is lost and never requeued.
    */
   private leaseDue(leaseId: string, silent = true): void {
     const lease = this.store.getLease(leaseId);
     if (lease === null || lease.status === 'ended') return;
-    const job = this.store.getJob(lease.project, lease.job_id);
+    const job = this.store.getJob(lease.queen, lease.job_id);
     const next = this.store.transaction(() => {
       this.store.putLease({ ...lease, status: 'ended', hold_until_ms: null });
       if (lease.status === 'idle') return null;
@@ -265,7 +265,7 @@ export class Deadlines {
     });
     this.disarmStall(leaseId);
     this.disarmHold(leaseId);
-    if (silent && lease.status === 'active') this.conduct.count(lease.donor, 'lease_ran_out');
+    if (silent && lease.status === 'active') this.conduct.count(lease.worker, 'lease_ran_out');
     if (next?.state === 'queued') this.armQueue(next);
   }
 }
@@ -289,7 +289,7 @@ function stallKey(leaseId: string): string {
 }
 
 function queueKey(job: JobRecord): string {
-  return `queue ${job.project} ${job.job_id}`;
+  return `queue ${job.queen} ${job.job_id}`;
 }
 
 function leaseKey(leaseId: string): string {

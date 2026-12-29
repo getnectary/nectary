@@ -8,11 +8,11 @@ import {
   PART_OVERHEAD_BYTES,
   boxPublicOf,
   concatBytes,
-  donorBoxFromSeed,
+  workerBoxFromSeed,
   keyPairFromSeed,
   openBlob,
   openPart,
-  projectSecretsFromSeed,
+  queenSecretsFromSeed,
   sealBlob,
   sealPart,
   sealedBlobSize,
@@ -25,8 +25,8 @@ import {
 const seed = (byte: number) => new Uint8Array(32).fill(byte);
 const nonce = (byte: number) => new Uint8Array(12).fill(byte);
 const JOB = 'a'.repeat(32);
-const project = keyPairFromSeed(seed(1)).id;
-const about = { job_id: JOB, project };
+const queen = keyPairFromSeed(seed(1)).id;
+const about = { job_id: JOB, queen };
 
 /** Bytes that are not all alike, so a piece put in another place is seen. */
 function content(length: number): Uint8Array {
@@ -41,7 +41,7 @@ function flip(bytes: Uint8Array, at: number): Uint8Array {
   return copy;
 }
 
-describe('a donor key for receiving secrets', () => {
+describe('a worker key for receiving secrets', () => {
   it('is the X25519 key of the same seed, worked out from the key id alone', () => {
     const X25519_PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex');
     for (const byte of [1, 2, 3, 77, 200, 255]) {
@@ -69,79 +69,79 @@ describe('a donor key for receiving secrets', () => {
 });
 
 describe('wrapping a job key', () => {
-  const jobKey = projectSecretsFromSeed(seed(1)).jobKey(JOB);
-  const donor = donorBoxFromSeed(seed(2));
-  const other = donorBoxFromSeed(seed(3));
-  const wrap = wrapJobKey(jobKey, donor.id, about, seed(9));
+  const jobKey = queenSecretsFromSeed(seed(1)).jobKey(JOB);
+  const worker = workerBoxFromSeed(seed(2));
+  const other = workerBoxFromSeed(seed(3));
+  const wrap = wrapJobKey(jobKey, worker.id, about, seed(9));
 
-  it('opens for the donor it was made for', () => {
-    expect(donor.id).toBe(keyPairFromSeed(seed(2)).id);
-    expect(toHex(donor.unwrap(wrap, about)!)).toBe(toHex(jobKey));
+  it('opens for the worker it was made for', () => {
+    expect(worker.id).toBe(keyPairFromSeed(seed(2)).id);
+    expect(toHex(worker.unwrap(wrap, about)!)).toBe(toHex(jobKey));
   });
 
   it('gives the same wrap for the same inputs, and another with other one-use bytes', () => {
-    expect(wrapJobKey(jobKey, donor.id, about, seed(9))).toEqual(wrap);
-    expect(wrapJobKey(jobKey, donor.id, about, seed(8)).box).not.toBe(wrap.box);
+    expect(wrapJobKey(jobKey, worker.id, about, seed(9))).toEqual(wrap);
+    expect(wrapJobKey(jobKey, worker.id, about, seed(8)).box).not.toBe(wrap.box);
   });
 
-  it('does not open for another donor, even when the wrap is given its name', () => {
+  it('does not open for another worker, even when the wrap is given its name', () => {
     expect(other.unwrap(wrap, about)).toBeNull();
-    expect(other.unwrap({ ...wrap, donor: other.id }, about)).toBeNull();
+    expect(other.unwrap({ ...wrap, worker: other.id }, about)).toBeNull();
   });
 
-  it('does not open for another job or another project', () => {
-    expect(donor.unwrap(wrap, { ...about, job_id: 'b'.repeat(32) })).toBeNull();
-    expect(donor.unwrap(wrap, { ...about, project: keyPairFromSeed(seed(4)).id })).toBeNull();
+  it('does not open for another job or another queen', () => {
+    expect(worker.unwrap(wrap, { ...about, job_id: 'b'.repeat(32) })).toBeNull();
+    expect(worker.unwrap(wrap, { ...about, queen: keyPairFromSeed(seed(4)).id })).toBeNull();
   });
 
   it('does not open when a byte of it changed, and never throws on rubbish', () => {
     const box = Buffer.from(wrap.box, 'base64url');
     const epk = Buffer.from(wrap.epk, 'base64url');
     for (let at = 0; at < box.length; at += 1) {
-      expect(donor.unwrap({ ...wrap, box: toBase64Url(flip(box, at)) }, about)).toBeNull();
+      expect(worker.unwrap({ ...wrap, box: toBase64Url(flip(box, at)) }, about)).toBeNull();
     }
-    expect(donor.unwrap({ ...wrap, epk: toBase64Url(flip(epk, 0)) }, about)).toBeNull();
-    expect(donor.unwrap({ ...wrap, epk: 'not base64 !' }, about)).toBeNull();
-    expect(donor.unwrap({ ...wrap, epk: toBase64Url(new Uint8Array(32)) }, about)).toBeNull();
-    expect(donor.unwrap({ ...wrap, epk: '', box: '' }, about)).toBeNull();
+    expect(worker.unwrap({ ...wrap, epk: toBase64Url(flip(epk, 0)) }, about)).toBeNull();
+    expect(worker.unwrap({ ...wrap, epk: 'not base64 !' }, about)).toBeNull();
+    expect(worker.unwrap({ ...wrap, epk: toBase64Url(new Uint8Array(32)) }, about)).toBeNull();
+    expect(worker.unwrap({ ...wrap, epk: '', box: '' }, about)).toBeNull();
   });
 
   it('refuses to wrap for a key that cannot receive, or with bytes of the wrong length', () => {
     const one = new Uint8Array(32);
     one[0] = 1;
     expect(() => wrapJobKey(jobKey, `ed25519:${toBase64Url(one)}`, about, seed(9))).toThrow(/cannot be sent/);
-    expect(() => wrapJobKey(jobKey, donor.id, about, new Uint8Array(31))).toThrow();
-    expect(() => wrapJobKey(new Uint8Array(16), donor.id, about, seed(9))).toThrow();
+    expect(() => wrapJobKey(jobKey, worker.id, about, new Uint8Array(31))).toThrow();
+    expect(() => wrapJobKey(new Uint8Array(16), worker.id, about, seed(9))).toThrow();
   });
 });
 
-describe('a project\'s keys', () => {
-  it('gives the same job key for the same job, and another for another job or project', () => {
-    const ours = projectSecretsFromSeed(seed(1));
-    expect(toHex(ours.jobKey(JOB))).toBe(toHex(projectSecretsFromSeed(seed(1)).jobKey(JOB)));
+describe('a queen\'s keys', () => {
+  it('gives the same job key for the same job, and another for another job or queen', () => {
+    const ours = queenSecretsFromSeed(seed(1));
+    expect(toHex(ours.jobKey(JOB))).toBe(toHex(queenSecretsFromSeed(seed(1)).jobKey(JOB)));
     expect(toHex(ours.jobKey(JOB))).not.toBe(toHex(ours.jobKey('b'.repeat(32))));
-    expect(toHex(ours.jobKey(JOB))).not.toBe(toHex(projectSecretsFromSeed(seed(2)).jobKey(JOB)));
+    expect(toHex(ours.jobKey(JOB))).not.toBe(toHex(queenSecretsFromSeed(seed(2)).jobKey(JOB)));
   });
 
-  it('seals the same file to the same bytes within a project, and to others in another', () => {
+  it('seals the same file to the same bytes within a queen, and to others in another', () => {
     const file = content(1000);
     const hash = createHash('sha256').update(file).digest('hex');
-    const ours = sealBlob(projectSecretsFromSeed(seed(1)).blobKey(hash), file);
-    expect(toHex(sealBlob(projectSecretsFromSeed(seed(1)).blobKey(hash), file))).toBe(toHex(ours));
-    const theirs = sealBlob(projectSecretsFromSeed(seed(2)).blobKey(hash), file);
+    const ours = sealBlob(queenSecretsFromSeed(seed(1)).blobKey(hash), file);
+    expect(toHex(sealBlob(queenSecretsFromSeed(seed(1)).blobKey(hash), file))).toBe(toHex(ours));
+    const theirs = sealBlob(queenSecretsFromSeed(seed(2)).blobKey(hash), file);
     expect(toHex(theirs)).not.toBe(toHex(ours));
-    expect(openBlob(projectSecretsFromSeed(seed(1)).blobKey(hash), theirs)).toBeNull();
+    expect(openBlob(queenSecretsFromSeed(seed(1)).blobKey(hash), theirs)).toBeNull();
   });
 
   it('never uses a blob key as a job key', () => {
-    const ours = projectSecretsFromSeed(seed(1));
+    const ours = queenSecretsFromSeed(seed(1));
     expect(toHex(ours.blobKey(JOB))).not.toBe(toHex(ours.jobKey(JOB)));
   });
 });
 
 describe('a sealed part', () => {
-  const jobKey = projectSecretsFromSeed(seed(1)).jobKey(JOB);
-  const donor = keyPairFromSeed(seed(2)).id;
+  const jobKey = queenSecretsFromSeed(seed(1)).jobKey(JOB);
+  const worker = keyPairFromSeed(seed(2)).id;
   const text = utf8('do the thing with the file');
   const sealed = sealPart(jobKey, PART.job(JOB), text, nonce(5));
 
@@ -157,20 +157,20 @@ describe('a sealed part', () => {
   it('opens under no other name: not as a follow-up, a result, a log, another seq or another job', () => {
     for (const label of [
       PART.followup(JOB, 1),
-      PART.result(JOB, 0, donor),
-      PART.log(JOB, donor),
+      PART.result(JOB, 0, worker),
+      PART.log(JOB, worker),
       PART.job('b'.repeat(32)),
     ]) {
       expect(openPart(jobKey, label, sealed)).toBeNull();
     }
     const followup = sealPart(jobKey, PART.followup(JOB, 1), text, nonce(5));
     expect(openPart(jobKey, PART.followup(JOB, 2), followup)).toBeNull();
-    const result = sealPart(jobKey, PART.result(JOB, 1, donor), text, nonce(5));
+    const result = sealPart(jobKey, PART.result(JOB, 1, worker), text, nonce(5));
     expect(openPart(jobKey, PART.result(JOB, 1, keyPairFromSeed(seed(3)).id), result)).toBeNull();
   });
 
   it('does not open with another job key', () => {
-    expect(openPart(projectSecretsFromSeed(seed(1)).jobKey('b'.repeat(32)), PART.job(JOB), sealed)).toBeNull();
+    expect(openPart(queenSecretsFromSeed(seed(1)).jobKey('b'.repeat(32)), PART.job(JOB), sealed)).toBeNull();
   });
 
   it('does not open when any byte changed, nor when it is cut', () => {

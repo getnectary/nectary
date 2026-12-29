@@ -1,6 +1,6 @@
-// The project's side of sealing: a job is sealed as it leaves and a result is opened as it comes
+// The queen's side of sealing: a job is sealed as it leaves and a result is opened as it comes
 // back, so the rest of the bridge works on a job and a result in clear. The node gets the sealed
-// form only; the keys never leave this machine but wrapped for a donor the project accepts.
+// form only; the keys never leave this machine but wrapped for a worker the queen accepts.
 
 import { createHash } from 'node:crypto';
 import {
@@ -32,7 +32,7 @@ import {
   type KeyId,
   type KeyPair,
   type KeyWrap,
-  type ProjectSecrets,
+  type QueenSecrets,
   type Result,
 } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
@@ -65,7 +65,7 @@ export function checkJob(draft: JobDraft): Job {
  */
 export function checkPlace({ needs, inputs }: Job): void {
   const { sandbox, image, resources, egress } = needs;
-  // Every hop of a fetch must be in the job's egress. The first is known here; one it redirects to, only on the donor.
+  // Every hop of a fetch must be in the job's egress. The first is known here; one it redirects to, only on the worker.
   const hosts = inputs.flatMap((input) => (input.kind === 'url' || input.kind === 'git' ? [new URL(input.url).hostname] : []));
   const missing = [...new Set(hosts)].filter((host) => !egress.includes(host));
   if (missing.length > 0) {
@@ -76,8 +76,8 @@ export function checkPlace({ needs, inputs }: Job): void {
   throw new NectaryError('bad_request', `no worker can run it: ${why} is always linux, and the job asks for os ${resources.os}`, { details: { os: resources.os } });
 }
 
-/** A file to pass to a job, sealed under the project's key for that content. */
-export function sealInput(secrets: ProjectSecrets, bytes: Uint8Array): { sha256: string; size: number; ref: BlobRef; sealed: Uint8Array } {
+/** A file to pass to a job, sealed under the queen's key for that content. */
+export function sealInput(secrets: QueenSecrets, bytes: Uint8Array): { sha256: string; size: number; ref: BlobRef; sealed: Uint8Array } {
   const sha256 = sha256Hex(bytes);
   const key = secrets.blobKey(sha256);
   const sealed = sealBlob(key, bytes);
@@ -89,7 +89,7 @@ export function sealInput(secrets: ProjectSecrets, bytes: Uint8Array): { sha256:
  * keep or drop. A key seals one content only, and the source may change while it is read: so it is
  * read once, into a draft nobody else writes to, and what was sealed is checked to be what was hashed.
  */
-export function sealDraft(secrets: ProjectSecrets, body: Body, draft: () => Draft): { sha256: string; size: number; ref: BlobRef; sealed: Draft } {
+export function sealDraft(secrets: QueenSecrets, body: Body, draft: () => Draft): { sha256: string; size: number; ref: BlobRef; sealed: Draft } {
   const clear = draft();
   const sealed = draft();
   try {
@@ -118,15 +118,15 @@ export function sealDraft(secrets: ProjectSecrets, body: Body, draft: () => Draf
 }
 
 /**
- * Seals and signs a job for the donors it names. `refs` says, for each blob input by its clear
- * hash, the sealed blob it is in. Throws `bad_request` when no donor it goes to can be sent a key.
+ * Seals and signs a job for the workers it names. `refs` says, for each blob input by its clear
+ * hash, the sealed blob it is in. Throws `bad_request` when no worker it goes to can be sent a key.
  */
-export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPair, secrets: ProjectSecrets, random: Random): Envelope {
+export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPair, secrets: QueenSecrets, random: Random): Envelope {
   const jobKey = secrets.jobKey(job.job_id);
-  const about = { job_id: job.job_id, project: job.project };
-  const to = job.donors.allow.filter((donor) => !job.donors.deny.includes(donor) && boxPublicOf(donor) !== null).slice(0, MAX_KEY_WRAPS);
+  const about = { job_id: job.job_id, queen: job.queen };
+  const to = job.workers.allow.filter((worker) => !job.workers.deny.includes(worker) && boxPublicOf(worker) !== null).slice(0, MAX_KEY_WRAPS);
   if (to.length === 0) throw new NectaryError('bad_request', 'the job names no worker it can be sealed for');
-  const keys: KeyWrap[] = to.map((donor) => wrapJobKey(jobKey, donor, about, random.bytes(32)));
+  const keys: KeyWrap[] = to.map((worker) => wrapJobKey(jobKey, worker, about, random.bytes(32)));
 
   const inputs = job.inputs.map((input) => {
     if (input.kind !== 'blob' && input.kind !== 'archive') return input;
@@ -137,18 +137,18 @@ export function sealJob(job: Job, refs: ReadonlyMap<string, BlobRef>, key: KeyPa
   const stored = new Map(inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [[input.stored, { sha256: input.stored, size: sealedBlobSize(input.size) }] as const] : [])));
   const run = job.run.kind === 'agent' ? { kind: 'agent' as const, instructions: job.run.instructions, ...(job.run.model === undefined ? {} : { model: job.run.model }), ...(job.run.context === undefined ? {} : { context: job.run.context }) } : job.run;
   const sealed = sealSecret('job', { run, inputs }, jobKey, PART.job(job.job_id), random.bytes(12));
-  const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = job;
+  const { job_id, queen, created_at_ms, expires_at_ms, needs, workers, attempts } = job;
   return seal(
     'sealed_job',
     {
       job_id,
-      project,
+      queen,
       created_at_ms,
       expires_at_ms,
       run: job.run.kind === 'agent' ? { kind: 'agent', adapters: job.run.adapters } : { kind: 'command' },
       blobs: [...stored.values()],
       needs,
-      donors,
+      workers,
       attempts,
       keys,
       sealed,
@@ -165,18 +165,18 @@ export interface OpenedJob {
 }
 
 /**
- * A job this project signed, back in clear: from the journal, or right after it was sealed.
+ * A job this queen signed, back in clear: from the journal, or right after it was sealed.
  * Throws as `open` does, and `bad_signature` when the sealed part does not open with this
- * project's keys.
+ * queen's keys.
  */
-export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
+export function openJob(envelope: unknown, secrets: QueenSecrets): OpenedJob {
   const opened = open(envelope);
   if (opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
   const sealed = opened.payload;
   const secret = openSecret('job', sealed.sealed, secrets.jobKey(sealed.job_id), PART.job(sealed.job_id));
   const refs = new Map<string, BlobRef>();
   for (const input of secret.inputs) if (input.kind === 'blob' || input.kind === 'archive') refs.set(input.sha256, { stored: input.stored, key: input.key });
-  const { job_id, project, created_at_ms, expires_at_ms, needs, donors, attempts } = sealed;
+  const { job_id, queen, created_at_ms, expires_at_ms, needs, workers, attempts } = sealed;
   const run =
     secret.run.kind === 'agent' && sealed.run.kind === 'agent'
       ? { kind: 'agent' as const, instructions: secret.run.instructions, adapters: sealed.run.adapters, ...(secret.run.model === undefined ? {} : { model: secret.run.model }), ...(secret.run.context === undefined ? {} : { context: secret.run.context }) }
@@ -186,23 +186,23 @@ export function openJob(envelope: unknown, secrets: ProjectSecrets): OpenedJob {
   if (run === null) throw new NectaryError('bad_request', 'the sealed part is of another kind of job');
   const job = checkJob({
     job_id,
-    project,
+    queen,
     created_at_ms,
     expires_at_ms,
     run,
     inputs: secret.inputs.map((input) => (input.kind === 'blob' || input.kind === 'archive' ? { kind: input.kind, sha256: input.sha256, size: input.size, path: input.path } : input)),
     needs,
-    donors,
+    workers,
     attempts,
   });
   return { job, sha256: opened.sha256, refs };
 }
 
-/** Which job of which project a job envelope is. Throws as `open` does. */
-export function jobHeadOf(envelope: unknown): { job_id: string; project: KeyId } {
+/** Which job of which queen a job envelope is. Throws as `open` does. */
+export function jobHeadOf(envelope: unknown): { job_id: string; queen: KeyId } {
   const opened = open(envelope);
   if (opened.kind !== 'sealed_job') throw new NectaryError('bad_request', `expected a job envelope, got ${opened.kind}`);
-  return { job_id: opened.payload.job_id, project: opened.payload.project };
+  return { job_id: opened.payload.job_id, queen: opened.payload.queen };
 }
 
 export function jobIdOf(envelope: unknown): string {
@@ -211,17 +211,17 @@ export function jobIdOf(envelope: unknown): string {
 
 export interface FollowupDraft {
   job_id: string;
-  project: KeyId;
+  queen: KeyId;
   seq: number;
   prev_result: string;
   instructions: string;
   expires_at_ms: number;
 }
 
-export function signFollowup(draft: FollowupDraft, key: KeyPair, secrets: ProjectSecrets, random: Random): Envelope {
-  const { job_id, project, seq, prev_result, instructions, expires_at_ms } = draft;
+export function signFollowup(draft: FollowupDraft, key: KeyPair, secrets: QueenSecrets, random: Random): Envelope {
+  const { job_id, queen, seq, prev_result, instructions, expires_at_ms } = draft;
   const sealed = sealSecret('followup', { instructions }, secrets.jobKey(job_id), PART.followup(job_id, seq), random.bytes(12));
-  return seal('sealed_followup', { job_id, project, seq, prev_result, sealed, expires_at_ms }, key);
+  return seal('sealed_followup', { job_id, queen, seq, prev_result, sealed, expires_at_ms }, key);
 }
 
 /** Throws unless the envelope is a follow-up. */
@@ -242,7 +242,7 @@ export interface OpenedResult {
   sha256: string;
   /** The sealed blob of each file, by name. */
   refs: Map<string, BlobRef>;
-  /** The follow-up the donor says it answered, when it says. */
+  /** The follow-up the worker says it answered, when it says. */
   followup_sha256: string | null;
 }
 
@@ -264,19 +264,19 @@ export function openResult(envelope: unknown, jobKey: Uint8Array): OpenedResult 
     secret =
       result.sealed === undefined
         ? { message: '', files: [], refs: [], claimed: {} }
-        : openSecret('result', result.sealed, jobKey, PART.result(result.job_id, result.seq, result.donor));
+        : openSecret('result', result.sealed, jobKey, PART.result(result.job_id, result.seq, result.worker));
   } catch (thrown) {
     const why = thrown instanceof Error ? thrown.message : String(thrown);
     throw new NectaryError('bad_signature', `a result of the job does not verify: ${why}`);
   }
   const problem = resultSecretProblem(result, secret);
   if (problem !== null) throw new NectaryError('hash_mismatch', `a result of the job does not hold together: ${problem}`);
-  const { job_id, job_sha256, seq, donor, status, reason, exit_code, sandbox, platform, timings, started_at_ms, finished_at_ms } = result;
+  const { job_id, job_sha256, seq, worker, status, reason, exit_code, sandbox, platform, timings, started_at_ms, finished_at_ms } = result;
   const payload: ClearResult = {
     job_id,
     job_sha256,
     seq,
-    donor,
+    worker,
     status,
     message: secret.message,
     files: secret.files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
@@ -319,10 +319,10 @@ export async function openArriving(ref: BlobRef, from: Arriving, write: (clear: 
   return true;
 }
 
-/** The lines a donor sealed for the project in a heartbeat; '' when they do not open. */
-export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, donor: KeyId): string {
+/** The lines a worker sealed for the queen in a heartbeat; '' when they do not open. */
+export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, worker: KeyId): string {
   const bytes = fromBase64Url(sealedTail);
-  const clear = bytes === null ? null : openPart(jobKey, PART.log(jobId, donor), bytes);
+  const clear = bytes === null ? null : openPart(jobKey, PART.log(jobId, worker), bytes);
   if (clear === null) return '';
   try {
     return fromUtf8(clear);
@@ -332,16 +332,16 @@ export function openTail(sealedTail: string, jobKey: Uint8Array, jobId: string, 
 }
 
 /**
- * A status as the project reads it: with what the work last printed in clear, whether it runs or a donor holds it and says why.
+ * A status as the queen reads it: with what the work last printed in clear, whether it runs or a worker holds it and says why.
  * `unsigned` is a tail that came in clear: every job is sealed, so the node could have written it. It is
  * not the job's output and is given apart.
  */
-export function openStatus(status: JobStatus, secrets: ProjectSecrets): JobStatus & { unsigned?: string } {
+export function openStatus(status: JobStatus, secrets: QueenSecrets): JobStatus & { unsigned?: string } {
   const { worker } = status;
   if (worker?.progress === null || worker?.progress === undefined) return status;
   const { sealed_tail, tail, ...progress } = worker.progress;
   if (sealed_tail !== undefined) {
-    return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.donor) } } };
+    return { ...status, worker: { ...worker, progress: { ...progress, tail: openTail(sealed_tail, secrets.jobKey(status.job_id), status.job_id, worker.worker) } } };
   }
   if (tail === undefined || tail === '') return status;
   return { ...status, worker: { ...worker, progress }, unsigned: tail };

@@ -11,7 +11,7 @@ import { journalOf, once } from '../../../src/cli/console/top.ts';
 import type { Depth } from '../../../src/cli/look.ts';
 import { NectaryError, toHex } from '../../../src/protocol/index.ts';
 import { SeededRandom } from '../../../src/testkit/index.ts';
-import { donorA, SUMMARISE, SUMMARY, world } from '../../bridge/world.ts';
+import { workerA, SUMMARISE, SUMMARY, world } from '../../bridge/world.ts';
 import { busy, lineFor, queenWorld, sitting } from './queen-world.ts';
 
 const WIDE = { width: 120, height: 36 };
@@ -61,10 +61,10 @@ describe('nectary top in a pipe', () => {
     const { text, ok } = await q.during(once(q.source, q.clock, true), 0);
     expect(ok).toBe(true);
     const now = JSON.parse(text) as QueenNow;
-    expect(now.projects).toMatchObject([{ name: 'shop', answers: true, workers: [{ online: true, busy_with: [q.ids[0]] }, { busy_with: [q.ids[1]] }], open: [{ state: 'running', last_line: 'tests 20%' }, { state: 'running' }, { state: 'queued', reason: 'donors_busy' }], ended: [] }]);
+    expect(now.queens).toMatchObject([{ name: 'shop', answers: true, workers: [{ online: true, busy_with: [q.ids[0]] }, { busy_with: [q.ids[1]] }], open: [{ state: 'running', last_line: 'tests 20%' }, { state: 'running' }, { state: 'queued', reason: 'workers_busy' }], ended: [] }]);
   });
 
-  it('says why when the node does not answer, when her service does not, and when she has no project', async () => {
+  it('says why when the node does not answer, when her service does not, and when she has no queen', async () => {
     const q = await busy();
     q.link.reachable = false;
     expect((await q.during(once(q.source, q.clock, false), 0)).text).toMatch(/^queen shop\nnode https:\/\/node\.example:7443: does not answer: \S.*\n$/);
@@ -155,7 +155,7 @@ describe('the screen of the queen', () => {
   it('goes back through what was printed, and no further than there is', async () => {
     const chunk = Array.from({ length: 40 }, (_, at) => `line ${at}\n`).join('');
     const q = queenWorld({ script: { output: [{ at_ms: 1_000, chunk }], end: { kind: 'hang' } } });
-    q.donor(donorA);
+    q.worker(workerA);
     await q.during(q.bridge.start({ run: SUMMARISE }), 40_000);
     const s = sitting(q, { width: 80, height: 20 });
     await s.settle();
@@ -189,7 +189,7 @@ describe('the screen of the queen', () => {
 
   it('keeps itself up to date: a job that ends goes to those that ended, and the time goes on in between', async () => {
     const q = queenWorld({ script: SUMMARY });
-    q.donor(donorA);
+    q.worker(workerA);
     await q.during(q.bridge.start({ run: SUMMARISE }), 20_000);
     const s = sitting(q);
     await s.settle();
@@ -202,7 +202,7 @@ describe('the screen of the queen', () => {
     expect(s.foot()).not.toContain('stop');
   });
 
-  it('names each job by its project when the queen has several, and shows one that cannot be read with why', async () => {
+  it('names each job by its queen when the queen has several, and shows one that cannot be read with why', async () => {
     const q = await busy();
     const other = queenWorld();
     await other.during(other.bridge.start({ run: { kind: 'command', argv: ['make', 'all'] } }), 0);
@@ -246,7 +246,7 @@ describe('the screen of the queen', () => {
     expect(s.text()).toMatch(/● running.*52s/);
   });
 
-  it('says what there is to do for a queen with no project and for one with no worker', async () => {
+  it('says what there is to do for a queen with no queen and for one with no worker', async () => {
     const q = queenWorld();
     const s = sitting(q);
     await s.settle();
@@ -298,7 +298,7 @@ describe('stopping a job from the screen', () => {
 
   it('leaves as it is one that ended by itself meanwhile', async () => {
     const q = queenWorld({ script: SUMMARY });
-    q.donor(donorA);
+    q.worker(workerA);
     const { job_id } = await q.during(q.bridge.start({ run: SUMMARISE }), 20_000);
     const s = sitting(q);
     await s.settle();
@@ -370,9 +370,9 @@ describe('inviting a worker from the screen', () => {
     const s = sitting(q);
     await s.settle();
     await s.press('i', 'esc');
-    q.joins('attic, donor 0123');
+    q.joins('attic, worker 0123');
     await q.clock.advanceAsync(REFRESH_MS);
-    expect(s.said()).toBe('new: attic, donor 0123');
+    expect(s.said()).toBe('new: attic, worker 0123');
     expect(s.screen.lent()).toEqual([]);
     await s.press('i');
     expect(new Set(q.asked.invite).size).toBe(2);
@@ -393,7 +393,7 @@ describe('inviting a worker from the screen', () => {
   });
 });
 
-describe('the jobs of a project as its journal has them', () => {
+describe('the jobs of a queen as its journal has them', () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -405,8 +405,8 @@ describe('the jobs of a project as its journal has them', () => {
     const known = journalOf(dir);
     expect(known()).toEqual([]);
     mkdirSync(join(dir, 'journal'));
-    // The project of the world, by the seed that its key is made from.
-    writeFileSync(join(dir, 'project.key'), `${toHex(new SeededRandom(414).bytes(32))}\n`, { mode: 0o600 });
+    // The queen of the world, by the seed that its key is made from.
+    writeFileSync(join(dir, 'queen.key'), `${toHex(new SeededRandom(414).bytes(32))}\n`, { mode: 0o600 });
     const w = world({ journal: new DirJournal(join(dir, 'journal')) });
     const first = await w.during(w.bridge.start({ run: SUMMARISE }), 1_000);
     const second = await w.during(w.bridge.start({ run: { kind: 'command', argv: ['make'] } }), 1_000);

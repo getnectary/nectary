@@ -6,13 +6,13 @@ import type { Lines } from '../../src/cli/lend-line.ts';
 import { MAX_JOBS_LISTED, queenPage, type JobDetail, type QueenState } from '../../src/cli/queen-page.ts';
 import { pageJson, Tickets, type LocalPage } from '../../src/node/index.ts';
 import { SeededRandom } from '../../src/testkit/index.ts';
-import { donorA, project, SUMMARISE, world } from '../bridge/world.ts';
+import { workerA, queen, SUMMARISE, world } from '../bridge/world.ts';
 import { Browser, openPage, seenIn } from './page-dom.ts';
 import { englishIn } from './page-texts.ts';
 
 const TOKEN = 'j'.repeat(43);
 const HTML = pageHtml('queen-page.html');
-const P = `project=${encodeURIComponent(project.id)}`;
+const P = `queen=${encodeURIComponent(queen.id)}`;
 const open: LocalPage[] = [];
 
 afterEach(async () => {
@@ -31,21 +31,21 @@ async function paged(options: Parameters<typeof world>[0] = {}) {
       const id = asked.get(request) ?? String(asked.size + 1).repeat(64);
       if (!asked.has(request)) given.push({ id, ...(name === undefined ? {} : { name }), until_ms: w.clock.nowMs() + 3_600_000 });
       asked.set(request, id);
-      return { id, code: `nectary1.${request}`, install: 'curl -sSf https://node.example:7443/install | sh -s --', until_ms: w.clock.nowMs() + 3_600_000, alone: false };
+      return { id, code: `nectary2.${request}`, install: 'curl -sSf https://node.example:7443/install | sh -s --', until_ms: w.clock.nowMs() + 3_600_000, alone: false };
     },
     takeBack: (id) => void given.splice(0, given.length, ...given.filter((one) => one.id !== id)),
     invitations: () => given,
   };
-  const mine = { dir: '/home/me/.nectary/project', id: project.id, node: 'https://node.example:7443/#key', bridge: w.bridge, takeIn: async () => void joined.push('asked'), lines };
-  const projects: Array<typeof mine | { dir: string; error: string }> = [mine];
-  const page = queenPage({ projects: { all: () => projects }, clock: w.clock, token: TOKEN, tickets });
+  const mine = { dir: '/home/me/.nectary/queen', id: queen.id, node: 'https://node.example:7443/#key', bridge: w.bridge, takeIn: async () => void joined.push('asked'), lines };
+  const queens: Array<typeof mine | { dir: string; error: string }> = [mine];
+  const page = queenPage({ queens: { all: () => queens }, clock: w.clock, token: TOKEN, tickets });
   open.push(page);
   const at = await page.listen();
   const ask = (path: string, body?: unknown, token = TOKEN) =>
     fetch(`${at}/${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const json = async <T>(path: string, body?: unknown): Promise<T> => (await ask(path, body)).json() as Promise<T>;
   const state = () => json<QueenState>('state');
-  return { ...w, at, ask, json, tickets, joined, given, projects, state, first: async () => (await state()).projects[0]!, detail: (id: string) => json<JobDetail>(`job?${P}&id=${id}`), browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser) };
+  return { ...w, at, ask, json, tickets, joined, given, queens, state, first: async () => (await state()).queens[0]!, detail: (id: string) => json<JobDetail>(`job?${P}&id=${id}`), browser: (browser?: Browser) => openPage(HTML, `${at}/#${tickets.give()}`, browser) };
 }
 
 describe('the page of a machine that sends work', () => {
@@ -53,10 +53,10 @@ describe('the page of a machine that sends work', () => {
     const w = await paged();
     expect((await fetch(`${w.at}/`)).status).toBe(200);
     for (const path of ['state', `job?${P}&id=x`, `file?${P}&id=x&name=y`]) expect((await w.ask(path, undefined, 'wrong')).status).toBe(401);
-    expect((await w.ask('job', { action: 'stop', project: project.id, id: 'x' }, 'wrong')).status).toBe(401);
+    expect((await w.ask('job', { action: 'stop', queen: queen.id, id: 'x' }, 'wrong')).status).toBe(401);
   });
 
-  it('lists the jobs the project started, the newest first, each with what it was started with and how it is', async () => {
+  it('lists the jobs the queen started, the newest first, each with what it was started with and how it is', async () => {
     const w = await paged();
     const first = await w.bridge.start({ run: { kind: 'command', argv: ['make', 'test'] } });
     await w.clock.advanceAsync(1_000);
@@ -89,13 +89,13 @@ describe('the page of a machine that sends work', () => {
 
   it('says what a running job last printed, and for a done one its message, where the time went and its files', async () => {
     const w = await paged();
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     await w.clock.advanceAsync(45_000);
     const running = await w.detail(job_id);
     expect(running).toMatchObject({ settled: false, result: null, view: { state: 'running' }, sent: { run: SUMMARISE, attempts: 3 } });
     expect(running.tail).toContain('reading notes');
-    expect(running.row.donor).toMatch(/^worker /);
+    expect(running.row.worker).toMatch(/^worker /);
 
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
     const done = await w.detail(job_id);
@@ -106,9 +106,9 @@ describe('the page of a machine that sends work', () => {
 
   it('says that the folder of a failed agent job is kept, and stops saying so when it goes, however often it is asked', async () => {
     const w = await paged({ script: { end: { kind: 'crash', at_ms: 1_000, error: 'out of memory' } } });
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    // The donor of this world keeps a folder for an hour.
+    // The worker of this world keeps a folder for an hour.
     await w.clock.advanceAsync(3_600_000 - 5_000);
     expect((await w.first()).jobs[0]).toMatchObject({ state: 'failed', summary: expect.stringMatching(/Its folder is kept on worker /) });
     expect((await w.detail(job_id)).view.summary).toMatch(/Its folder is kept on worker /);
@@ -118,7 +118,7 @@ describe('the page of a machine that sends work', () => {
 
   it('hands over a file of the result as bytes to save, never as something a browser would show', async () => {
     const w = await paged();
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
     const file = await w.ask(`file?${P}&id=${job_id}&name=blob.bin`);
@@ -130,8 +130,8 @@ describe('the page of a machine that sends work', () => {
   it('stops a job, and stopping it again answers the same', async () => {
     const w = await paged();
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    const first = await w.json<{ state: string }>('job', { action: 'stop', project: project.id, id: job_id });
-    const second = await w.json<{ state: string }>('job', { action: 'stop', project: project.id, id: job_id });
+    const first = await w.json<{ state: string }>('job', { action: 'stop', queen: queen.id, id: job_id });
+    const second = await w.json<{ state: string }>('job', { action: 'stop', queen: queen.id, id: job_id });
     expect(first.state).toBe('cancelled');
     expect(second.state).toBe('cancelled');
   });
@@ -139,7 +139,7 @@ describe('the page of a machine that sends work', () => {
   it('takes no change but a stop: a job is closed by who runs it, and one closed leaves the page', async () => {
     const w = await paged();
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    expect((await w.ask('job', { action: 'close', project: project.id, id: job_id })).status).toBe(400);
+    expect((await w.ask('job', { action: 'close', queen: queen.id, id: job_id })).status).toBe(400);
     expect((await w.first()).jobs).toHaveLength(1);
     await w.bridge.stop(job_id);
     await w.bridge.close(job_id);
@@ -147,13 +147,13 @@ describe('the page of a machine that sends work', () => {
     expect((await w.ask(`job?${P}&id=${job_id}`)).status).toBe(404);
   });
 
-  it('refuses a job that is not of this project, and a change that is no change', async () => {
+  it('refuses a job that is not of this queen, and a change that is no change', async () => {
     const w = await paged();
     expect((await w.ask(`job?${P}&id=nothing`)).status).toBe(404);
     expect((await w.ask('job')).status).toBe(400);
-    expect((await w.ask('job?project=another&id=x')).status).toBe(404);
-    expect((await w.ask('job', { action: 'stop', project: project.id, id: 'nothing' })).status).toBe(404);
-    expect((await w.ask('job', { action: 'delete', project: project.id, id: 'x' })).status).toBe(400);
+    expect((await w.ask('job?queen=another&id=x')).status).toBe(404);
+    expect((await w.ask('job', { action: 'stop', queen: queen.id, id: 'nothing' })).status).toBe(404);
+    expect((await w.ask('job', { action: 'delete', queen: queen.id, id: 'x' })).status).toBe(400);
     expect((await w.ask('elsewhere')).status).toBe(404);
   });
 
@@ -176,19 +176,19 @@ describe('the page of a machine that sends work', () => {
     expect(page.at('content').hidden).toBe(true);
   });
 
-  it('shows the machines that work for it, takes in those who joined, and why a project shows nothing', async () => {
+  it('shows the machines that work for it, takes in those who joined, and why a queen shows nothing', async () => {
     const w = await paged();
-    w.projects.push({ dir: '/home/me/app/.nectary', error: 'its key is gone' });
-    w.donor(donorA);
+    w.queens.push({ dir: '/home/me/app/.nectary', error: 'its key is gone' });
+    w.worker(workerA);
     await w.clock.advanceAsync(1_000);
-    const { projects } = await w.state();
+    const { queens } = await w.state();
     expect(w.joined).toEqual(['asked']);
-    expect(projects[0]).toMatchObject({ name: 'this machine', node: 'https://node.example:7443', donors: [{ donor: donorA.id, online: true, free_slots: 1, runs: 'runs commands, fake' }, { online: false, last_seen_ms: null }] });
-    expect(projects[1]).toMatchObject({ name: '/home/me/app', error: 'its key is gone', jobs: [] });
+    expect(queens[0]).toMatchObject({ name: 'this machine', node: 'https://node.example:7443', workers: [{ worker: workerA.id, online: true, free_slots: 1, runs: 'runs commands, fake' }, { online: false, last_seen_ms: null }] });
+    expect(queens[1]).toMatchObject({ name: '/home/me/app', error: 'its key is gone', jobs: [] });
     const page = await w.browser();
-    expect(page.at('donors-count').textContent).toBe('1 of 2 online');
-    expect(page.at('donors').textContent).toContain('✓ ready · 1 free slot');
-    expect(page.at('donors').textContent).toContain('· offline · never seen');
+    expect(page.at('workers-count').textContent).toBe('1 of 2 online');
+    expect(page.at('workers').textContent).toContain('✓ ready · 1 free slot');
+    expect(page.at('workers').textContent).toContain('· offline · never seen');
     expect(page.at('list').textContent).toContain('/home/me/appits key is gone');
     expect(page.at('node').textContent).toBe('through https://node.example:7443');
     expect(page.at('example').textContent).toContain('nectary jobs start -- ');
@@ -211,12 +211,12 @@ describe('the page of a machine that sends work', () => {
     await page.at('may-kimi').fire('change');
     await page.at('lend').fire('submit');
     const code = page.at('made').all().find((one) => one.tag === 'code')!.textContent;
-    expect(code).toMatch(/^curl -sSf https:\/\/node\.example:7443\/install \| sh -s -- nectary1\.[0-9a-f]{32} --host --agent kimi --any-command$/);
+    expect(code).toMatch(/^curl -sSf https:\/\/node\.example:7443\/install \| sh -s -- nectary2\.[0-9a-f]{32} --host --agent kimi --any-command$/);
     expect(page.at('made').textContent).toContain('a terminal of linux');
     expect(page.at('made').textContent).toContain('waiting for it to come in');
     // Opened again, the page has the line no more, but it says that one is out.
     expect((await w.browser()).at('out').textContent).toMatch(/^linux ◌ its line is good for 1h 0m more/);
-    w.given[0] = { id: w.given[0]!.id, name: 'linux', donor: 'ab12cd34ef56' };
+    w.given[0] = { id: w.given[0]!.id, name: 'linux', worker: 'ab12cd34ef56' };
     await page.refresh();
     expect(page.at('made').textContent).toContain('✓ linux is in');
     expect(page.at('out').textContent).toBe('');
@@ -224,15 +224,15 @@ describe('the page of a machine that sends work', () => {
 
   it('asked twice for the same line gives one, and one taken back twice is taken back; a name that is no name is refused', async () => {
     const w = await paged();
-    const give = { action: 'give', project: project.id, request: 'a'.repeat(32), name: 'linux' };
+    const give = { action: 'give', queen: queen.id, request: 'a'.repeat(32), name: 'linux' };
     const first = await w.json<{ id: string; code: string }>('line', give);
     expect(await w.json('line', give)).toEqual(first);
     expect((await w.first()).invitations).toHaveLength(1);
-    const back = { action: 'take_back', project: project.id, id: first.id };
+    const back = { action: 'take_back', queen: queen.id, id: first.id };
     for (let n = 0; n < 2; n += 1) expect((await w.ask('line', back)).status).toBe(200);
     expect((await w.first()).invitations).toEqual([]);
     expect((await w.ask('line', { ...give, name: "x'; rm -rf ~" })).status).toBe(400);
-    expect((await w.ask('line', { ...give, project: 'another' })).status).toBe(404);
+    expect((await w.ask('line', { ...give, queen: 'another' })).status).toBe(404);
     expect((await w.ask('line', give, 'wrong')).status).toBe(401);
   });
 
@@ -255,7 +255,7 @@ describe('the page of a machine that sends work', () => {
 
   it('in a browser: lists the jobs, shows the one chosen with its steps and files, and stops one that runs', async () => {
     const w = await paged();
-    w.donor(donorA);
+    w.worker(workerA);
     const done = await w.bridge.start({ run: SUMMARISE });
     await w.during(w.bridge.wait(done.job_id, 120_000), 120_000);
     const waiting = await w.bridge.start({ run: { kind: 'command', argv: ['make'] }, needs: { egress: ['example.org'] } });
@@ -298,7 +298,7 @@ describe('the page of a machine that sends work', () => {
 describe('the page of a queen in Spanish', () => {
   it('says all of it in Spanish, with her workers and her jobs, but for what others wrote', async () => {
     const w = await paged();
-    w.donor(donorA);
+    w.worker(workerA);
     const run = { ...SUMMARISE, instructions: 'xyzzy' };
     const done = await w.bridge.start({ run });
     await w.during(w.bridge.wait(done.job_id, 120_000), 120_000);
@@ -307,9 +307,9 @@ describe('the page of a queen in Spanish', () => {
     const page = await w.browser(browser);
     const english = () => englishIn(seenIn(page.whole).filter((text) => !['English', 'Summary written.'].includes(text)));
     expect(page.whole.lang).toBe('es');
-    expect(page.at('donors-count').textContent).toBe('1 de 2 en línea');
-    expect(page.at('donors').textContent).toContain('✓ listo · 1 hueco libre');
-    expect(page.at('donors').textContent).toContain('ejecuta comandos, fake');
+    expect(page.at('workers-count').textContent).toBe('1 de 2 en línea');
+    expect(page.at('workers').textContent).toContain('✓ listo · 1 hueco libre');
+    expect(page.at('workers').textContent).toContain('ejecuta comandos, fake');
     expect(page.at('count').textContent).toBe('2 guardados, 1 abierto');
     expect(page.at('summary').textContent).toMatch(/^◌ en cola En cola desde hace .*, y tal como están las cosas ningún worker conocido puede ejecutarlo: el worker \w+ no deja que un job llegue/);
     expect(page.at('detail').textContent).toContain('job de comando · 0 entradas · hasta 3 intentos');
@@ -354,11 +354,11 @@ describe('the page of a queen in Spanish', () => {
   it('hands the language that was chosen on to the page it leads to, which keeps it, and none when none was', async () => {
     const w = await paged();
     const tickets = new Tickets(w.clock, new SeededRandom(6));
-    const other = queenPage({ projects: { all: () => w.projects }, clock: w.clock, token: TOKEN, tickets });
+    const other = queenPage({ queens: { all: () => w.queens }, clock: w.clock, token: TOKEN, tickets });
     open.push(other);
     const url = await other.listen();
     const from = queenPage({
-      projects: { all: () => w.projects },
+      queens: { all: () => w.queens },
       clock: w.clock,
       token: TOKEN,
       tickets: w.tickets,

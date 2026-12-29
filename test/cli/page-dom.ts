@@ -179,7 +179,7 @@ export async function openPage(html: string, address: string, browser = new Brow
   const titled = page.all().find((one) => one.tag === 'title')!;
   // Only the node's page has it.
   const role = page.all().find((one) => one.id === 'add-role');
-  if (role !== undefined) role.value = 'donor';
+  if (role !== undefined) role.value = 'worker';
   const at = (id: string): El => page.all().find((one) => one.id === id)!;
   const { kept } = browser;
   const location: { href?: string; [part: string]: string | undefined } = { hash, pathname, origin, hostname, port, search };

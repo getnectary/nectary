@@ -4,10 +4,10 @@ import { NectaryError, seal, sha256Hex, utf8 } from '../../src/protocol/index.ts
 import { agentJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(57);
-const project = newKeyPair(keys);
-const donor = newKeyPair(keys);
+const queen = newKeyPair(keys);
+const worker = newKeyPair(keys);
 const other = newKeyPair(keys);
-const sealed = sealerFor(donor, other);
+const sealed = sealerFor(worker, other);
 
 const WALL_S = 300;
 /** `max_wall_s` plus one lease period: how long the node lets work hold a lease. */
@@ -25,21 +25,21 @@ function offer(): Offer {
     sandboxes: ['docker'],
     images: [],
     resources: {},
-    projects: [project.id],
+    queens: [queen.id],
     free_slots: 1,
   };
 }
 
 function setup(store = new MemoryStore(), clock = new VirtualClock(T0)) {
-  uploadNotes(store, project.id);
-  store.putBlob(project.id, outFile.sha256, outBytes);
+  uploadNotes(store, queen.id);
+  store.putBlob(queen.id, outFile.sha256, outBytes);
   return { store, clock, node: new Node(store, clock, new SeededRandom(11)) };
 }
 
 /** A job claimed by `holder`, with a beat that keeps one counter across node restarts. */
-function claimed(node: Node, attempts = 1, holder: TestKey = donor) {
-  const draft = agentJob(project, keys, { needs: { max_wall_s: WALL_S }, attempts });
-  const { sha256 } = node.jobs.submit(sealed('job', draft, project));
+function claimed(node: Node, attempts = 1, holder: TestKey = worker) {
+  const draft = agentJob(queen, keys, { needs: { max_wall_s: WALL_S }, attempts });
+  const { sha256 } = node.jobs.submit(sealed('job', draft, queen));
   const { lease_id } = node.leases.claim(holder.id, 'take', offer()).lease!;
   let counter = 0;
   const beat = (on: Node, phase: 'starting' | 'running' = 'running', tail = 'working') =>
@@ -57,7 +57,7 @@ function beatUntil(clock: VirtualClock, untilMs: number, beat: () => unknown): v
 }
 
 function stateOf(node: Node, jobId: string) {
-  return node.jobs.status(project.id, jobId).state;
+  return node.jobs.status(queen.id, jobId).state;
 }
 
 function errorOf(fn: () => unknown): NectaryError {
@@ -71,23 +71,23 @@ function errorOf(fn: () => unknown): NectaryError {
 }
 
 function result(job: { job_id: string; sha256: string }, seq = 0) {
-  return sealed('result', doneResult(donor, job, { files: [outFile], seq }), donor);
+  return sealed('result', doneResult(worker, job, { files: [outFile], seq }), worker);
 }
 
 describe('lease hold', () => {
-  it('ends a lease whose donor beats running forever, max_wall_s plus one lease period after its first running beat, not before', () => {
+  it('ends a lease whose worker beats running forever, max_wall_s plus one lease period after its first running beat, not before', () => {
     const { clock, node } = setup();
     const { job, beat } = claimed(node);
     clock.advance(5_000);
     beat(node);
     const startedAt = clock.nowMs();
-    expect(node.jobs.status(project.id, job.job_id).worker?.hold_until_ms).toBe(startedAt + HOLD_MS);
+    expect(node.jobs.status(queen.id, job.job_id).worker?.hold_until_ms).toBe(startedAt + HOLD_MS);
 
     beatUntil(clock, startedAt + HOLD_MS - 1, () => beat(node));
     expect(stateOf(node, job.job_id)).toBe('running');
     clock.advance(1);
     expect(stateOf(node, job.job_id)).toBe('lost');
-    expect(node.jobs.status(project.id, job.job_id).timeline.at(-1)).toMatchObject({ event: 'lease_expired_final' });
+    expect(node.jobs.status(queen.id, job.job_id).timeline.at(-1)).toMatchObject({ event: 'lease_expired_final' });
   });
 
   it('answers lease_expired to the next beat once the hold has ended the lease', () => {
@@ -98,7 +98,7 @@ describe('lease hold', () => {
     expect(errorOf(() => beat(node)).code).toBe('lease_expired');
   });
 
-  it('ends a lease whose donor beats starting forever at the same distance from the claim', () => {
+  it('ends a lease whose worker beats starting forever at the same distance from the claim', () => {
     const { clock, node } = setup();
     const { job, beat } = claimed(node);
     beatUntil(clock, T0 + HOLD_MS - 1, () => beat(node, 'starting'));
@@ -112,15 +112,15 @@ describe('lease hold', () => {
     const { job, lease_id } = claimed(node);
     clock.advance(1_000);
     const first = { counter: 1, progress: { phase: 'running' as const, tail: 'a' } };
-    const answer = node.leases.heartbeat(donor.id, lease_id, first);
+    const answer = node.leases.heartbeat(worker.id, lease_id, first);
     clock.advance(1_000);
-    expect(node.leases.heartbeat(donor.id, lease_id, first)).toEqual(answer);
-    node.leases.heartbeat(donor.id, lease_id, { counter: 2, progress: { phase: 'running', tail: 'b' } });
+    expect(node.leases.heartbeat(worker.id, lease_id, first)).toEqual(answer);
+    node.leases.heartbeat(worker.id, lease_id, { counter: 2, progress: { phase: 'running', tail: 'b' } });
     expect(store.getLease(lease_id)?.hold_until_ms).toBe(T0 + 1_000 + HOLD_MS);
-    expect(node.jobs.status(project.id, job.job_id).worker?.hold_until_ms).toBe(T0 + 1_000 + HOLD_MS);
+    expect(node.jobs.status(queen.id, job.job_id).worker?.hold_until_ms).toBe(T0 + 1_000 + HOLD_MS);
   });
 
-  it('loses the job, never requeues it, even with attempts left: overrun work is not handed to another donor', () => {
+  it('loses the job, never requeues it, even with attempts left: overrun work is not handed to another worker', () => {
     const { clock, node } = setup();
     const { job, beat } = claimed(node, 3);
     beat(node);
@@ -136,7 +136,7 @@ describe('lease hold', () => {
     node.leases.result(lease_id, result(job));
     // Only the idle lease's deadline: the hold went with the work.
     expect(clock.pending).toBe(1);
-    node.jobs.close(project.id, job.job_id);
+    node.jobs.close(queen.id, job.job_id);
     expect(clock.pending).toBe(0);
   });
 
@@ -144,12 +144,12 @@ describe('lease hold', () => {
     const { clock, node, store } = setup();
     const { job, lease_id, beat } = claimed(node);
     beat(node);
-    node.jobs.cancel(seal('cancel', { job_id: job.job_id, project: project.id }, project));
+    node.jobs.cancel(seal('cancel', { job_id: job.job_id, queen: queen.id }, queen));
     expect(store.getLease(lease_id)).toMatchObject({ status: 'ended', hold_until_ms: null });
     expect(clock.pending).toBe(0);
   });
 
-  it('never ends an idle lease: a donor keeping a done job is bound only by its heartbeats', () => {
+  it('never ends an idle lease: a worker keeping a done job is bound only by its heartbeats', () => {
     const { clock, node, store } = setup();
     const { job, lease_id, beat } = claimed(node);
     beat(node);
@@ -171,11 +171,11 @@ describe('lease hold', () => {
     node.jobs.followup(
       sealed(
         'followup',
-        { job_id: job.job_id, project: project.id, seq: 1, prev_result: first.sha256, expires_at_ms: T0 + 10 * HOLD_MS, instructions: 'again' },
-        project,
+        { job_id: job.job_id, queen: queen.id, seq: 1, prev_result: first.sha256, expires_at_ms: T0 + 10 * HOLD_MS, instructions: 'again' },
+        queen,
       ),
     );
-    expect(node.jobs.status(project.id, job.job_id).worker?.hold_until_ms).toBe(acceptedAt + HOLD_MS);
+    expect(node.jobs.status(queen.id, job.job_id).worker?.hold_until_ms).toBe(acceptedAt + HOLD_MS);
 
     clock.advance(BEAT_MS);
     beat(node);
@@ -208,7 +208,7 @@ describe('lease hold across a node restart', () => {
     const clock = new VirtualClock(before.clock.nowMs() + 10_000);
     const after = setup(store, clock).node;
     after.recover();
-    expect(after.jobs.status(project.id, job.job_id).worker?.hold_until_ms).toBe(T0 + HOLD_MS);
+    expect(after.jobs.status(queen.id, job.job_id).worker?.hold_until_ms).toBe(T0 + HOLD_MS);
     beatUntil(clock, T0 + HOLD_MS - 1, () => beat(after));
     expect(stateOf(after, job.job_id)).toBe('running');
     clock.advance(1);

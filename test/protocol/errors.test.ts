@@ -23,7 +23,7 @@ describe('error codes', () => {
         "not_found 404 stop",
         "state_conflict 409 stop",
         "lease_expired 409 stop",
-        "donor_lost 409 stop",
+        "worker_lost 409 stop",
         "hash_mismatch 422 retry",
         "missing_blobs 422 stop",
         "too_large 413 stop",

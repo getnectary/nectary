@@ -17,18 +17,18 @@ sealing and at least once are for both.
 ## Shape
 
 queen: the machine that sends work, by the key that signs it. worker: a machine that runs jobs, and decides for itself what they may
-do there. In code, in files on disk and in the fields of messages they keep the names `project` and `donor`; a person reads queen and
-worker.
+do there. The same two words are in the code, in files on disk and in the fields of messages. `project` and `donor`, the words before,
+are still taken from a person who types them and read from a disk (`src/cli/old-names.ts`), and nowhere else.
 
 ```
  queen (an agent or a person) ── MCP or CLI ──▶ bridge ── HTTPS ──▶ node ◀── HTTPS ── worker ──▶ the job
 ```
 
-- **Bridge** (`src/bridge`): next to the queen. Holds the queen's key (`project.key`), signs and seals jobs, checks results.
+- **Bridge** (`src/bridge`): next to the queen. Holds the queen's key (`queen.key`), signs and seals jobs, checks results.
 - **Queen's service** (`src/queen`): one for each machine that sends work, started by the first command that needs it. It has the
   bridge of each queen's key there and the page of its jobs; `nectary bridge`, `nectary jobs` and `nectary top` are its clients.
 - **Node** (`src/node`): keeps jobs and results and hands them on. Holds nobody's private key and cannot read a job.
-- **Worker** (`src/donor`): asks for work, checks the signature and its own policy, runs the job, signs the result.
+- **Worker** (`src/worker`): asks for work, checks the signature and its own policy, runs the job, signs the result.
 - **Protocol** (`src/protocol`): the contract between them: messages, error codes, the table of job states, sealing.
 - **Pages** (`src/cli/*-page.html`): of the node, which is the one panel, of a queen and of a worker. `face.css` and `face.js` are what they share, and
   `look.ts` is the same face in a terminal; what is piped stays bare text.

@@ -27,7 +27,8 @@ export interface Place {
   running: string;
 }
 
-export function placeIn(home: string, name: 'queen' | 'donor'): Place {
+/** `donor`: the folder of a worker of an older Nectary, for as long as that worker runs. */
+export function placeIn(home: string, name: 'queen' | 'worker' | 'donor'): Place {
   const dir = join(home, name);
   const usual = join(dir, 'socket');
   // Room for the name it has while it is made.

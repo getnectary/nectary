@@ -1,5 +1,5 @@
 // `node test/drift/contained-drift.ts <claude|codex|kimi> --image <name@sha256:...>`: runs the real CLI
-// that the image carries in a container, as a donor does, on a turn and a follow-up, and checks that it
+// that the image carries in a container, as a worker does, on a turn and a follow-up, and checks that it
 // still works with its credential outside. The provider is a scripted one on 127.0.0.1: no account, no
 // cost. Outside `pnpm check`: it needs Docker and the image. Exits 1 saying what changed.
 
@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ANY_COMMAND, ClaudeAdapter, CodexAdapter, DiskWorkspaces, DockerRunner, KimiAdapter, parsePolicy, type AgentAdapter, type DiskWorkspace } from '../../src/donor/index.ts';
+import { ANY_COMMAND, ClaudeAdapter, CodexAdapter, DiskWorkspaces, DockerRunner, KimiAdapter, parsePolicy, type AgentAdapter, type DiskWorkspace } from '../../src/worker/index.ts';
 import { JobSchema } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
@@ -66,7 +66,7 @@ function adapter(): AgentAdapter {
   const home = '/nonexistent';
   if (name === 'claude') return new ClaudeAdapter({ home, env: { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: provider } });
   if (name === 'kimi') return new KimiAdapter({ home, env: { KIMI_MODEL_NAME: 'scripted', KIMI_MODEL_API_KEY: KEY, KIMI_MODEL_BASE_URL: `${provider}/v1` } });
-  // Its provider is not the donor's to choose: only here is it another.
+  // Its provider is not the worker's to choose: only here is it another.
   const codex = new CodexAdapter({ home, env: { CODEX_API_KEY: KEY } });
   const contained = codex.contained();
   if (typeof contained === 'string') throw new Error(contained);
@@ -74,9 +74,9 @@ function adapter(): AgentAdapter {
 }
 
 const keys = new SeededRandom(59);
-const project = newKeyPair(keys);
+const queen = newKeyPair(keys);
 const policy = parsePolicy({
-  projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'], agent_tools: [ANY_COMMAND] } },
+  queens: { [queen.id]: { kinds: ['agent'], sandboxes: ['docker'], agent_tools: [ANY_COMMAND] } },
   adapters: [name],
   agent_images: { [name]: [values.image] },
   resources: { cpu: 2, memory_mb: 2048 },
@@ -90,12 +90,12 @@ const problems: string[] = [];
 try {
   const runner = new DockerRunner({ clock: systemClock, random: systemRandom, root, policy: () => policy, adapters: [adapter()] });
   const spaces = new DiskWorkspaces({ root, blobs: () => Promise.reject(new Error('no inputs here')), random: systemRandom });
-  const job = JobSchema.parse(agentJob(project, keys, { run: { kind: 'agent', instructions: 'Answer.', adapters: [name] }, inputs: [] }));
+  const job = JobSchema.parse(agentJob(queen, keys, { run: { kind: 'agent', instructions: 'Answer.', adapters: [name] }, inputs: [] }));
   const space = spaces.create(job.job_id) as DiskWorkspace;
   for (const more of [undefined, 'Answer again.']) {
     const label = more === undefined ? 'turn' : 'follow-up';
     let output = '';
-    const followup = more === undefined ? undefined : { job_id: job.job_id, project: project.id, seq: 1, prev_result: 'a'.repeat(64), instructions: more, expires_at_ms: job.expires_at_ms };
+    const followup = more === undefined ? undefined : { job_id: job.job_id, queen: queen.id, seq: 1, prev_result: 'a'.repeat(64), instructions: more, expires_at_ms: job.expires_at_ms };
     const handle = runner.run(job, space, (text) => (output += text), followup);
     const late = systemClock.after(60_000, () => handle.stop());
     const outcome = await handle.outcome;
@@ -104,7 +104,7 @@ try {
     if (outcome.kind !== 'exited' || outcome.code !== 0 || !outcome.message.includes(SAID)) problems.push(`the ${label} did not end done with the provider's answer`);
   }
   if (asked.length < 2) problems.push(`the provider was asked ${asked.length} times, not once per turn`);
-  if (asked.some(({ key }) => !key.endsWith(KEY))) problems.push('a request reached the provider without the donor\'s key');
+  if (asked.some(({ key }) => !key.endsWith(KEY))) problems.push('a request reached the provider without the worker\'s key');
 } catch (thrown) {
   problems.push(`the script itself failed: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
 } finally {

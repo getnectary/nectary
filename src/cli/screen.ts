@@ -139,7 +139,7 @@ export interface Live {
 export function openLive(clock: Clock, plain: boolean): Live {
   const live = process.stdout.isTTY === true && !plain;
   let screen: Screen | null = null;
-  // A reader of the log that goes away must not take the node or the donor with it.
+  // A reader of the log that goes away must not take the node or the worker with it.
   process.stdout.on('error', () => undefined);
   const stop = (): void => screen?.stop();
   return {

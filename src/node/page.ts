@@ -1,5 +1,5 @@
 // The node's second listener: a page for whoever runs it, and the JSON behind that page. On loopback only,
-// apart from the listener donors and bridges use, so that a fault here is not one on the internet. The commands
+// apart from the listener workers and bridges use, so that a fault here is not one on the internet. The commands
 // speak to the node through it. The same page, open to a network and with a password, is front-page.ts. In a container
 // it may listen on all of the container's own network, to be published on the loopback of the machine: the rest holds.
 //
@@ -23,7 +23,7 @@ export const BODY_MS = 10_000;
 export const MAX_CONNECTIONS = 50;
 
 /** `name`: what a key that is let in is called from now on, if it has no name and no other key has that one. */
-const ChangeSchema = z.object({ action: z.enum(['let_in', 'block']), role: z.enum(['project', 'donor']), key: z.custom<KeyId>(isKeyId, 'not a key id'), name: z.string().regex(NAME).optional() });
+const ChangeSchema = z.object({ action: z.enum(['let_in', 'block']), role: z.enum(['queen', 'worker']), key: z.custom<KeyId>(isKeyId, 'not a key id'), name: z.string().regex(NAME).optional() });
 /** Lets a key in, or takes it out. */
 export type KeyChange = z.infer<typeof ChangeSchema>;
 
@@ -38,11 +38,11 @@ const InviteSchema = z.discriminatedUnion('action', [
       for_ms: z.number().int().min(1).max(MAX_INVITATION_MS),
       name: z.string().regex(NAME).optional(),
     })
-    // One asked for a donor must not come out as one that lets a project in.
+    // One asked for a worker must not come out as one that lets a queen in.
     .strict(),
   z.object({ action: z.literal('take_back'), id: z.string().regex(/^[0-9a-f]{64}$/) }),
 ]);
-/** Gives an invitation that lets a project in, or takes back any that is not used yet. */
+/** Gives an invitation that lets a queen in, or takes back any that is not used yet. */
 export type InvitationChange = z.infer<typeof InviteSchema>;
 
 const AddressSchema = z.object({ url: z.string().min(1).max(300) }).strict();

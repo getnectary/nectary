@@ -1,30 +1,30 @@
 // The keys the node works for now. Its operator may take one out while the node runs, so everything
-// that hands out work or speaks of a donor asks here each time.
+// that hands out work or speaks of a worker asks here each time.
 
 import type { KeyId } from '../protocol/index.ts';
 
-export type Role = 'project' | 'donor';
+export type Role = 'queen' | 'worker';
 
 export interface Admitted {
-  projects: KeyId[];
-  donors: KeyId[];
+  queens: KeyId[];
+  workers: KeyId[];
   /** What whoever runs the node calls some of them. */
   names?: Record<KeyId, string>;
 }
 
 export class Admission {
   /** Null: nobody said, so every key is in. The server in front still checks each call. */
-  private now: { projects: Set<KeyId>; donors: Set<KeyId> } | null = null;
+  private now: { queens: Set<KeyId>; workers: Set<KeyId> } | null = null;
 
   set(admitted: Admitted): void {
-    this.now = { projects: new Set(admitted.projects), donors: new Set(admitted.donors) };
+    this.now = { queens: new Set(admitted.queens), workers: new Set(admitted.workers) };
   }
 
-  project(key: KeyId): boolean {
-    return this.now?.projects.has(key) ?? true;
+  queen(key: KeyId): boolean {
+    return this.now?.queens.has(key) ?? true;
   }
 
-  donor(key: KeyId): boolean {
-    return this.now?.donors.has(key) ?? true;
+  worker(key: KeyId): boolean {
+    return this.now?.workers.has(key) ?? true;
   }
 }

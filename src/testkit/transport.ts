@@ -1,11 +1,11 @@
-// A network that misbehaves on purpose, between bridge or donor and the node. From a seed it drops
+// A network that misbehaves on purpose, between bridge or worker and the node. From a seed it drops
 // requests, drops replies after the node applied the call, holds a request so a later one reaches
 // the node first, delays replies, and delivers a request twice. Same seed, same faults, every run.
 
 import type { Envelope, KeyId } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import { NoReply, type NodeLink } from '../donor/index.ts';
-import type { ProjectLink } from '../bridge/index.ts';
+import { NoReply, type NodeLink } from '../worker/index.ts';
+import type { QueenLink } from '../bridge/index.ts';
 import type { Arriving, Beat, Body, ClaimReply, FollowupAnswer, HeartbeatAnswer, JobStatus, NodeEvent, Offer, ResultAnswer, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 import { SeededRandom } from './seeded-random.ts';
 
@@ -65,21 +65,21 @@ export class Transport {
     this.random = new SeededRandom(seed);
   }
 
-  /** A donor's link to the node, through this network. */
-  donor(inner: NodeLink, side = 'donor'): NodeLink {
+  /** A worker's link to the node, through this network. */
+  worker(inner: NodeLink, side = 'worker'): NodeLink {
     const cross = <T>(call: string, fn: () => Promise<T>) => this.cross(side, call, fn);
     return {
       claim: (claimId: string, offer: Offer, waitMs?: number, cut?: AbortSignal): Promise<ClaimReply> => cross('claim', () => inner.claim(claimId, offer, waitMs, cut)),
       heartbeat: (leaseId: string, beat: Beat): Promise<HeartbeatAnswer> => cross('heartbeat', () => inner.heartbeat(leaseId, beat)),
-      putBlob: (project: KeyId, sha256: string, body: Body): Promise<void> =>
-        cross('putBlob', () => inner.putBlob(project, sha256, body)),
-      getBlob: (project: KeyId, sha256: string): Promise<Arriving> => cross('getBlob', () => inner.getBlob(project, sha256)),
+      putBlob: (queen: KeyId, sha256: string, body: Body): Promise<void> =>
+        cross('putBlob', () => inner.putBlob(queen, sha256, body)),
+      getBlob: (queen: KeyId, sha256: string): Promise<Arriving> => cross('getBlob', () => inner.getBlob(queen, sha256)),
       result: (leaseId: string, envelope: Envelope): Promise<ResultAnswer> => cross('result', () => inner.result(leaseId, envelope)),
     };
   }
 
-  /** A project's link to the node, through this network. */
-  project(inner: ProjectLink, side = 'bridge'): ProjectLink {
+  /** A queen's link to the node, through this network. */
+  queen(inner: QueenLink, side = 'bridge'): QueenLink {
     const cross = <T>(call: string, fn: () => Promise<T>) => this.cross(side, call, fn);
     return {
       submit: (job: Envelope): Promise<SubmitAnswer> => cross('submit', () => inner.submit(job)),

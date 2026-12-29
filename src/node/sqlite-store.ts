@@ -15,7 +15,7 @@ import { joined, PIECE_BYTES, piecesOf, type Pieces } from './blob.ts';
 import type {
   BlobWriter,
   ClaimRecord,
-  DonorRecord,
+  WorkerRecord,
   FollowupRecord,
   JobRecord,
   LeaseRecord,
@@ -28,50 +28,59 @@ import type {
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS jobs (
-    project TEXT NOT NULL, job_id TEXT NOT NULL, data TEXT NOT NULL,
-    PRIMARY KEY (project, job_id));
-  CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs (project, json_extract(data, '$.state'));
+    queen TEXT NOT NULL, job_id TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (queen, job_id));
+  CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs (queen, json_extract(data, '$.state'));
   CREATE TABLE IF NOT EXISTS leases (
-    lease_id TEXT PRIMARY KEY, project TEXT NOT NULL, job_id TEXT NOT NULL,
-    donor TEXT NOT NULL, claim_id TEXT NOT NULL, data TEXT NOT NULL);
-  CREATE INDEX IF NOT EXISTS leases_by_job ON leases (project, job_id);
-  CREATE INDEX IF NOT EXISTS leases_by_claim ON leases (donor, claim_id);
+    lease_id TEXT PRIMARY KEY, queen TEXT NOT NULL, job_id TEXT NOT NULL,
+    worker TEXT NOT NULL, claim_id TEXT NOT NULL, data TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS leases_by_job ON leases (queen, job_id);
+  CREATE INDEX IF NOT EXISTS leases_by_claim ON leases (worker, claim_id);
   CREATE TABLE IF NOT EXISTS claims (
-    donor TEXT NOT NULL, claim_id TEXT NOT NULL, data TEXT NOT NULL, at_ms INTEGER NOT NULL,
-    PRIMARY KEY (donor, claim_id));
+    worker TEXT NOT NULL, claim_id TEXT NOT NULL, data TEXT NOT NULL, at_ms INTEGER NOT NULL,
+    PRIMARY KEY (worker, claim_id));
   CREATE INDEX IF NOT EXISTS claims_by_time ON claims (at_ms);
   CREATE TABLE IF NOT EXISTS results (
-    lease_id TEXT NOT NULL, seq INTEGER NOT NULL, project TEXT NOT NULL, job_id TEXT NOT NULL,
+    lease_id TEXT NOT NULL, seq INTEGER NOT NULL, queen TEXT NOT NULL, job_id TEXT NOT NULL,
     data TEXT NOT NULL, PRIMARY KEY (lease_id, seq));
-  CREATE INDEX IF NOT EXISTS results_by_job ON results (project, job_id);
+  CREATE INDEX IF NOT EXISTS results_by_job ON results (queen, job_id);
   CREATE TABLE IF NOT EXISTS followups (
-    project TEXT NOT NULL, job_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL,
-    PRIMARY KEY (project, job_id, seq));
+    queen TEXT NOT NULL, job_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (queen, job_id, seq));
   CREATE TABLE IF NOT EXISTS stored_blobs (
-    project TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, body INTEGER NOT NULL UNIQUE,
-    PRIMARY KEY (project, sha256));
+    queen TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, body INTEGER NOT NULL UNIQUE,
+    PRIMARY KEY (queen, sha256));
   CREATE TABLE IF NOT EXISTS blob_pieces (
     body INTEGER NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL,
     PRIMARY KEY (body, n));
   CREATE TABLE IF NOT EXISTS uploads (
-    project TEXT NOT NULL, sha256 TEXT NOT NULL, donor TEXT NOT NULL,
-    PRIMARY KEY (project, sha256));
-  CREATE TABLE IF NOT EXISTS donors (donor TEXT PRIMARY KEY, data TEXT NOT NULL);
+    queen TEXT NOT NULL, sha256 TEXT NOT NULL, worker TEXT NOT NULL,
+    PRIMARY KEY (queen, sha256));
+  CREATE TABLE IF NOT EXISTS workers (worker TEXT PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS events (
-    project TEXT NOT NULL, cursor INTEGER NOT NULL, data TEXT NOT NULL,
-    PRIMARY KEY (project, cursor));
+    queen TEXT NOT NULL, cursor INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (queen, cursor));
 `;
 
 /** Bumped when the tables change; a file of another version is refused, never guessed at. */
-export const SQLITE_SCHEMA_VERSION = '2';
+export const SQLITE_SCHEMA_VERSION = '3';
 
 type Row = Record<string, unknown>;
+
+/** The columns and fields of versions 1 and 2, and what they are called since. */
+const WORDS: Record<string, string> = { project: 'queen', projects: 'queens', donor: 'worker', donors: 'workers' };
+
+function renamed(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(renamed);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([name, one]) => [WORDS[name] ?? name, renamed(one)]));
+}
 
 export class SqliteStore implements Store {
   private readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
   private inTransaction = false;
-  private readonly listeners: ((project: KeyId) => void)[] = [];
+  private readonly listeners: ((queen: KeyId) => void)[] = [];
   private unannounced = new Set<KeyId>();
   /** Names the pieces of the next blob. */
   private nextBody: number;
@@ -86,31 +95,59 @@ export class SqliteStore implements Store {
     }
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
-    this.db.exec(SCHEMA);
-    const version = this.row('SELECT value FROM meta WHERE name = ?', 'schema');
-    if (version === undefined) this.run('INSERT INTO meta (name, value) VALUES (?, ?)', 'schema', SQLITE_SCHEMA_VERSION);
-    else if (version.value === '1') this.splitBlobs();
-    else if (version.value !== SQLITE_SCHEMA_VERSION) {
-      throw new NectaryError('internal', `${path} has store schema ${String(version.value)}, this node knows ${SQLITE_SCHEMA_VERSION}`);
+    const version = this.version();
+    if (version !== null && !['1', '2', SQLITE_SCHEMA_VERSION].includes(version)) {
+      throw new NectaryError('internal', `${path} has store schema ${version}, this node knows ${SQLITE_SCHEMA_VERSION}`);
     }
+    // All of it or none: a node stopped half way finds the file as it was.
+    this.whole(() => {
+      if (version === '1' || version === '2') this.renameWords();
+      this.db.exec(SCHEMA);
+      if (version === '1') this.splitBlobs();
+      this.run('INSERT INTO meta (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', 'schema', SQLITE_SCHEMA_VERSION);
+    });
     // Pieces of uploads the last run of the node did not see the end of.
     this.run('DELETE FROM blob_pieces WHERE body NOT IN (SELECT body FROM stored_blobs)');
     this.nextBody = 1 + Number(this.row('SELECT COALESCE(MAX(body), 0) AS last FROM stored_blobs')?.last ?? 0);
   }
 
+  /** Null for a file just made. */
+  private version(): string | null {
+    if (this.row("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'") === undefined) return null;
+    const row = this.row('SELECT value FROM meta WHERE name = ?', 'schema');
+    return row === undefined ? null : String(row.value);
+  }
+
+  /** To version 3, where the tables, their columns and the records say `queen` and `worker`. */
+  private renameWords(): void {
+    const tables = this.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((row) => String(row.name));
+    for (const table of tables) {
+      const columns = this.rows(`PRAGMA table_info("${table}")`).map((row) => String(row.name));
+      for (const column of columns) {
+        const now = WORDS[column];
+        if (now !== undefined) this.db.exec(`ALTER TABLE "${table}" RENAME COLUMN "${column}" TO "${now}"`);
+      }
+      if (columns.includes('data')) {
+        const update = this.db.prepare(`UPDATE "${table}" SET data = ? WHERE rowid = ?`);
+        for (const row of this.rows(`SELECT rowid AS at FROM "${table}"`)) {
+          const { data } = this.db.prepare(`SELECT data FROM "${table}" WHERE rowid = ?`).get(Number(row.at)) as Row;
+          update.run(JSON.stringify(renamed(JSON.parse(String(data)))), Number(row.at));
+        }
+      }
+    }
+    if (tables.includes('donors')) this.db.exec('ALTER TABLE donors RENAME TO workers');
+  }
+
   /** From version 1, where a blob was one row. */
   private splitBlobs(): void {
-    this.transaction(() => {
-      this.db.exec(`
-        INSERT INTO stored_blobs (project, sha256, size, body) SELECT project, sha256, LENGTH(bytes), rowid FROM blobs;
-        WITH RECURSIVE part (body, n, size) AS (
-          SELECT rowid, 0, LENGTH(bytes) FROM blobs WHERE LENGTH(bytes) > 0
-          UNION ALL SELECT body, n + 1, size FROM part WHERE (n + 1) * ${PIECE_BYTES} < size)
-        INSERT INTO blob_pieces (body, n, bytes)
-          SELECT part.body, part.n, substr(blobs.bytes, 1 + part.n * ${PIECE_BYTES}, ${PIECE_BYTES}) FROM part JOIN blobs ON blobs.rowid = part.body;
-        DROP TABLE blobs;`);
-      this.run('UPDATE meta SET value = ? WHERE name = ?', SQLITE_SCHEMA_VERSION, 'schema');
-    });
+    this.db.exec(`
+      INSERT INTO stored_blobs (queen, sha256, size, body) SELECT queen, sha256, LENGTH(bytes), rowid FROM blobs;
+      WITH RECURSIVE part (body, n, size) AS (
+        SELECT rowid, 0, LENGTH(bytes) FROM blobs WHERE LENGTH(bytes) > 0
+        UNION ALL SELECT body, n + 1, size FROM part WHERE (n + 1) * ${PIECE_BYTES} < size)
+      INSERT INTO blob_pieces (body, n, bytes)
+        SELECT part.body, part.n, substr(blobs.bytes, 1 + part.n * ${PIECE_BYTES}, ${PIECE_BYTES}) FROM part JOIN blobs ON blobs.rowid = part.body;
+      DROP TABLE blobs;`);
   }
 
   close(): void {
@@ -118,6 +155,10 @@ export class SqliteStore implements Store {
   }
 
   transaction<T>(fn: () => T): T {
+    return this.whole(fn);
+  }
+
+  private whole<T>(fn: () => T): T {
     if (this.inTransaction) return fn();
     this.db.exec('BEGIN IMMEDIATE');
     this.inTransaction = true;
@@ -132,65 +173,65 @@ export class SqliteStore implements Store {
       throw error;
     } finally {
       this.inTransaction = false;
-      const projects = [...this.unannounced];
+      const queens = [...this.unannounced];
       this.unannounced = new Set();
-      if (committed) for (const project of projects) this.announce(project);
+      if (committed) for (const queen of queens) this.announce(queen);
     }
   }
 
-  onEvents(listener: (project: KeyId) => void): void {
+  onEvents(listener: (queen: KeyId) => void): void {
     this.listeners.push(listener);
   }
 
-  private announce(project: KeyId): void {
-    for (const listener of this.listeners) listener(project);
+  private announce(queen: KeyId): void {
+    for (const listener of this.listeners) listener(queen);
   }
 
   // ---- jobs ------------------------------------------------------------------------------------
 
   putJob(job: JobRecord): void {
     this.run(
-      'INSERT INTO jobs (project, job_id, data) VALUES (?, ?, ?) ON CONFLICT (project, job_id) DO UPDATE SET data = excluded.data',
-      job.project,
+      'INSERT INTO jobs (queen, job_id, data) VALUES (?, ?, ?) ON CONFLICT (queen, job_id) DO UPDATE SET data = excluded.data',
+      job.queen,
       job.job_id,
       JSON.stringify(job),
     );
   }
 
-  getJob(project: KeyId, jobId: string): JobRecord | null {
-    return this.one<JobRecord>('SELECT data FROM jobs WHERE project = ? AND job_id = ?', project, jobId);
+  getJob(queen: KeyId, jobId: string): JobRecord | null {
+    return this.one<JobRecord>('SELECT data FROM jobs WHERE queen = ? AND job_id = ?', queen, jobId);
   }
 
-  listJobs(project: KeyId, states?: readonly JobState[]): JobRecord[] {
+  listJobs(queen: KeyId, states?: readonly JobState[]): JobRecord[] {
     if (states !== undefined) {
       const marks = states.map(() => '?').join(', ');
-      return this.many<JobRecord>(`SELECT data FROM jobs WHERE project = ? AND json_extract(data, '$.state') IN (${marks}) ORDER BY rowid`, project, ...states);
+      return this.many<JobRecord>(`SELECT data FROM jobs WHERE queen = ? AND json_extract(data, '$.state') IN (${marks}) ORDER BY rowid`, queen, ...states);
     }
-    return this.many<JobRecord>('SELECT data FROM jobs WHERE project = ? ORDER BY rowid', project);
+    return this.many<JobRecord>('SELECT data FROM jobs WHERE queen = ? ORDER BY rowid', queen);
   }
 
-  countJobs(project: KeyId, states?: readonly JobState[]): number {
-    if (states === undefined) return Number(this.row('SELECT COUNT(*) AS jobs FROM jobs WHERE project = ?', project)?.jobs ?? 0);
+  countJobs(queen: KeyId, states?: readonly JobState[]): number {
+    if (states === undefined) return Number(this.row('SELECT COUNT(*) AS jobs FROM jobs WHERE queen = ?', queen)?.jobs ?? 0);
     const marks = states.map(() => '?').join(', ');
-    return Number(this.row(`SELECT COUNT(*) AS jobs FROM jobs WHERE project = ? AND json_extract(data, '$.state') IN (${marks})`, project, ...states)?.jobs ?? 0);
+    return Number(this.row(`SELECT COUNT(*) AS jobs FROM jobs WHERE queen = ? AND json_extract(data, '$.state') IN (${marks})`, queen, ...states)?.jobs ?? 0);
   }
 
-  listProjects(): KeyId[] {
-    return this.rows('SELECT project FROM jobs GROUP BY project ORDER BY MIN(rowid)').map((row) => String(row.project));
+  listQueens(): KeyId[] {
+    return this.rows('SELECT queen FROM jobs GROUP BY queen ORDER BY MIN(rowid)').map((row) => String(row.queen));
   }
 
-  deleteJob(project: KeyId, jobId: string): void {
+  deleteJob(queen: KeyId, jobId: string): void {
     this.transaction(() => {
-      this.run('DELETE FROM jobs WHERE project = ? AND job_id = ?', project, jobId);
-      this.run('DELETE FROM leases WHERE project = ? AND job_id = ?', project, jobId);
-      this.run('DELETE FROM results WHERE project = ? AND job_id = ?', project, jobId);
-      this.run('DELETE FROM followups WHERE project = ? AND job_id = ?', project, jobId);
+      this.run('DELETE FROM jobs WHERE queen = ? AND job_id = ?', queen, jobId);
+      this.run('DELETE FROM leases WHERE queen = ? AND job_id = ?', queen, jobId);
+      this.run('DELETE FROM results WHERE queen = ? AND job_id = ?', queen, jobId);
+      this.run('DELETE FROM followups WHERE queen = ? AND job_id = ?', queen, jobId);
       this.run(
-        `DELETE FROM events WHERE project = ? AND json_extract(data, '$.job_id') = ?
-           AND cursor < (SELECT MAX(cursor) FROM events WHERE project = ?)`,
-        project,
+        `DELETE FROM events WHERE queen = ? AND json_extract(data, '$.job_id') = ?
+           AND cursor < (SELECT MAX(cursor) FROM events WHERE queen = ?)`,
+        queen,
         jobId,
-        project,
+        queen,
       );
     });
   }
@@ -199,13 +240,13 @@ export class SqliteStore implements Store {
 
   putLease(lease: LeaseRecord): void {
     this.run(
-      `INSERT INTO leases (lease_id, project, job_id, donor, claim_id, data) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (lease_id) DO UPDATE SET project = excluded.project, job_id = excluded.job_id,
-         donor = excluded.donor, claim_id = excluded.claim_id, data = excluded.data`,
+      `INSERT INTO leases (lease_id, queen, job_id, worker, claim_id, data) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (lease_id) DO UPDATE SET queen = excluded.queen, job_id = excluded.job_id,
+         worker = excluded.worker, claim_id = excluded.claim_id, data = excluded.data`,
       lease.lease_id,
-      lease.project,
+      lease.queen,
       lease.job_id,
-      lease.donor,
+      lease.worker,
       lease.claim_id,
       JSON.stringify(lease),
     );
@@ -215,27 +256,27 @@ export class SqliteStore implements Store {
     return this.one<LeaseRecord>('SELECT data FROM leases WHERE lease_id = ?', leaseId);
   }
 
-  findLeaseByClaim(donor: KeyId, claimId: string): LeaseRecord | null {
-    return this.one<LeaseRecord>('SELECT data FROM leases WHERE donor = ? AND claim_id = ? ORDER BY rowid LIMIT 1', donor, claimId);
+  findLeaseByClaim(worker: KeyId, claimId: string): LeaseRecord | null {
+    return this.one<LeaseRecord>('SELECT data FROM leases WHERE worker = ? AND claim_id = ? ORDER BY rowid LIMIT 1', worker, claimId);
   }
 
-  listLeases(project: KeyId, jobId: string): LeaseRecord[] {
-    return this.many<LeaseRecord>('SELECT data FROM leases WHERE project = ? AND job_id = ? ORDER BY rowid', project, jobId);
+  listLeases(queen: KeyId, jobId: string): LeaseRecord[] {
+    return this.many<LeaseRecord>('SELECT data FROM leases WHERE queen = ? AND job_id = ? ORDER BY rowid', queen, jobId);
   }
 
   putClaim(claim: ClaimRecord): ClaimRecord {
     this.run(
-      'INSERT INTO claims (donor, claim_id, data, at_ms) VALUES (?, ?, ?, ?) ON CONFLICT (donor, claim_id) DO NOTHING',
-      claim.donor,
+      'INSERT INTO claims (worker, claim_id, data, at_ms) VALUES (?, ?, ?, ?) ON CONFLICT (worker, claim_id) DO NOTHING',
+      claim.worker,
       claim.claim_id,
       JSON.stringify(claim),
       claim.at_ms,
     );
-    return this.getClaim(claim.donor, claim.claim_id)!;
+    return this.getClaim(claim.worker, claim.claim_id)!;
   }
 
-  getClaim(donor: KeyId, claimId: string): ClaimRecord | null {
-    return this.one<ClaimRecord>('SELECT data FROM claims WHERE donor = ? AND claim_id = ?', donor, claimId);
+  getClaim(worker: KeyId, claimId: string): ClaimRecord | null {
+    return this.one<ClaimRecord>('SELECT data FROM claims WHERE worker = ? AND claim_id = ?', worker, claimId);
   }
 
   pruneClaims(beforeMs: number): void {
@@ -246,60 +287,60 @@ export class SqliteStore implements Store {
 
   putResult(result: ResultRecord): ResultRecord {
     this.run(
-      'INSERT INTO results (lease_id, seq, project, job_id, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (lease_id, seq) DO NOTHING',
+      'INSERT INTO results (lease_id, seq, queen, job_id, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT (lease_id, seq) DO NOTHING',
       result.lease_id,
       result.seq,
-      result.project,
+      result.queen,
       result.job_id,
       JSON.stringify(result),
     );
     return this.one<ResultRecord>('SELECT data FROM results WHERE lease_id = ? AND seq = ?', result.lease_id, result.seq)!;
   }
 
-  listResults(project: KeyId, jobId: string): ResultRecord[] {
-    return this.many<ResultRecord>('SELECT data FROM results WHERE project = ? AND job_id = ? ORDER BY rowid', project, jobId);
+  listResults(queen: KeyId, jobId: string): ResultRecord[] {
+    return this.many<ResultRecord>('SELECT data FROM results WHERE queen = ? AND job_id = ? ORDER BY rowid', queen, jobId);
   }
 
-  deleteResults(project: KeyId, jobId: string): void {
-    this.run('DELETE FROM results WHERE project = ? AND job_id = ?', project, jobId);
+  deleteResults(queen: KeyId, jobId: string): void {
+    this.run('DELETE FROM results WHERE queen = ? AND job_id = ?', queen, jobId);
   }
 
   putFollowup(followup: FollowupRecord): FollowupRecord {
     this.run(
-      'INSERT INTO followups (project, job_id, seq, data) VALUES (?, ?, ?, ?) ON CONFLICT (project, job_id, seq) DO NOTHING',
-      followup.project,
+      'INSERT INTO followups (queen, job_id, seq, data) VALUES (?, ?, ?, ?) ON CONFLICT (queen, job_id, seq) DO NOTHING',
+      followup.queen,
       followup.job_id,
       followup.seq,
       JSON.stringify(followup),
     );
     return this.one<FollowupRecord>(
-      'SELECT data FROM followups WHERE project = ? AND job_id = ? AND seq = ?',
-      followup.project,
+      'SELECT data FROM followups WHERE queen = ? AND job_id = ? AND seq = ?',
+      followup.queen,
       followup.job_id,
       followup.seq,
     )!;
   }
 
-  listFollowups(project: KeyId, jobId: string): FollowupRecord[] {
-    return this.many<FollowupRecord>('SELECT data FROM followups WHERE project = ? AND job_id = ? ORDER BY seq', project, jobId);
+  listFollowups(queen: KeyId, jobId: string): FollowupRecord[] {
+    return this.many<FollowupRecord>('SELECT data FROM followups WHERE queen = ? AND job_id = ? ORDER BY seq', queen, jobId);
   }
 
   // ---- blobs -----------------------------------------------------------------------------------
 
-  putBlob(project: KeyId, sha256: string, bytes: Uint8Array): void {
+  putBlob(queen: KeyId, sha256: string, bytes: Uint8Array): void {
     this.transaction(() => {
-      const writer = this.newBlob(project);
+      const writer = this.newBlob(queen);
       writer.write(bytes);
       writer.finish(sha256);
     });
   }
 
-  getBlob(project: KeyId, sha256: string): Uint8Array | null {
-    const blob = this.openBlob(project, sha256);
+  getBlob(queen: KeyId, sha256: string): Uint8Array | null {
+    const blob = this.openBlob(queen, sha256);
     return blob === null ? null : joined(blob);
   }
 
-  newBlob(project: KeyId): BlobWriter {
+  newBlob(queen: KeyId): BlobWriter {
     const body = this.nextBody;
     this.nextBody += 1;
     const hash = createHash('sha256');
@@ -318,15 +359,15 @@ export class SqliteStore implements Store {
           drop();
           throw new NectaryError('hash_mismatch', 'blob bytes do not match their SHA-256', { details: { sha256 } });
         }
-        if (this.stored(project, sha256) !== null) return drop();
-        this.run('INSERT INTO stored_blobs (project, sha256, size, body) VALUES (?, ?, ?, ?)', project, sha256, size, body);
+        if (this.stored(queen, sha256) !== null) return drop();
+        this.run('INSERT INTO stored_blobs (queen, sha256, size, body) VALUES (?, ?, ?, ?)', queen, sha256, size, body);
       },
       drop,
     };
   }
 
-  openBlob(project: KeyId, sha256: string): Pieces | null {
-    const stored = this.stored(project, sha256);
+  openBlob(queen: KeyId, sha256: string): Pieces | null {
+    const stored = this.stored(queen, sha256);
     if (stored === null) return null;
     const store = this;
     return {
@@ -344,75 +385,75 @@ export class SqliteStore implements Store {
     };
   }
 
-  private stored(project: KeyId, sha256: string): { size: number; body: number } | null {
-    const row = this.row('SELECT size, body FROM stored_blobs WHERE project = ? AND sha256 = ?', project, sha256);
+  private stored(queen: KeyId, sha256: string): { size: number; body: number } | null {
+    const row = this.row('SELECT size, body FROM stored_blobs WHERE queen = ? AND sha256 = ?', queen, sha256);
     return row === undefined ? null : { size: Number(row.size), body: Number(row.body) };
   }
 
-  deleteBlob(project: KeyId, sha256: string): void {
+  deleteBlob(queen: KeyId, sha256: string): void {
     this.transaction(() => {
-      this.run('DELETE FROM blob_pieces WHERE body IN (SELECT body FROM stored_blobs WHERE project = ? AND sha256 = ?)', project, sha256);
-      this.run('DELETE FROM stored_blobs WHERE project = ? AND sha256 = ?', project, sha256);
-      this.settleBlobs(project, [sha256]);
+      this.run('DELETE FROM blob_pieces WHERE body IN (SELECT body FROM stored_blobs WHERE queen = ? AND sha256 = ?)', queen, sha256);
+      this.run('DELETE FROM stored_blobs WHERE queen = ? AND sha256 = ?', queen, sha256);
+      this.settleBlobs(queen, [sha256]);
     });
   }
 
-  putUpload(project: KeyId, sha256: string, donor: KeyId): void {
-    this.run('INSERT INTO uploads (project, sha256, donor) VALUES (?, ?, ?) ON CONFLICT (project, sha256) DO UPDATE SET donor = excluded.donor', project, sha256, donor);
+  putUpload(queen: KeyId, sha256: string, worker: KeyId): void {
+    this.run('INSERT INTO uploads (queen, sha256, worker) VALUES (?, ?, ?) ON CONFLICT (queen, sha256) DO UPDATE SET worker = excluded.worker', queen, sha256, worker);
   }
 
-  settleBlobs(project: KeyId, sha256s: string[]): void {
-    for (const sha256 of sha256s) this.run('DELETE FROM uploads WHERE project = ? AND sha256 = ?', project, sha256);
+  settleBlobs(queen: KeyId, sha256s: string[]): void {
+    for (const sha256 of sha256s) this.run('DELETE FROM uploads WHERE queen = ? AND sha256 = ?', queen, sha256);
   }
 
-  listUploads(project: KeyId, donor?: KeyId): Array<{ sha256: string; size: number }> {
-    const sql = 'SELECT u.sha256, b.size FROM uploads u JOIN stored_blobs b ON b.project = u.project AND b.sha256 = u.sha256 WHERE u.project = ?';
-    const rows = donor === undefined ? this.rows(sql, project) : this.rows(`${sql} AND u.donor = ?`, project, donor);
+  listUploads(queen: KeyId, worker?: KeyId): Array<{ sha256: string; size: number }> {
+    const sql = 'SELECT u.sha256, b.size FROM uploads u JOIN stored_blobs b ON b.queen = u.queen AND b.sha256 = u.sha256 WHERE u.queen = ?';
+    const rows = worker === undefined ? this.rows(sql, queen) : this.rows(`${sql} AND u.worker = ?`, queen, worker);
     return rows.map((row) => ({ sha256: String(row.sha256), size: Number(row.size) }));
   }
 
-  blobBytes(project: KeyId): number {
-    return Number(this.row('SELECT COALESCE(SUM(size), 0) AS total FROM stored_blobs WHERE project = ?', project)?.total ?? 0);
+  blobBytes(queen: KeyId): number {
+    return Number(this.row('SELECT COALESCE(SUM(size), 0) AS total FROM stored_blobs WHERE queen = ?', queen)?.total ?? 0);
   }
 
   allBlobBytes(): number {
     return Number(this.row('SELECT COALESCE(SUM(size), 0) AS total FROM stored_blobs')?.total ?? 0);
   }
 
-  listBlobs(): Array<{ project: KeyId; sha256: string }> {
-    return this.rows('SELECT project, sha256 FROM stored_blobs').map((row) => ({ project: String(row.project), sha256: String(row.sha256) }));
+  listBlobs(): Array<{ queen: KeyId; sha256: string }> {
+    return this.rows('SELECT queen, sha256 FROM stored_blobs').map((row) => ({ queen: String(row.queen), sha256: String(row.sha256) }));
   }
 
-  // ---- donors ----------------------------------------------------------------------------------
+  // ---- workers ----------------------------------------------------------------------------------
 
-  putDonor(donor: DonorRecord): void {
-    this.run('INSERT INTO donors (donor, data) VALUES (?, ?) ON CONFLICT (donor) DO UPDATE SET data = excluded.data', donor.donor, JSON.stringify(donor));
+  putWorker(worker: WorkerRecord): void {
+    this.run('INSERT INTO workers (worker, data) VALUES (?, ?) ON CONFLICT (worker) DO UPDATE SET data = excluded.data', worker.worker, JSON.stringify(worker));
   }
 
-  getDonor(donor: KeyId): DonorRecord | null {
-    return this.one<DonorRecord>('SELECT data FROM donors WHERE donor = ?', donor);
+  getWorker(worker: KeyId): WorkerRecord | null {
+    return this.one<WorkerRecord>('SELECT data FROM workers WHERE worker = ?', worker);
   }
 
-  listDonors(): DonorRecord[] {
-    return this.many<DonorRecord>('SELECT data FROM donors ORDER BY rowid');
+  listWorkers(): WorkerRecord[] {
+    return this.many<WorkerRecord>('SELECT data FROM workers ORDER BY rowid');
   }
 
   // ---- events ----------------------------------------------------------------------------------
 
-  appendEvent(project: KeyId, event: NewEvent): NodeEvent {
+  appendEvent(queen: KeyId, event: NewEvent): NodeEvent {
     const stored = this.transaction(() => {
-      const last = this.row('SELECT MAX(cursor) AS cursor FROM events WHERE project = ?', project);
+      const last = this.row('SELECT MAX(cursor) AS cursor FROM events WHERE queen = ?', queen);
       const cursor = Number(last?.cursor ?? 0) + 1;
       const record = { ...event, cursor } as NodeEvent;
-      this.run('INSERT INTO events (project, cursor, data) VALUES (?, ?, ?)', project, cursor, JSON.stringify(record));
-      this.unannounced.add(project);
+      this.run('INSERT INTO events (queen, cursor, data) VALUES (?, ?, ?)', queen, cursor, JSON.stringify(record));
+      this.unannounced.add(queen);
       return record;
     });
     return JSON.parse(JSON.stringify(stored)) as NodeEvent;
   }
 
-  listEvents(project: KeyId, afterCursor: number): NodeEvent[] {
-    return this.many<NodeEvent>('SELECT data FROM events WHERE project = ? AND cursor > ? ORDER BY cursor', project, afterCursor);
+  listEvents(queen: KeyId, afterCursor: number): NodeEvent[] {
+    return this.many<NodeEvent>('SELECT data FROM events WHERE queen = ? AND cursor > ? ORDER BY cursor', queen, afterCursor);
   }
 
   // ---- plumbing --------------------------------------------------------------------------------

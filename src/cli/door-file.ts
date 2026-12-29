@@ -1,5 +1,5 @@
 // What a page that is open to a network has to know when it starts again: its password, as its hash, the addresses other
-// machines were told, and the certificate that browsers were shown. Beside the other files of a node or of a donor, and for
+// machines were told, and the certificate that browsers were shown. Beside the other files of a node or of a worker, and for
 // its owner only.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';

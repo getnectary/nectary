@@ -1,9 +1,9 @@
-// For tests: messages written in clear and sent sealed, by the code of the bridge and the donor.
-// `sealerFor(donors)` gives a function used as `seal` is, for the three kinds that travel sealed.
+// For tests: messages written in clear and sent sealed, by the code of the bridge and the worker.
+// `sealerFor(workers)` gives a function used as `seal` is, for the three kinds that travel sealed.
 
 import { NectaryError, toBase64Url, type Envelope, type JobDraft } from '../protocol/index.ts';
 import { checkJob, payloadSha, sealJob, signFollowup, type BlobRef, type FollowupDraft } from '../bridge/index.ts';
-import { signResult, type AnyResultDraft } from '../donor/index.ts';
+import { signResult, type AnyResultDraft } from '../worker/index.ts';
 import type { TestKey } from './fixtures.ts';
 import { SeededRandom } from './seeded-random.ts';
 
@@ -24,20 +24,20 @@ function standIn(sha256: string): BlobRef {
 }
 
 /**
- * A job that names no donor goes to `donors`, as the bridge sends it to those the project accepts.
+ * A job that names no worker goes to `workers`, as the bridge sends it to those the queen accepts.
  * The same draft always gives the same envelope. It remembers the jobs and follow-ups it sealed, so
  * a result it signs for one of them is sealed with that job's key and names that follow-up.
  */
-export function sealerFor(...donors: TestKey[]): Sealer {
-  const projects = new Map<string, TestKey>();
+export function sealerFor(...workers: TestKey[]): Sealer {
+  const queens = new Map<string, TestKey>();
   const followups = new Map<string, string>();
   const makers: { [K in keyof Drafts]: (draft: Drafts[K], signer: TestKey, random: SeededRandom) => Envelope } = {
     job(draft, signer, random) {
       const job = checkJob(draft);
-      if (job.donors.allow.length === 0) job.donors.allow = donors.map((donor) => donor.id).filter((id) => !job.donors.deny.includes(id));
+      if (job.workers.allow.length === 0) job.workers.allow = workers.map((worker) => worker.id).filter((id) => !job.workers.deny.includes(id));
       const refs = new Map(job.inputs.flatMap((input) => (input.kind === 'blob' || input.kind === 'archive' ? [[input.sha256, standIn(input.sha256)] as const] : [])));
       const envelope = sealJob(job, refs, signer, signer.secrets, random);
-      projects.set(job.job_id, signer);
+      queens.set(job.job_id, signer);
       return envelope;
     },
     followup(draft, signer, random) {
@@ -46,12 +46,12 @@ export function sealerFor(...donors: TestKey[]): Sealer {
       return envelope;
     },
     result(draft, signer, random) {
-      const project = projects.get(draft.job_id);
-      if (project === undefined) throw new NectaryError('internal', `job ${draft.job_id} was not sealed here`);
+      const queen = queens.get(draft.job_id);
+      if (queen === undefined) throw new NectaryError('internal', `job ${draft.job_id} was not sealed here`);
       return signResult(
         draft,
         {
-          jobKey: project.secrets.jobKey(draft.job_id),
+          jobKey: queen.secrets.jobKey(draft.job_id),
           followup: followups.get(`${draft.job_id} ${draft.seq}`) ?? 'f'.repeat(64),
           files: new Map((draft.files ?? []).map((file) => [file.name, standIn(file.sha256)])),
           tail: null,

@@ -23,7 +23,7 @@ export function cleanUp(): void {
 
 /** The services that the commands of this home started, if any: they are nobody's children. */
 export function endService(home: string): void {
-  for (const name of ['queen', 'donor']) {
+  for (const name of ['queen', 'worker']) {
     const running = join(home, name, 'running.json');
     if (!existsSync(running)) continue;
     try {
@@ -52,8 +52,9 @@ export function env(home: string, docker = false) {
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\n[ -e '${home}/claude.txt' ] && { echo "MCP server $3 already exists in user config" >&2; exit 1; }\necho "$@" > '${home}/claude.txt'\n`);
   chmodSync(join(bin, 'claude'), 0o755);
   // Any free port: the usual one may be that of whoever runs the tests.
-  for (const name of ['queen', 'donor']) {
-    if (existsSync(join(home, name))) continue;
+  for (const name of ['queen', 'worker']) {
+    // A home that has its worker by the other name still is to be found as it is.
+    if (existsSync(join(home, name)) || (name === 'worker' && existsSync(join(home, 'donor')))) continue;
     mkdirSync(join(home, name), { mode: 0o700 });
     writeFileSync(join(home, name, `${name}.json`), '{"page":"127.0.0.1:0"}');
   }
@@ -83,5 +84,5 @@ export function up(home: string, args: string[], pattern: RegExp, program = NECT
 }
 
 export const json = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>;
-export const codeIn = (text: string): string => /nectary1\.\S+/.exec(text)![0];
+export const codeIn = (text: string): string => /nectary2\.\S+/.exec(text)![0];
 export const keyIn = (text: string): string => /ed25519:[\w-]+/.exec(text)![0];

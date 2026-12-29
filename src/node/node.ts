@@ -1,4 +1,4 @@
-// One node: the project side and the donor side over one store, sharing the timers.
+// One node: the queen side and the worker side over one store, sharing the timers.
 
 import { SUPPORTED_TYPES, type Envelope, type JobState } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
@@ -31,7 +31,7 @@ export interface NodeOptions extends LeaseOptions, QuotaOptions {
 export class Node {
   readonly jobs: Jobs;
   readonly leases: Leases;
-  /** The donors' claims, those that wait for a job included. */
+  /** The workers' claims, those that wait for a job included. */
   readonly claims: HeldClaims;
   readonly feed: EventFeed;
   /** What each key was refused and how its jobs came out, for whoever runs the node. */
@@ -76,8 +76,8 @@ export class Node {
    * For a node started over a store that already has jobs. Timers live in memory only, so without
    * this a restart would leave jobs waiting forever.
    *
-   * A queued job's expiry is the project's own date: one that passed while the node was down
-   * applies at once. A lease starts a full period again: its donor could not heartbeat a node that
+   * A queued job's expiry is the queen's own date: one that passed while the node was down
+   * applies at once. A lease starts a full period again: its worker could not heartbeat a node that
    * was not there, and work must not be thrown away because the node restarted. A lease's hold
    * keeps its stored instant: a restart is no reason to let work run longer.
    *
@@ -86,12 +86,12 @@ export class Node {
    */
   recover(): void {
     this.dropUnspoken();
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
         this.attempt(`starting the timers of job ${job.job_id}`, () => {
           if (job.state === 'queued') this.deadlines.armQueue(job);
         });
-        for (const lease of this.store.listLeases(project, job.job_id)) {
+        for (const lease of this.store.listLeases(queen, job.job_id)) {
           if (lease.status === 'ended') continue;
           const renewed = { ...lease, deadline_ms: this.clock.nowMs() + this.leaseMs };
           // Armed even when it could not be stored: the timer is what the job depends on.
@@ -109,27 +109,27 @@ export class Node {
   }
 
   private dropUnspoken(): void {
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
         if (SUPPORTED_TYPES.includes((job.envelope as Envelope).type)) continue;
-        this.attempt(`taking out job ${job.job_id}`, () => this.store.deleteJob(project, job.job_id));
+        this.attempt(`taking out job ${job.job_id}`, () => this.store.deleteJob(queen, job.job_id));
         this.onProblem(`job ${job.job_id} (${job.state}) is of a version this node does not speak: taken out, start it again`);
       }
     }
   }
 
   /**
-   * The keys the node works for from now on. A project left out: its queued jobs are handed to nobody.
-   * A donor left out: its leases end at once, as for one that went silent, so its jobs go to another.
+   * The keys the node works for from now on. A queen left out: its queued jobs are handed to nobody.
+   * A worker left out: its leases end at once, as for one that went silent, so its jobs go to another.
    * What they had stays stored, for a key that comes back.
    */
   admit(admitted: Admitted): void {
     this.admission.set(admitted);
     this.conduct.admitted(admitted);
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
-        for (const lease of this.store.listLeases(project, job.job_id)) {
-          if (lease.status !== 'ended' && !this.admission.donor(lease.donor)) this.deadlines.endLease(lease.lease_id);
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
+        for (const lease of this.store.listLeases(queen, job.job_id)) {
+          if (lease.status !== 'ended' && !this.admission.worker(lease.worker)) this.deadlines.endLease(lease.lease_id);
         }
       }
     }
@@ -157,14 +157,14 @@ export class Node {
     this.attempt('deleting blobs no job names', () => this.dropUnnamedBlobs());
     const before = this.clock.nowMs() - this.retentionMs;
     let gone = 0;
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
         if (job.state !== 'closed' || closedAt(job) > before) continue;
         const deleted = this.attempt(`deleting job ${job.job_id}`, () =>
           this.store.transaction(() => {
             // Read again inside: a pass must never delete a job that changed since the list.
-            const now = this.store.getJob(project, job.job_id);
-            if (now !== null && now.state === 'closed' && closedAt(now) <= before) this.store.deleteJob(project, job.job_id);
+            const now = this.store.getJob(queen, job.job_id);
+            if (now !== null && now.state === 'closed' && closedAt(now) <= before) this.store.deleteJob(queen, job.job_id);
           }),
         );
         if (deleted) gone += 1;
@@ -180,11 +180,11 @@ export class Node {
   closeIdle(): string[] {
     const before = this.clock.nowMs() - this.idleCloseMs;
     const closed: string[] = [];
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
         if (!FINISHED.includes(job.state) || closedAt(job) > before) continue;
         // Through the same path as the queen's close: transition, leases ended, results dropped.
-        if (this.attempt(`closing job ${job.job_id}`, () => void this.jobs.close(project, job.job_id))) closed.push(job.job_id);
+        if (this.attempt(`closing job ${job.job_id}`, () => void this.jobs.close(queen, job.job_id))) closed.push(job.job_id);
       }
     }
     return closed;
@@ -197,16 +197,16 @@ export class Node {
    */
   private dropUnnamedBlobs(): void {
     const named = new Set<string>();
-    for (const project of this.store.listProjects()) {
-      for (const job of this.store.listJobs(project)) {
-        if (job.state !== 'closed') for (const sha256 of this.jobs.blobsNamedBy(job)) named.add(`${project} ${sha256}`);
+    for (const queen of this.store.listQueens()) {
+      for (const job of this.store.listJobs(queen)) {
+        if (job.state !== 'closed') for (const sha256 of this.jobs.blobsNamedBy(job)) named.add(`${queen} ${sha256}`);
       }
     }
     const unnamed = new Set<string>();
-    for (const { project, sha256 } of this.store.listBlobs()) {
-      const name = `${project} ${sha256}`;
+    for (const { queen, sha256 } of this.store.listBlobs()) {
+      const name = `${queen} ${sha256}`;
       if (named.has(name)) continue;
-      if (this.unnamed.has(name)) this.store.deleteBlob(project, sha256);
+      if (this.unnamed.has(name)) this.store.deleteBlob(queen, sha256);
       else unnamed.add(name);
     }
     this.unnamed = unnamed;

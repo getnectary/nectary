@@ -1,4 +1,4 @@
-// The line for a machine that is to work for a project, as the command and the page of the machine that sends make it.
+// The line for a machine that is to work for a queen, as the command and the page of the machine that sends make it.
 
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,14 +8,14 @@ import { readCode, proofOf } from '../../src/cli/invitation.ts';
 import { givenIn, takeBack, takeJoined } from '../../src/cli/joined.ts';
 import { installLine, installScript, programHere } from '../../src/cli/install.ts';
 import { lendLine, type LendRequest } from '../../src/cli/lend-line.ts';
-import { readConfig, saveConfig } from '../../src/cli/project-dir.ts';
+import { readConfig, saveConfig } from '../../src/cli/queen-dir.ts';
 import { sha256Hex, utf8 } from '../../src/protocol/index.ts';
 import { newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 import { closeAll, world, type WorldOptions } from './page-world.ts';
 
 const keys = new SeededRandom(9601);
-const project = newKeyPair(keys);
-const donor = newKeyPair(keys);
+const queen = newKeyPair(keys);
+const worker = newKeyPair(keys);
 const PINS = `sha256//${'A'.repeat(43)}=;sha256//${'b'.repeat(43)}=`;
 const SHOWN = 'https://192.168.1.5:7443';
 const dirs: string[] = [];
@@ -32,11 +32,11 @@ function keeping(pins: string | null = PINS) {
 }
 
 async function office(options: WorldOptions = {}) {
-  const w = await world({ projects: [project.id], donors: [] }, options);
+  const w = await world({ queens: [queen.id], workers: [] }, options);
   const dir = mkdtempSync(join(tmpdir(), 'nectary-lend-'));
   dirs.push(dir);
   saveConfig(dir, w.url, []);
-  const line = (more: Partial<LendRequest> = {}) => lendLine({ dir, key: project, node: w.url, shown: SHOWN, request: 'one', forMs: 3_600_000, name: 'linux', ...more });
+  const line = (more: Partial<LendRequest> = {}) => lendLine({ dir, key: queen, node: w.url, shown: SHOWN, request: 'one', forMs: 3_600_000, name: 'linux', ...more });
   return { ...w, dir, line };
 }
 
@@ -49,15 +49,15 @@ describe('the line of a machine that lends itself', () => {
     expect((await w.state()).invitations).toHaveLength(1);
     const given = givenIn(w.dir, 0);
     expect(given).toEqual([{ id: first.id, name: 'linux', until_ms: first.until_ms }]);
-    // The secret is the machine's to carry: it is in no file of the project, nor is the token.
+    // The secret is the machine's to carry: it is in no file of the queen, nor is the token.
     const { token, secret } = readCode(first.code);
     expect(readFileSync(join(w.dir, 'joined.json'), 'utf8')).not.toMatch(new RegExp(`${token}|${secret}`));
 
-    await w.donor(donor).session.join(token!, proofOf(secret!, donor.id));
-    expect(await takeJoined(w.dir, w.url, project, 0)).toEqual([expect.stringContaining('linux')]);
-    expect(readConfig(w.dir)!.donors).toEqual([donor.id]);
+    await w.worker(worker).session.join(token!, proofOf(secret!, worker.id));
+    expect(await takeJoined(w.dir, w.url, queen, 0)).toEqual([expect.stringContaining('linux')]);
+    expect(readConfig(w.dir)!.workers).toEqual([worker.id]);
     expect((await w.line()).code).toBe(first.code);
-    expect(givenIn(w.dir, 0)).toEqual([{ id: first.id, name: 'linux', donor: expect.stringMatching(/^[0-9a-f]+$/) }]);
+    expect(givenIn(w.dir, 0)).toEqual([{ id: first.id, name: 'linux', worker: expect.stringMatching(/^[0-9a-f]+$/) }]);
     expect((await w.line({ request: 'two' })).id).not.toBe(first.id);
   });
 
@@ -69,9 +69,9 @@ describe('the line of a machine that lends itself', () => {
     await w.line();
     expect(givenIn(w.dir, 0)).toEqual([]);
     const { token, secret } = readCode(code);
-    await w.donor(donor).session.join(token!, proofOf(secret!, donor.id));
-    expect(await takeJoined(w.dir, w.url, project, 0)).toEqual([]);
-    expect(readConfig(w.dir)!.donors).toEqual([]);
+    await w.worker(worker).session.join(token!, proofOf(secret!, worker.id));
+    expect(await takeJoined(w.dir, w.url, queen, 0)).toEqual([]);
+    expect(readConfig(w.dir)!.workers).toEqual([]);
   });
 
   it('what would be more than itself in a shell goes in no line, whether the node or the address says it', async () => {
@@ -104,10 +104,10 @@ describe('the line of a machine that lends itself', () => {
     expect((await w.line({ shown: 'https://node.example' })).install).toContain(installScript('https://node.example', PINS, program).sha256);
   });
 
-  it('a node takes them twice as once, and not what is other than it is named, too much, or from a donor', async () => {
+  it('a node takes them twice as once, and not what is other than it is named, too much, or from a worker', async () => {
     const { kept, install } = keeping();
     const w = await office({ install });
-    const put = (sha256: string, body: Uint8Array, as = project) => w.project(as).session.call({ method: 'PUT', path: `/v1/install/${sha256}`, body });
+    const put = (sha256: string, body: Uint8Array, as = queen) => w.queen(as).session.call({ method: 'PUT', path: `/v1/install/${sha256}`, body });
     const bytes = utf8('echo hello\n');
     await put(sha256Hex(bytes), bytes);
     await put(sha256Hex(bytes), bytes);
@@ -116,7 +116,7 @@ describe('the line of a machine that lends itself', () => {
     await expect(put('nectary.tgz', bytes)).rejects.toMatchObject({ code: 'bad_request' });
     const large = new Uint8Array(4 * 1024 * 1024 + 1);
     await expect(put(sha256Hex(large), large)).rejects.toMatchObject({ code: 'too_large' });
-    await expect(put(sha256Hex(bytes), bytes, donor)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(put(sha256Hex(bytes), bytes, worker)).rejects.toMatchObject({ code: 'forbidden' });
     expect([...kept.keys()]).toEqual([sha256Hex(bytes)]);
   });
 
@@ -124,12 +124,12 @@ describe('the line of a machine that lends itself', () => {
     const w = await office({ install: { pins: PINS } });
     expect((await w.line()).install).toBeNull();
     const bytes = utf8('x');
-    await expect(w.project(project).session.call({ method: 'PUT', path: `/v1/install/${sha256Hex(bytes)}`, body: bytes })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(w.queen(queen).session.call({ method: 'PUT', path: `/v1/install/${sha256Hex(bytes)}`, body: bytes })).rejects.toMatchObject({ code: 'not_found' });
   });
 
   it('only who is let in to the node is told how its program is fetched', async () => {
     const w = await office({ install: { pins: PINS } });
-    await expect(w.project(donor).session.call({ method: 'GET', path: '/v1/install' })).rejects.toMatchObject({ code: 'forbidden' });
-    await expect((await office()).project(project).session.call({ method: 'GET', path: '/v1/install' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(w.queen(worker).session.call({ method: 'GET', path: '/v1/install' })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect((await office()).queen(queen).session.call({ method: 'GET', path: '/v1/install' })).rejects.toMatchObject({ code: 'not_found' });
   });
 });

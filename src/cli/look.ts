@@ -2,7 +2,7 @@
 // the pages, so a state reads the same wherever it is shown. A colour never carries a state alone:
 // each has its mark and its word beside it.
 
-import { printable, shownName, type Face, type OpenJob, type WorkerView } from '../bridge/index.ts';
+import { printable, type Face, type OpenJob, type WorkerView } from '../bridge/index.ts';
 import type { JobState } from '../protocol/index.ts';
 
 /** The colours, as the pages have them in the dark: those of the bee. Honey is the accent, cyan what runs, pink what waits. */
@@ -134,14 +134,14 @@ export function folded(text: string, margin: string, width: number): string[] {
   return [...lines, line].map((one) => margin + one);
 }
 
-/** A donor for a person: whether work can go there now, and under it all the bridge says of it, and the donor of itself. */
+/** A worker for a person: whether work can go there now, and under it all the bridge says of it, and the worker of itself. */
 function workerRows(worker: WorkerView, depth: Depth, width: number): string {
   const mark: Mark = !worker.online ? 'off' : worker.free_slots > 0 ? 'good' : 'run';
   const state = !worker.online ? 'offline' : worker.free_slots > 0 ? 'ready' : 'busy';
   const rows = [
-    `${paint(`${MARKS[mark]} ${state.padEnd(7)}`, MARK_STYLE[mark], depth)}  ${paint(cut(shownName(worker).replace(/,$/, ''), Math.max(10, width - 11)), 'bold', depth)}`,
+    `${paint(`${MARKS[mark]} ${state.padEnd(7)}`, MARK_STYLE[mark], depth)}  ${paint(cut(worker.name.replace(/,$/, ''), Math.max(10, width - 11)), 'bold', depth)}`,
     ...folded(worker.summary, '    ', width),
-    ...(worker.donor_said === undefined ? [] : folded(`The worker says: ${worker.donor_said}`, '    ', width).map((line) => paint(line, 'dim', depth))),
+    ...(worker.worker_said === undefined ? [] : folded(`The worker says: ${worker.worker_said}`, '    ', width).map((line) => paint(line, 'dim', depth))),
   ];
   return `${rows.join('\n')}\n`;
 }

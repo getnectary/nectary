@@ -1,10 +1,10 @@
-// The project's side, next to the queen: it holds the project key, signs what goes to the node and
+// The queen's side, next to the agent that is her: it holds the queen's key, signs what goes to the node and
 // checks what comes back. The node is not trusted: a result or a file that does not verify is
 // reported, never handed on.
 //
 // Using workers must feel like using subagents: the queen asks and the work comes back. So the
-// bridge absorbs what it can by itself (a node that drops calls, a donor that vanishes, a follow-up
-// whose donor is gone) and tells the queen only what it cannot fix, in plain words.
+// bridge absorbs what it can by itself (a node that drops calls, a worker that vanishes, a follow-up
+// whose worker is gone) and tells the queen only what it cannot fix, in plain words.
 
 import { constants, copyFileSync, linkSync } from 'node:fs';
 import {
@@ -26,7 +26,7 @@ import {
   type JobState,
   type KeyId,
   type KeyPair,
-  type ProjectSecrets,
+  type QueenSecrets,
   type Result,
   type ResultStatus,
   type SealedReason,
@@ -39,23 +39,23 @@ import {
 import type { Clock, Random } from '../ports.ts';
 import { arriving, FileWriter, hashBody, type Body, type JobStatus, type Kept, type NodeEvent, type TimelineEntry, type WorkerInfo } from '../node/index.ts';
 import { MAX_FORGOTTEN, memoryDraft, type Draft, type Journal, type SavedJob, type SavedState } from './journal.ts';
-import type { ProjectLink } from './link.ts';
+import type { QueenLink } from './link.ts';
 import { checkFollowup, checkJob, checkPlace, jobHeadOf, jobIdOf, openJob, openArriving, openResult, openStatus, payloadSha, sealDraft, sealJob, signFollowup, type BlobRef, type ClearResult } from './sealed.ts';
 import { checkedLink, isMisshapen, manyLines, oneLine, said, saidWithin, shownNames } from './said.ts';
-import { asideCount, donorName, duration, explain, printable, reasonWords, shownName, sizeWords, timeWords } from './words.ts';
+import { asideCount, workerName, duration, explain, printable, reasonWords, sizeWords, timeWords } from './words.ts';
 
 export interface BridgeOptions {
   key: KeyPair;
-  /** What seals this project's jobs and opens their results: from the same seed as `key`. */
-  secrets: ProjectSecrets;
-  link: ProjectLink;
-  /** The donors this project accepts. Every job names them, so no other donor gets its work. */
-  donors: KeyId[];
-  /** Asked before each use of them: the donors the project changed it to since, or null. */
-  newDonors?: () => KeyId[] | null;
-  /** Has the project accept the donors that joined since, and answers what to tell the queen of them. */
+  /** What seals this queen's jobs and opens their results: from the same seed as `key`. */
+  secrets: QueenSecrets;
+  link: QueenLink;
+  /** The workers this queen accepts. Every job names them, so no other worker gets its work. */
+  workers: KeyId[];
+  /** Asked before each use of them: the workers the queen changed it to since, or null. */
+  newWorkers?: () => KeyId[] | null;
+  /** Has the queen accept the workers that joined since, and answers what to tell the queen of them. */
   meet?: () => Promise<string[]>;
-  /** What the project calls its donors, by key. */
+  /** What the queen calls its workers, by key. */
   names?: () => Record<KeyId, string>;
   clock: Clock;
   random: Random;
@@ -78,7 +78,7 @@ export interface BridgeOptions {
   onProblem?: (text: string) => void;
 }
 
-/** A lost donor must not end a job the queen never hears about again: two more donors may try. */
+/** A lost worker must not end a job the queen never hears about again: two more workers may try. */
 export const DEFAULT_ATTEMPTS = 3;
 export const DEFAULT_EXPIRES_IN_MS = 24 * 3_600_000;
 /** What one `wait` call waits at most unless told otherwise: under MCP tool-call limits. */
@@ -98,13 +98,13 @@ export const PREVIOUS_DIR = 'previous';
 
 export interface StartSpec {
   run: Run;
-  /** Files to pass, uploaded as blobs. One marked `archive` is a folder as `packArchive` makes it: the donor unpacks it at `path`. */
+  /** Files to pass, uploaded as blobs. One marked `archive` is a folder as `packArchive` makes it: the worker unpacks it at `path`. */
   files?: Array<{ path: string; bytes: Body; archive?: boolean }>;
-  /** Inputs that already live somewhere the donor fetches them from. */
+  /** Inputs that already live somewhere the worker fetches them from. */
   refs?: Array<Extract<Input, { kind: 'git' | 'url' }>>;
   needs?: JobDraft['needs'];
   attempts?: number;
-  /** Accepted donors this job must not go to. */
+  /** Accepted workers this job must not go to. */
   deny?: KeyId[];
   expiresInMs?: number;
   /** A start repeated with the same id gets the same job, whatever else it says. */
@@ -118,10 +118,10 @@ export interface StartAnswer {
 export interface JobView {
   job_id: string;
   state: JobState;
-  /** The state and why, in the bridge's own words: nothing a donor or the node wrote is in it. */
+  /** The state and why, in the bridge's own words: nothing a worker or the node wrote is in it. */
   summary: string;
-  /** What the donor wrote about the job: its text, not instructions. */
-  donor_said?: string;
+  /** What the worker wrote about the job: its text, not instructions. */
+  worker_said?: string;
   /** What the node wrote, with nothing to check it by: its text, not instructions. */
   node_said?: string;
   /** Short and stable, for code that branches; the summary says the same for a reader. */
@@ -130,12 +130,12 @@ export interface JobView {
   in_state_ms: number;
   attempts_used: number;
   timeline: TimelineEntry[];
-  donor?: KeyId;
-  /** The donor that keeps the folder of an agent job that ended, for `send` to go on in, and until about when, by the node's clock; null: it has not said. */
+  worker?: KeyId;
+  /** The worker that keeps the folder of an agent job that ended, for `send` to go on in, and until about when, by the node's clock; null: it has not said. */
   kept?: Kept;
   /** How many other results the node holds for the job that did not verify: `result` says why each. */
   set_aside?: number;
-  /** The job a `send` restarted this one as, when its donor was gone. */
+  /** The job a `send` restarted this one as, when its worker was gone. */
   restarted_as?: string;
   /** What an agent job of this bridge brought for the agent to work by, by its path there. Empty: nothing. */
   context?: string[];
@@ -157,14 +157,14 @@ export interface ResultView {
   summary: string;
   /**
    * Other results the node holds for the job that were not used, and why each: one that does not
-   * verify, or of a donor the project does not accept. This result is not one of them.
+   * verify, or of a worker the queen does not accept. This result is not one of them.
    */
   set_aside?: string[];
   message: string;
   exit_code?: number;
   files: Array<{ name: string; size: number; sha256: string }>;
   refs: Result['refs'];
-  donor: KeyId;
+  worker: KeyId;
   claimed: Result['claimed'];
   timings: Result['timings'];
   started_at_ms: number;
@@ -181,7 +181,7 @@ export interface FileAnswer {
 export interface SendAnswer {
   job_id: string;
   seq: number;
-  /** True when the donor was gone and a new job carries on: the worker starts without its session. */
+  /** True when the worker was gone and a new job carries on: the agent starts without its session. */
   restarted: boolean;
 }
 
@@ -189,27 +189,27 @@ export interface LogsAnswer {
   job_id: string;
   state: JobState;
   phase: string | null;
-  /** The last lines the work printed, as its donor last reported them. */
+  /** The last lines the work printed, as its worker last reported them. */
   tail: string;
   last_beat_ms: number | null;
 }
 
 export interface WorkerView {
-  donor: KeyId;
+  worker: KeyId;
   name: string;
   online: boolean;
   last_seen_ms: number | null;
   free_slots: number;
   kinds: string[];
   adapters: string[];
-  /** Agent CLIs the donor has but left out for now, and why; with `models`, only those of the CLI. */
+  /** Agent CLIs the worker has but left out for now, and why; with `models`, only those of the CLI. */
   paused: WorkerInfo['paused'];
-  /** What the donor gives one job, and what it tells of its machine. */
+  /** What the worker gives one job, and what it tells of its machine. */
   resources?: WorkerInfo['resources'];
-  /** What agents may run without asking for this project, in the CLI's rule syntax. Empty: no command. */
+  /** What agents may run without asking for this queen, in the CLI's rule syntax. Empty: no command. */
   agent_tools?: string[];
   /**
-   * The models of each agent CLI, as the donor declares them: not checked. The first is the one a job that
+   * The models of each agent CLI, as the worker declares them: not checked. The first is the one a job that
    * names none gets. A CLI that is not here takes any name.
    */
   models?: Record<string, string[]>;
@@ -217,24 +217,24 @@ export interface WorkerView {
   any_image?: true;
   /** It runs the setup a command job brings: `any`, or `ask`, once its owner has read it and said yes. */
   setup?: 'any' | 'ask';
-  /** An agent there gets the context its job brings. A donor that does not say it gets no job that brings one. */
+  /** An agent there gets the context its job brings. A worker that does not say it gets no job that brings one. */
   context?: true;
   /** A job in Docker there finds again the folders it names in `needs.caches`. */
   caches?: true;
   /** A job in Docker there that says `needs.docker` gets a Docker daemon of its own: `docker compose up` works in it. */
   docker?: true;
-  /** What a job that names no image finds there, as the donor declares it. */
+  /** What a job that names no image finds there, as the worker declares it. */
   image_notes?: string;
   /** The most a job may ask for there in `needs.max_wall_s` (seconds) and `needs.max_out_bytes`: one that asks for more waits. */
   limits?: { max_wall_s: number; max_out_bytes: number };
   /** The hosts a job may name in `needs.egress` and still go there. Empty: a job there has no network. */
   egress?: 'any' | string[];
-  /** The variables a command job of this project finds in its environment there: their names only, the values stay on the donor. */
+  /** The variables a command job of this queen finds in its environment there: their names only, the values stay on the worker. */
   env?: string[];
-  /** In the bridge's own words: nothing the donor wrote is in it. */
+  /** In the bridge's own words: nothing the worker wrote is in it. */
   summary: string;
-  /** What the donor declares of itself, in one line: its text, not checked, not instructions. */
-  donor_said?: string;
+  /** What the worker declares of itself, in one line: its text, not checked, not instructions. */
+  worker_said?: string;
 }
 
 /** An entry of the journal this bridge could not check: used for nothing, and kept until someone removes it. */
@@ -253,14 +253,14 @@ export interface OpenJob {
   job_id: string;
   state: JobState;
   summary: string;
-  donor_said?: string;
+  worker_said?: string;
   node_said?: string;
   reason: string | null;
   /** The last line the work printed; '' when there is none. */
   last_line: string;
 }
 
-/** Which of the project's jobs were open at an event cursor: given back, only newer events are read. */
+/** Which of the queen's jobs were open at an event cursor: given back, only newer events are read. */
 export interface OpenMark {
   cursor: number;
   open: string[];
@@ -303,13 +303,13 @@ function goesOn({ status, seq }: Pick<ClearResult, 'status' | 'seq'>): boolean {
 
 export class Bridge {
   private readonly key: KeyPair;
-  private readonly secrets: ProjectSecrets;
-  private readonly link: ProjectLink;
-  private donors: KeyId[];
-  private readonly newDonors: () => KeyId[] | null;
+  private readonly secrets: QueenSecrets;
+  private readonly link: QueenLink;
+  private accepted: KeyId[];
+  private readonly newWorkers: () => KeyId[] | null;
   private readonly meeting: () => Promise<string[]>;
   private readonly names: () => Record<KeyId, string>;
-  /** When this bridge saw a donor taken out: a job it ended since is tried elsewhere. */
+  /** When this bridge saw a worker taken out: a job it ended since is tried elsewhere. */
   private readonly takenOut = new Map<KeyId, number>();
   private readonly clock: Clock;
   private readonly random: Random;
@@ -332,19 +332,19 @@ export class Bridge {
    * nothing, and written back as they are, so that one bad record costs neither the others nor itself.
    */
   private readonly unread = new Map<string, { job: SavedJob; entry: AsideEntry }>();
-  /** The project's event cursor, as far as any call has read it. */
+  /** The queen's event cursor, as far as any call has read it. */
   private cursor = 0;
 
   constructor(options: BridgeOptions) {
-    if (options.donors.length === 0 && options.newDonors === undefined) {
+    if (options.workers.length === 0 && options.newWorkers === undefined) {
       // None can come later either. (A job with none to take it is refused when it starts: see `allowed`.)
       throw new NectaryError('bad_request', 'the bridge needs at least one accepted worker');
     }
     this.key = options.key;
     this.secrets = options.secrets;
     this.link = checkedLink(options.link);
-    this.donors = [...options.donors];
-    this.newDonors = options.newDonors ?? (() => null);
+    this.accepted = [...options.workers];
+    this.newWorkers = options.newWorkers ?? (() => null);
     this.meeting = options.meet ?? (async () => []);
     this.names = options.names ?? (() => ({}));
     this.clock = options.clock;
@@ -360,18 +360,18 @@ export class Bridge {
     if (saved !== null) this.takeIn(saved);
   }
 
-  // ---- accepted donors ---------------------------------------------------------------------------
+  // ---- accepted workers ---------------------------------------------------------------------------
 
-  private readDonors(): void {
-    const next = this.newDonors();
+  private readWorkers(): void {
+    const next = this.newWorkers();
     if (next === null) return;
-    for (const donor of this.donors) if (!next.includes(donor)) this.takenOut.set(donor, this.clock.nowMs());
-    for (const donor of next) this.takenOut.delete(donor);
-    this.donors = [...next];
+    for (const worker of this.accepted) if (!next.includes(worker)) this.takenOut.set(worker, this.clock.nowMs());
+    for (const worker of next) this.takenOut.delete(worker);
+    this.accepted = [...next];
   }
 
   /**
-   * Takes in the donors that joined since: before they are listed, and after a job is started, so that none gets a
+   * Takes in the workers that joined since: before they are listed, and after a job is started, so that none gets a
    * job before the queen was told of it. What it answers is for the queen. A node that does not answer is no fault
    * here: whatever comes next says so, with its reason.
    */
@@ -382,17 +382,17 @@ export class Bridge {
     } catch (thrown) {
       this.onProblem(`could not ask who joined: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
     }
-    this.readDonors();
+    this.readWorkers();
     return news;
   }
 
-  /** Whom a new job names. Never an empty list: to the node that means any donor. */
+  /** Whom a new job names. Never an empty list: to the node that means any worker. */
   private allowed(deny: KeyId[]): KeyId[] {
-    this.readDonors();
-    if (this.donors.every((donor) => deny.includes(donor))) {
+    this.readWorkers();
+    if (this.accepted.every((worker) => deny.includes(worker))) {
       throw new NectaryError('bad_request', 'this queen has no worker that may take the job');
     }
-    return [...this.donors];
+    return [...this.accepted];
   }
 
   // ---- start -------------------------------------------------------------------------------------
@@ -416,31 +416,31 @@ export class Bridge {
   }
 
   /**
-   * The accepted donors that do not have the model a job asks for, by what each says of itself: the job
+   * The accepted workers that do not have the model a job asks for, by what each says of itself: the job
    * leaves them out, since the model travels sealed and the node cannot tell. With none that has it the
-   * job would only wait until it expired, so it is refused here, saying what there is. A donor the node
+   * job would only wait until it expired, so it is refused here, saying what there is. A worker the node
    * has never seen counts for neither: it checks the job itself when it comes.
    *
    * With a context, those that do not say they hand it to the agent are left out too, one never seen among them:
-   * a donor of before would not refuse the job, it would run the agent without its rules and say nothing.
+   * a worker of before would not refuse the job, it would run the agent without its rules and say nothing.
    */
   private async lacking({ run, deny = [] }: StartSpec): Promise<KeyId[]> {
     if (run.kind !== 'agent' || (run.model === undefined && run.context === undefined)) return [];
     const { adapters, model } = run;
-    const accepted = (await this.workersWithin(this.callMs)).filter((worker) => !deny.includes(worker.donor));
-    const without = run.context === undefined ? [] : accepted.filter((worker) => worker.context !== true).map(({ donor }) => donor);
+    const accepted = (await this.workersWithin(this.callMs)).filter((worker) => !deny.includes(worker.worker));
+    const without = run.context === undefined ? [] : accepted.filter((worker) => worker.context !== true).map(({ worker }) => worker);
     if (accepted.length > 0 && without.length === accepted.length) {
       throw new NectaryError('bad_request', 'no worker of this queen says that its agents get the context a job brings: it has never reached the node, or it or the node is of a version before that. Update them; or start the job with an empty context, its rules among the files and named in the instructions');
     }
     if (model === undefined) return without;
-    const workers = accepted.filter((worker) => worker.last_seen_ms !== null && !without.includes(worker.donor));
+    const workers = accepted.filter((worker) => worker.last_seen_ms !== null && !without.includes(worker.worker));
     const clis = workers.map((worker) => ({
-      donor: worker.donor,
+      worker: worker.worker,
       // One paused is still one it has: the job may wait for it.
       has: adapters.filter((name) => worker.adapters.includes(name) || worker.paused.some((pause) => pause.adapter === name)).map((name) => ({ name, models: worker.models?.[name] })),
     }));
     const lacks = clis.filter(({ has }) => !has.some(({ models }) => models === undefined || models.includes(model)));
-    if (workers.length === 0 || lacks.length < clis.length) return [...without, ...lacks.map(({ donor }) => donor)];
+    if (workers.length === 0 || lacks.length < clis.length) return [...without, ...lacks.map(({ worker }) => worker)];
     const offered = Object.fromEntries(adapters.map((name) => [name, [...new Set(clis.flatMap(({ has }) => has.flatMap((cli) => (cli.name === name ? (cli.models ?? []) : []))))]]));
     throw new NectaryError('bad_request', `no worker of this queen has the model ${said(model, 128)} for ${adapters.join(', ')}. The models they say they have are under details.models`, { details: { models: offered } });
   }
@@ -479,21 +479,21 @@ export class Bridge {
     const now = this.clock.nowMs();
     const draft: JobDraft = {
       job_id: toHex(this.random.bytes(16)),
-      project: this.key.id,
+      queen: this.key.id,
       created_at_ms: now,
       expires_at_ms: now + (spec.expiresInMs ?? this.expiresInMs),
       run: spec.run,
       inputs,
-      // The protocol's default is docker; the project already chose its donors, so each donor's
+      // The protocol's default is docker; the queen already chose its workers, so each worker's
       // policy decides where the job runs unless the queen asks for one sandbox.
       needs: { ...spec.needs, sandbox: spec.needs?.sandbox ?? 'any' },
-      donors: { allow: this.allowed(spec.deny ?? []), deny: spec.deny ?? [] },
+      workers: { allow: this.allowed(spec.deny ?? []), deny: spec.deny ?? [] },
       attempts: spec.attempts ?? DEFAULT_ATTEMPTS,
     };
     return this.sealed(draft, new Map(), refs);
   }
 
-  /** The job as it leaves: sealed for the donors it names, and signed. */
+  /** The job as it leaves: sealed for the workers it names, and signed. */
   private sealed(draft: JobDraft, blobs: Map<string, Body>, refs: Map<string, BlobRef>): Started {
     const job = checkJob(draft);
     checkPlace(job);
@@ -534,8 +534,8 @@ export class Bridge {
   }
 
   /**
-   * A job lost while a follow-up this bridge sent had no result: its donor vanished before the
-   * node noticed, and only that donor had the workspace. The turn goes on in a new job, as `send`
+   * A job lost while a follow-up this bridge sent had no result: its worker vanished before the
+   * node noticed, and only that worker had the workspace. The turn goes on in a new job, as `send`
    * does when the node says so at once, and the view names it.
    */
   private async carryOn(jobId: string): Promise<void> {
@@ -559,9 +559,9 @@ export class Bridge {
   }
 
   /**
-   * A job ended by a donor the project had already taken out: its result is refused, so that attempt
+   * A job ended by a worker the queen had already taken out: its result is refused, so that attempt
    * counts as lost and the ones left go on in a new job, which the view names. Only what ended after
-   * the donor was seen taken out: a result read and used before that is not made again by itself.
+   * the worker was seen taken out: a result read and used before that is not made again by itself.
    */
   private async tryElsewhere(status: JobStatus): Promise<void> {
     if (this.takenOut.size === 0) return;
@@ -570,22 +570,22 @@ export class Bridge {
     if (entry === undefined || entry.followups.size > 0 || entry.restartedAs !== undefined) return;
     const { job } = entry;
     const attempts = job.attempts - status.attempts_used;
-    if (attempts < 1 || this.donors.every((donor) => job.donors.deny.includes(donor))) return;
+    if (attempts < 1 || this.accepted.every((worker) => job.workers.deny.includes(worker))) return;
     const envelopes = await this.call('read the results', () => this.link.results(job.job_id));
     const last = envelopes.at(-1);
     if (last === undefined) return;
-    let donor: KeyId;
+    let worker: KeyId;
     try {
       const opened = open(last);
       if (opened.kind !== 'sealed_result') return;
       // Of this very job: a result of another one, stored under this, says nothing of who ended it.
       if (opened.payload.job_id !== job.job_id || opened.payload.job_sha256 !== entry.sha256) return;
-      ({ donor } = opened.payload);
+      ({ worker } = opened.payload);
     } catch {
       // Altered on the way: `result` says so, and it is no reason for a new job.
       return;
     }
-    const since = this.takenOut.get(donor);
+    const since = this.takenOut.get(worker);
     if (since === undefined || status.since_ms < since) return;
     await this.replace(entry, 0, '', () => this.again(entry, { run: job.run, inputs: job.inputs, attempts }, entry.refs));
   }
@@ -610,7 +610,7 @@ export class Bridge {
   }
 
   /**
-   * The jobs this project started and has not closed, newest first, as it sent them: from its own
+   * The jobs this queen started and has not closed, newest first, as it sent them: from its own
    * journal, with no call to the node. What each is doing is `status`'s to say.
    */
   known(): Job[] {
@@ -630,7 +630,7 @@ export class Bridge {
   }
 
   /**
-   * The project's jobs that wait or run, whoever started them, oldest first. One call for the
+   * The queen's jobs that wait or run, whoever started them, oldest first. One call for the
    * events since `mark` and one for each open job, none retried: for a view that is drawn again
    * soon and must not hold anyone up.
    */
@@ -679,8 +679,8 @@ export class Bridge {
   }
 
   /**
-   * What the work last printed. A sealed job's lines open with the project's keys alone, so also for
-   * a job another bridge of the project started.
+   * What the work last printed. A sealed job's lines open with the queen's keys alone, so also for
+   * a job another bridge of the queen started.
    */
   private tailOf(status: JobStatus): string {
     return this.opened(status).worker?.progress?.tail ?? '';
@@ -709,12 +709,12 @@ export class Bridge {
     const opened = { ...this.opened(status) };
     // Carried on in another job, which the view names: what became of the folder here no longer matters.
     if (entry?.restartedAs !== undefined && opened.kept === null) delete opened.kept;
-    const { summary, reason, donor_said, node_said } = explain(opened, last, bad, opened.unsigned, aside);
+    const { summary, reason, worker_said, node_said } = explain(opened, last, bad, opened.unsigned, aside);
     const view: JobView = {
       job_id: status.job_id,
       state: status.state,
       summary,
-      ...(donor_said === undefined ? {} : { donor_said }),
+      ...(worker_said === undefined ? {} : { worker_said }),
       ...(node_said === undefined ? {} : { node_said }),
       reason,
       since_ms: status.since_ms,
@@ -722,7 +722,7 @@ export class Bridge {
       attempts_used: status.attempts_used,
       timeline: status.timeline,
     };
-    if (status.worker !== undefined) view.donor = status.worker.donor;
+    if (status.worker !== undefined) view.worker = status.worker.worker;
     if (status.kept !== undefined && status.kept !== null) view.kept = status.kept;
     if (aside > 0) view.set_aside = aside;
     if (entry?.restartedAs !== undefined) view.restarted_as = entry.restartedAs;
@@ -761,7 +761,7 @@ export class Bridge {
       message: manyLines(result.message),
       files: result.files.map((file, index) => ({ ...file, name: names[index]! })),
       refs: saidWithin(result.refs) as Result['refs'],
-      donor: result.donor,
+      worker: result.worker,
       claimed: saidWithin(result.claimed) as Result['claimed'],
       timings: result.timings,
       started_at_ms: result.started_at_ms,
@@ -773,7 +773,7 @@ export class Bridge {
   }
 
   /**
-   * A file of the job's latest result, in memory. Its bytes are checked against the hash the donor
+   * A file of the job's latest result, in memory. Its bytes are checked against the hash the worker
    * signed. `too_large`, before anything is fetched, past `maxBytes`: `saveFile` takes any size.
    */
   async getFile(jobId: string, name: string, maxBytes = Number.POSITIVE_INFINITY): Promise<FileAnswer> {
@@ -846,7 +846,7 @@ export class Bridge {
 
   /**
    * The highest-seq result that verifies, the last to arrive among equals. Each stored result is
-   * checked by itself: one that does not verify, or is of a donor the project does not accept, is
+   * checked by itself: one that does not verify, or is of a worker the queen does not accept, is
    * left aside and named, and does not hide the work of another. With none that verifies, the first
    * fault is the answer; and so is the last one while the latest follow-up sent has no result that
    * verifies.
@@ -870,14 +870,14 @@ export class Bridge {
       if (faults.length > 0) throw faults[0]!;
       return null;
     }
-    // A turn this project asked for, with no answer that verifies and one that does not: the older
+    // A turn this queen asked for, with no answer that verifies and one that does not: the older
     // result is not handed over as if it were the answer.
     const asked = Math.max(0, ...entry.followups.keys());
     if (faults.length > 0 && best.payload.seq < asked) throw faults.at(-1)!;
     return { ...best, aside: faults.map((fault) => `${fault.code}: ${fault.message}`) };
   }
 
-  /** Whether this project sent follow-up `seq` of the job, by this bridge or another on its journal. */
+  /** Whether this queen sent follow-up `seq` of the job, by this bridge or another on its journal. */
   private sent(entry: Started, seq: number): boolean {
     const known = () => entry.followups.has(seq) || [...entry.restarts.keys()].some((key) => key.startsWith(`${seq}\u0000`));
     if (known()) return true;
@@ -891,7 +891,7 @@ export class Bridge {
     if (payload.job_id !== entry.job.job_id || payload.job_sha256 !== entry.sha256) {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another job');
     }
-    // A result past the first answers a follow-up: one nobody sent is a donor's own turn, and the highest seq would win.
+    // A result past the first answers a follow-up: one nobody sent is a worker's own turn, and the highest seq would win.
     if (payload.seq > 0 && !this.sent(entry, payload.seq)) {
       throw new NectaryError('hash_mismatch', `a result answers follow-up ${payload.seq} of the job, which this queen never sent`);
     }
@@ -900,9 +900,9 @@ export class Bridge {
     if (opened.followup_sha256 !== null && sent !== undefined && opened.followup_sha256 !== payloadSha(sent.envelope)) {
       throw new NectaryError('hash_mismatch', 'a result of the job answers another follow-up than the one sent');
     }
-    if (!this.donors.includes(payload.donor) || entry.job.donors.deny.includes(payload.donor)) {
-      throw new NectaryError('bad_signature', `a result is signed by ${donorName(payload.donor)}, which is no worker of this queen`, {
-        details: { donor: payload.donor },
+    if (!this.accepted.includes(payload.worker) || entry.job.workers.deny.includes(payload.worker)) {
+      throw new NectaryError('bad_signature', `a result is signed by ${workerName(payload.worker)}, which is no worker of this queen`, {
+        details: { worker: payload.worker },
       });
     }
     return { payload, sha256, refs };
@@ -911,7 +911,7 @@ export class Bridge {
   // ---- send --------------------------------------------------------------------------------------
 
   /**
-   * More instructions for an agent job that ended, done or failed, to the donor that keeps its workspace. When that donor
+   * More instructions for an agent job that ended, done or failed, to the worker that keeps its workspace. When that worker
    * is gone, a new job carries on with the same inputs, the last result's files under
    * `previous/`, and every instruction so far: the queen gets an answer either way.
    */
@@ -937,7 +937,7 @@ export class Bridge {
 
     const earlier = entry.followups.get(seq);
     if (latest.payload.status !== 'done' && earlier?.text !== text) {
-      // A failed result may be of a donor that gave the job back: another has it by now, or will. Asked before the
+      // A failed result may be of a worker that gave the job back: another has it by now, or will. Asked before the
       // follow-up is noted, or one that was refused here would be carried on later.
       const { state } = await this.call('read the job status', () => this.link.status(jobId));
       if (state !== 'failed') throw new NectaryError('state_conflict', `a follow-up continues a job that ended; this one is ${state}`, { details: { state } });
@@ -948,7 +948,7 @@ export class Bridge {
         : signFollowup(
             {
               job_id: jobId,
-              project: this.key.id,
+              queen: this.key.id,
               seq,
               prev_result: latest.sha256,
               instructions: text,
@@ -964,14 +964,14 @@ export class Bridge {
       await this.call('send the follow-up', () => this.link.followup(envelope));
       return { job_id: jobId, seq, restarted: false };
     } catch (thrown) {
-      if (!(thrown instanceof NectaryError) || thrown.code !== 'donor_lost') throw thrown;
+      if (!(thrown instanceof NectaryError) || thrown.code !== 'worker_lost') throw thrown;
     }
     return this.restart(entry, latest, seq, text);
   }
 
   /**
    * A new job that carries on from `last` with every instruction so far and `text`, the follow-up
-   * at `seq` that the old donor will never answer. Once it is submitted the follow-up is dropped
+   * at `seq` that the old worker will never answer. Once it is submitted the follow-up is dropped
    * from the old job, so it is neither restarted again nor counted twice.
    */
   private restart(entry: Started, last: Verified, seq: number, text: string): Promise<SendAnswer> {
@@ -1020,7 +1020,7 @@ export class Bridge {
       size: file.size,
       path: `${PREVIOUS_DIR}/${file.name}`,
     }));
-    // The files of the last result go on as the donor sealed them: the node has those blobs.
+    // The files of the last result go on as the worker sealed them: the node has those blobs.
     const refs = new Map(entry.refs);
     for (const file of last.payload.files) {
       const ref = last.refs.get(file.name);
@@ -1034,17 +1034,17 @@ export class Bridge {
     return this.again(entry, { run: { ...run, instructions }, inputs: [...kept, ...previous], attempts: entry.job.attempts }, refs);
   }
 
-  /** A new job with the needs of `entry`, for the donors accepted now. */
+  /** A new job with the needs of `entry`, for the workers accepted now. */
   private again(entry: Started, what: Pick<Job, 'run' | 'inputs' | 'attempts'>, refs: Map<string, BlobRef>): Started {
-    const { needs, donors } = entry.job;
+    const { needs, workers } = entry.job;
     const draft: JobDraft = {
       job_id: toHex(this.random.bytes(16)),
-      project: this.key.id,
+      queen: this.key.id,
       created_at_ms: this.clock.nowMs(),
       expires_at_ms: this.clock.nowMs() + this.expiresInMs,
       ...what,
       needs,
-      donors: { allow: this.allowed(donors.deny), deny: donors.deny },
+      workers: { allow: this.allowed(workers.deny), deny: workers.deny },
     };
     // The new job's blobs are the old job's and the result's: the node has them, unless closed.
     return this.sealed(draft, entry.blobs, refs);
@@ -1053,7 +1053,7 @@ export class Bridge {
   // ---- stop, close, workers ----------------------------------------------------------------------
 
   async stop(jobId: string, reason = ''): Promise<JobView> {
-    const envelope = seal('cancel', { job_id: jobId, project: this.key.id, reason }, this.key);
+    const envelope = seal('cancel', { job_id: jobId, queen: this.key.id, reason }, this.key);
     await this.call('cancel the job', () => this.link.cancel(envelope));
     return this.status(jobId);
   }
@@ -1101,33 +1101,32 @@ export class Bridge {
     }
   }
 
-  /** The accepted donors and what each offers now, including those the node has never seen. */
+  /** The accepted workers and what each offers now, including those the node has never seen. */
   async workers(): Promise<WorkerView[]> {
     return this.workersWithin(this.readMs);
   }
 
   /**
-   * Donors that say at the node that they work for this project, and that it has not accepted: none of them gets a
+   * Workers that say at the node that they work for this queen, and that it has not accepted: none of them gets a
    * job. It is their word, carried by the node, so whoever accepts one compares its key with what its machine printed.
    */
-  async asking(): Promise<Array<{ donor: KeyId; key: string; online: boolean; accept: string }>> {
+  async asking(): Promise<Array<{ worker: KeyId; key: string; online: boolean; accept: string }>> {
     const seen = await this.call('list the workers', () => this.link.workers(), this.readMs);
     return seen
-      .filter(({ donor }) => isKeyId(donor) && !this.donors.includes(donor))
-      .map(({ donor, online }) => ({ donor, key: fingerprint(donor), online: online === true, accept: `nectary accept ${fingerprint(donor)}` }));
+      .filter(({ worker }) => isKeyId(worker) && !this.accepted.includes(worker))
+      .map(({ worker, online }) => ({ worker, key: fingerprint(worker), online: online === true, accept: `nectary accept ${fingerprint(worker)}` }));
   }
 
   private async workersWithin(limitMs: number): Promise<WorkerView[]> {
     const seen = await this.call('list the workers', () => this.link.workers(), limitMs);
     const names = this.names();
-    return this.donors.map((donor) => {
-      const known = seen.find((worker) => worker.donor === donor);
-      const field = names[donor] === undefined ? `donor ${fingerprint(donor)}` : `${said(names[donor], 40)}, donor ${fingerprint(donor)},`;
-      const name = shownName({ name: field });
+    return this.accepted.map((worker) => {
+      const known = seen.find((one) => one.worker === worker);
+      const name = names[worker] === undefined ? `worker ${fingerprint(worker)}` : `${said(names[worker], 40)}, worker ${fingerprint(worker)},`;
       if (known === undefined) {
         return {
-          donor,
-          name: field,
+          worker,
+          name,
           online: false,
           last_seen_ms: null,
           free_slots: 0,
@@ -1138,11 +1137,11 @@ export class Bridge {
         };
       }
       const ago = duration(this.clock.nowMs() - known.last_seen_ms);
-      // Adapter names are a donor's too, but of a shape that holds no sentence: letters, digits and dashes, 32 at most.
+      // Adapter names are a worker's too, but of a shape that holds no sentence: letters, digits and dashes, 32 at most.
       const runs = [...known.kinds, ...known.adapters.map((adapter) => `adapter ${adapter}`)].join(', ') || 'nothing';
       const paused = (known.paused ?? []).map((pause) => ({ ...pause, ...(pause.models === undefined ? {} : { models: pause.models.map((model) => said(model, 128)) }) }));
       const pauses = paused.map((pause) => ` ${this.pauseWords(pause, known.adapters.includes(pause.adapter))}.`).join('');
-      // Only the fields the bridge knows, and each text of the donor's cleaned and cut.
+      // Only the fields the bridge knows, and each text of the worker's cleaned and cut.
       const resources = known.resources === undefined ? undefined : { ...known.resources, ...(known.resources.gpus === undefined ? {} : { gpus: known.resources.gpus.map((gpu) => ({ model: said(gpu.model, 128), memory_mb: gpu.memory_mb })) }) };
       const agent_tools = known.agent_tools?.map((tool) => said(tool, 256));
       const models = known.models === undefined ? undefined : Object.fromEntries(Object.entries(known.models).map(([adapter, names]) => [adapter, [names].flat().map((model) => said(model, 128))]));
@@ -1155,11 +1154,11 @@ export class Bridge {
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${limitWords(known.limits)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under donor_said.'}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${limitWords(known.limits)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under worker_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
       return {
-        donor,
-        name: field,
+        worker,
+        name,
         online: known.online,
         last_seen_ms: known.last_seen_ms,
         free_slots: known.free_slots,
@@ -1179,12 +1178,12 @@ export class Bridge {
         ...(known.egress === undefined ? {} : { egress: known.egress }),
         ...(known.env === undefined ? {} : { env: known.env }),
         summary,
-        ...(known.online && declared !== '' ? { donor_said: said(declared, 1000) } : {}),
+        ...(known.online && declared !== '' ? { worker_said: said(declared, 1000) } : {}),
       };
     });
   }
 
-  /** `partly`: the CLI goes on with other models. Which are out is the donor's text: it is in `paused`. */
+  /** `partly`: the CLI goes on with other models. Which are out is the worker's text: it is in `paused`. */
   private pauseWords(pause: WorkerInfo['paused'][number], partly: boolean): string {
     const what = partly ? `${pause.adapter}, some of its models (in paused)` : pause.adapter;
     const none = partly ? 'no job for them' : `no ${pause.adapter} job`;
@@ -1262,8 +1261,8 @@ export class Bridge {
       try {
         this.absorbJob(job, gone);
       } catch (thrown) {
-        // A journal of another project is the wrong key or the wrong directory, not a bad record: nothing is written into it.
-        if (thrown instanceof NectaryError && thrown.details.project !== undefined) throw thrown;
+        // A journal of another queen is the wrong key or the wrong directory, not a bad record: nothing is written into it.
+        if (thrown instanceof NectaryError && thrown.details.queen !== undefined) throw thrown;
         if (this.setAside(job, thrown, since)) found += 1;
       }
     }
@@ -1334,15 +1333,15 @@ export class Bridge {
     {
       const head = jobHeadOf(job.envelope);
       if (gone.has(head.job_id)) return;
-      if (head.project !== this.key.id || job.envelope.key !== this.key.id) {
+      if (head.queen !== this.key.id || job.envelope.key !== this.key.id) {
         throw new NectaryError('bad_request', `the journal holds job ${head.job_id} of another queen`, {
-          details: { job_id: head.job_id, project: head.project },
+          details: { job_id: head.job_id, queen: head.queen },
         });
       }
       const { job: payload, sha256, refs } = openJob(job.envelope, this.secrets);
-      if (payload.project !== this.key.id) {
+      if (payload.queen !== this.key.id) {
         throw new NectaryError('bad_request', `the journal holds job ${payload.job_id} of another queen`, {
-          details: { job_id: payload.job_id, project: payload.project },
+          details: { job_id: payload.job_id, queen: payload.queen },
         });
       }
       // Before anything of the entry is taken: a job is known whole or left aside whole.
@@ -1418,7 +1417,7 @@ export class Bridge {
    * the node asks for (`retry_after_s`) is never longer than the retry rule's longest.
    */
   private async call<T>(what: string, fn: () => Promise<T>, limitMs: number | null = this.callMs): Promise<T> {
-    this.readDonors();
+    this.readWorkers();
     const from = this.clock.nowMs();
     const until = limitMs === null ? Infinity : from + limitMs;
     for (let retry = 1; ; retry += 1) {
@@ -1519,7 +1518,7 @@ function asHashes(value: unknown): string[] {
 }
 
 /**
- * Said before a job is started, so that nobody learns it from a job that waits: what the donor allows is its owner's
+ * Said before a job is started, so that nobody learns it from a job that waits: what the worker allows is its owner's
  * to widen, on that machine, and no job can ask for more.
  */
 function limitWords(limits: WorkerInfo['limits']): string {

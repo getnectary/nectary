@@ -13,7 +13,7 @@ export interface Texts {
   said: Record<string, Array<{ en: string; es: string }>>;
 }
 
-export const PAGES = ['node-page.html', 'donor-page.html', 'queen-page.html'] as const;
+export const PAGES = ['node-page.html', 'worker-page.html', 'queen-page.html'] as const;
 export type PageName = (typeof PAGES)[number];
 
 export const CLI = join(import.meta.dirname, '..', '..', 'src', 'cli');

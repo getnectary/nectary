@@ -1,13 +1,13 @@
 // `node scripts/local.ts [--home ~/.nectary] [--port 7070]`: sets up this machine to use Nectary
-// from this repo, with one donor of its own. Makes what is missing and never overwrites:
+// from this repo, with one worker of its own. Makes what is missing and never overwrites:
 //
-//   <repo>/.nectary/project.key      the project's key (the bridge's default place, git-ignored)
+//   <repo>/.nectary/queen.key        the queen's key (the bridge's default place, git-ignored)
 //   <repo>/.mcp.json                 the bridge as an MCP server for the queen (Claude Code here)
-//   <home>/donor/donor.key           the donor's key
-//   <home>/donor/policy.json         works for this project only, on this machine (host), claude
-//   <home>/donor/claude.env          variables for the donor's claude CLI (another provider), 0600
+//   <home>/worker/worker.key         the worker's key
+//   <home>/worker/policy.json         works for this queen only, on this machine (host), claude
+//   <home>/worker/claude.env         variables for the worker's claude CLI (another provider), 0600
 //
-// Node and donor live outside the repo on purpose: the worker's folders must not sit inside the
+// Node and worker live outside the repo on purpose: the worker's folders must not sit inside the
 // project. Prints the two commands to start, each in its own terminal; the queen starts the bridge.
 
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadKey } from '../src/cli/common.ts';
+import { takeUpHome, takeUpQueen } from '../src/cli/old-names.ts';
 import { systemRandom } from '../src/runtime/index.ts';
 
 const REPO = resolve(import.meta.dirname, '..');
@@ -31,20 +32,22 @@ function writeOnce(path: string, text: string, mode = 0o644): boolean {
   return true;
 }
 
-// Project side, in the repo: what the bridge would make on its first start.
-const projectDir = join(REPO, '.nectary');
-mkdirSync(projectDir, { recursive: true, mode: 0o700 });
-writeOnce(join(projectDir, '.gitignore'), '*\n');
-const project = loadKey(join(projectDir, 'project.key'), systemRandom);
+// Queen side, in the repo: what the bridge would make on its first start.
+const queenDir = join(REPO, '.nectary');
+mkdirSync(queenDir, { recursive: true, mode: 0o700 });
+writeOnce(join(queenDir, '.gitignore'), '*\n');
+takeUpQueen(queenDir);
+const queen = loadKey(join(queenDir, 'queen.key'), systemRandom);
 
-// Donor and node side, outside the repo.
-const donorDir = join(home, 'donor');
-mkdirSync(donorDir, { recursive: true, mode: 0o700 });
+// Worker and node side, outside the repo.
+await takeUpHome(home);
+const workerDir = join(home, 'worker');
+mkdirSync(workerDir, { recursive: true, mode: 0o700 });
 mkdirSync(join(home, 'node'), { recursive: true, mode: 0o700 });
-const donor = loadKey(join(donorDir, 'donor.key'), systemRandom);
+const worker = loadKey(join(workerDir, 'worker.key'), systemRandom);
 
 const policy = {
-  projects: { [project.id]: { kinds: ['agent', 'command'], sandboxes: ['host'], agent_tools: [] } },
+  queens: { [queen.id]: { kinds: ['agent', 'command'], sandboxes: ['host'], agent_tools: [] } },
   adapters: ['claude'],
   resources: { cpu: 4, memory_mb: 8192 },
   egress: [],
@@ -53,12 +56,12 @@ const policy = {
   slots: 1,
   keep_idle_ms: 30 * 60 * 1000,
 };
-const policyPath = join(donorDir, 'policy.json');
+const policyPath = join(workerDir, 'policy.json');
 if (!writeOnce(policyPath, JSON.stringify(policy, null, 2) + '\n')) {
-  process.stderr.write(`kept ${policyPath}: check it still names queen ${project.id}\n`);
+  process.stderr.write(`kept ${policyPath}: check it still names queen ${queen.id}\n`);
 }
 
-const envPath = join(donorDir, 'claude.env');
+const envPath = join(workerDir, 'claude.env');
 writeOnce(
   envPath,
   [
@@ -78,23 +81,23 @@ chmodSync(envPath, 0o600);
 
 const mcp = {
   mcpServers: {
-    nectary: { command: 'node', args: [join(REPO, 'src/cli/bridge.ts'), '--node', url, '--worker', donor.id] },
+    nectary: { command: 'node', args: [join(REPO, 'src/cli/bridge.ts'), '--node', url, '--worker', worker.id] },
   },
 };
 const mcpPath = join(REPO, '.mcp.json');
 if (!writeOnce(mcpPath, JSON.stringify(mcp, null, 2) + '\n')) {
-  process.stderr.write(`kept ${mcpPath}: its nectary server must say --node ${url} --worker ${donor.id}\n`);
+  process.stderr.write(`kept ${mcpPath}: its nectary server must say --node ${url} --worker ${worker.id}\n`);
 }
 
 process.stdout.write(
   [
-    `queen  ${project.id}`,
-    `worker ${donor.id}`,
+    `queen  ${queen.id}`,
+    `worker ${worker.id}`,
     '',
     'Terminal 1, the node:',
-    `  node ${join(REPO, 'src/cli/node.ts')} --listen 127.0.0.1:${values.port} --project ${project.id} --worker ${donor.id} --store ${join(home, 'node', 'node.db')}`,
+    `  node ${join(REPO, 'src/cli/node.ts')} --listen 127.0.0.1:${values.port} --queen ${queen.id} --worker ${worker.id} --store ${join(home, 'node', 'node.db')}`,
     'Terminal 2, the worker (fill claude.env first to use another provider):',
-    `  node ${join(REPO, 'src/cli/donor.ts')} --node ${url} --key ${join(donorDir, 'donor.key')} --policy ${policyPath} --work ${join(home, 'donor', 'work')} --claude-env ${envPath}`,
+    `  node ${join(REPO, 'src/cli/worker.ts')} --node ${url} --key ${join(workerDir, 'worker.key')} --policy ${policyPath} --work ${join(home, 'worker', 'work')} --claude-env ${envPath}`,
     'Then restart Claude Code in this repo and approve the nectary MCP server.',
     `The same jobs from a shell, once it has started: node ${join(REPO, 'src/cli/jobs.ts')} --help`,
     '',

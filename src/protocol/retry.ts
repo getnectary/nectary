@@ -1,4 +1,4 @@
-// When to send a request again. One rule for bridge and donor, so they fail the same way.
+// When to send a request again. One rule for bridge and worker, so they fail the same way.
 
 import type { NectaryError } from './errors.ts';
 

@@ -25,11 +25,11 @@ async function working(page: string) {
   const node = await up(queen, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/);
   writeFileSync(join(queen, 'node', 'node.json'), JSON.stringify({ listen: new URL(node.line.slice(node.line.indexOf('http'))).host }));
   nectary(queen, ['init']);
-  await expect.poll(() => nectary(queen, ['invite', 'donor']).err, { timeout: 10_000 }).toContain('a secret');
+  await expect.poll(() => nectary(queen, ['invite', 'worker']).err, { timeout: 10_000 }).toContain('a secret');
   const home = folder();
   env(home);
-  writeFileSync(join(home, 'donor', 'donor.json'), JSON.stringify({ page }));
-  const joined = nectary(home, ['join', codeIn(nectary(queen, ['invite', 'donor', 'linux']).out), '--host']);
+  writeFileSync(join(home, 'worker', 'worker.json'), JSON.stringify({ page }));
+  const joined = nectary(home, ['join', codeIn(nectary(queen, ['invite', 'worker', 'linux']).out), '--host']);
   expect(joined.code, joined.err).toBe(0);
   await expect.poll(() => nectary(queen, ['jobs', 'workers']).out, { timeout: 10_000 }).toContain('is online');
   return { home, run: (...args: string[]) => nectary(queen, args) };
@@ -57,7 +57,7 @@ describe('the worker of a machine, for its screen', { timeout: 60_000 }, () => {
     const { mark } = found.state.asks[0]!;
     await expect(source.allow({ job_id: id, mark: '0'.repeat(64), how: 'once' })).rejects.toMatchObject({ code: 'state_conflict' });
     await source.allow({ job_id: id, mark, how: 'once' });
-    const policy = join(home, 'donor', 'policy.json');
+    const policy = join(home, 'worker', 'policy.json');
     const after = readFileSync(policy, 'utf8');
     await source.allow({ job_id: id, mark, how: 'once' });
     expect(readFileSync(policy, 'utf8')).toBe(after);
@@ -69,8 +69,8 @@ describe('the worker of a machine, for its screen', { timeout: 60_000 }, () => {
   it('where none runs, says so and how to start one, of one that was lent and of one that never was', async () => {
     const home = folder();
     expect(top(home)).toMatchObject({ code: 0, out: expect.stringMatching(/^no worker runs on this machine, and it works for nobody yet: nectary invite worker/) });
-    writeFileSync(join(home, 'donor', 'donor.json'), JSON.stringify({ node: 'http://127.0.0.1:9' }));
-    writeFileSync(join(home, 'donor', 'policy.json'), '{}');
+    writeFileSync(join(home, 'worker', 'worker.json'), JSON.stringify({ node: 'http://127.0.0.1:9' }));
+    writeFileSync(join(home, 'worker', 'policy.json'), '{}');
     expect(top(home, '--plain')).toMatchObject({ code: 0, out: 'no worker runs on this machine: nectary worker start starts it\n' });
     expect(JSON.parse(top(home, '--json').out)).toMatchObject({ runs: false, worker: null });
     expect(top(home, '--now')).toMatchObject({ code: 2, err: expect.stringContaining('--now') });

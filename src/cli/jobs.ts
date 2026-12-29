@@ -1,6 +1,6 @@
 // `node src/cli/jobs.ts <command> ...`: start, follow and collect jobs from a shell, over the same
-// key and journal as the MCP bridge. `--help` lists the commands. The node and the donors are the
-// ones the bridge was last started with, unless --node and --donor say others.
+// key and journal as the MCP bridge. `--help` lists the commands. The node and the workers are the
+// ones the bridge was last started with, unless --node and --worker say others.
 
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -11,12 +11,13 @@ import { COMMANDS_HELP, runCommand } from '../bridge/index.ts';
 import { Tickets } from '../node/index.ts';
 import { NectaryError, toBase64Url } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
-import { asDonor, fail, isMain, orFail } from './common.ts';
+import { bothWords, fail, isMain, oneWord, orFail } from './common.ts';
 import { linesOf } from './lend-line.ts';
 import { statusLine } from './line.ts';
 import { depthOf, depthOn, faceOf, helpWords } from './look.ts';
-import { openBridge } from './project.ts';
-import { DEFAULT_DIR } from './project-dir.ts';
+import { nowAt, takeUpQueen } from './old-names.ts';
+import { openBridge } from './queen-bridge.ts';
+import { DEFAULT_DIR } from './queen-dir.ts';
 import { queenPage } from './queen-page.ts';
 import type { Service } from './queen.ts';
 
@@ -26,14 +27,13 @@ function parse(args: string[]) {
       args,
       strict: true,
       allowPositionals: true,
-      options: {
+      options: bothWords({
         help: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         dir: { type: 'string', default: DEFAULT_DIR },
         node: { type: 'string' },
         key: { type: 'string' },
-        donor: { type: 'string', multiple: true, default: [] },
-        worker: { type: 'string', multiple: true },
+        worker: { type: 'string', multiple: true, default: [] },
         agent: { type: 'string' },
         instructions: { type: 'string' },
         model: { type: 'string' },
@@ -51,9 +51,9 @@ function parse(args: string[]) {
         remove: { type: 'string', multiple: true },
         all: { type: 'boolean', default: false },
         port: { type: 'string' },
-      },
+      }),
     });
-    return { values: asDonor(values), positionals };
+    return { values: oneWord(values), positionals };
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
@@ -61,12 +61,13 @@ function parse(args: string[]) {
 
 /**
  * `called`: how its user started it, for the help. `service`: the one of this machine, which has the bridge of a
- * project that is set up; a node, a key or a donor given as a flag is for this command alone, and so is its bridge.
+ * queen that is set up; a node, a key or a worker given as a flag is for this command alone, and so is its bridge.
  */
 export async function main(argv: string[], called = 'node src/cli/jobs.ts', service?: Service): Promise<void> {
   // What follows `--` is the job's own command: none of it is a flag of this one.
   const at = argv.indexOf('--');
-  const { values, positionals } = parse(at < 0 ? argv : argv.slice(0, at));
+  const { values: given, positionals } = parse(at < 0 ? argv : argv.slice(0, at));
+  const values = { ...given, dir: nowAt(given.dir), key: given.key === undefined ? undefined : nowAt(given.key) };
   if (values.help || argv.length === 0) {
     process.stdout.write(helpWords(COMMANDS_HELP.replace('node src/cli/jobs.ts', called), depthOn(process.stdout)));
     process.exitCode = values.help ? 0 : 2;
@@ -74,26 +75,27 @@ export async function main(argv: string[], called = 'node src/cli/jobs.ts', serv
   }
   // A reader that goes away (`| head`) ends the command, not with a stack trace.
   process.stdout.on('error', () => process.exit(0));
-  const flagged = values.node !== undefined || values.key !== undefined || values.donor.length > 0;
+  takeUpQueen(values.dir);
+  const flagged = values.node !== undefined || values.key !== undefined || values.worker.length > 0;
   const through = flagged || !existsSync(join(values.dir, 'bridge.json')) ? undefined : service;
   if (positionals[0] === 'line') {
-    // A project that never used Nectary has no jobs to show and no reason to hear about it.
+    // A queen that never used Nectary has no jobs to show and no reason to hear about it.
     if (values.node === undefined && !existsSync(join(values.dir, 'bridge.json'))) return;
     const line = await statusLine(((await through?.openIfRunning(resolve(values.dir))) ?? openBridge(values)).bridge, values.dir, systemClock);
     process.stdout.write(line, () => process.exit(0));
     return;
   }
   if (positionals[0] === 'page') {
-    // The service has the page of every project, at an address that stays.
+    // The service has the page of every queen, at an address that stays.
     if (through !== undefined && values.port === undefined) return through.page();
     const port = values.port === undefined ? 0 : Number(values.port);
     if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`--port takes a port number, not ${values.port}`);
     // Made anew each time and kept nowhere: the page lasts as long as this command.
     const token = toBase64Url(systemRandom.bytes(32));
     const tickets = new Tickets(systemClock, systemRandom);
-    const { bridge, project, node } = openBridge(values);
-    const one = { dir: resolve(values.dir), id: project, node, bridge, takeIn: async () => void (await bridge.meet()), lines: linesOf(resolve(values.dir), node, () => node) };
-    const at = await queenPage({ projects: { all: () => [one] }, clock: systemClock, token, tickets }).listen(port);
+    const { bridge, queen, node } = openBridge(values);
+    const one = { dir: resolve(values.dir), id: queen, node, bridge, takeIn: async () => void (await bridge.meet()), lines: linesOf(resolve(values.dir), node, () => node) };
+    const at = await queenPage({ queens: { all: () => [one] }, clock: systemClock, token, tickets }).listen(port);
     process.stdout.write(`the jobs of this queen, on this machine only, until this command is stopped. Good once, for two minutes:\n${at}/#${tickets.give()}\n`);
     return;
   }

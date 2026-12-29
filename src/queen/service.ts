@@ -1,8 +1,8 @@
-// One process for each user of a machine that sends work: it holds the keys and the journals of its projects, talks to
+// One process for each user of a machine that sends work: it holds the keys and the journals of its queens, talks to
 // the node, and serves the page of their jobs. The commands and the MCP server are clients of it, so the work
 // goes on being followed whichever of them comes and goes, and a page is there at an address a browser can keep.
 //
-// It can go at any moment and lose nothing: every job is in the journal of its project before the node hears of it.
+// It can go at any moment and lose nothing: every job is in the journal of its queen before the node hears of it.
 
 import { mkdirSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -13,11 +13,11 @@ import type { StartSpec } from '../bridge/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { FileWriter, fileBody, type Body } from '../node/index.ts';
 import { asNectaryError, ERROR_CODES, errorToWire, NectaryError, toHex } from '../protocol/index.ts';
-import type { HeldProject, Projects } from './projects.ts';
-import { CallSchema, framed, ProjectSchema, unframed, type Call, type Hello } from './wire.ts';
+import type { HeldQueen, Queens } from './queens.ts';
+import { CallSchema, framed, QueenSchema, unframed, type Call, type Hello } from './wire.ts';
 
 export interface QueenServiceOptions {
-  projects: Projects;
+  queens: Queens;
   /** Of the code this runs. */
   print: string;
   pid: number;
@@ -125,14 +125,17 @@ export class QueenService {
       return { value: {} };
     }
     if (path !== '/call') throw new NectaryError('not_found', `nothing at ${path}`);
-    const named = ProjectSchema.safeParse(line);
+    if (typeof line === 'object' && line !== null && 'project' in line && !('queen' in line)) {
+      throw new NectaryError('unsupported_version', 'the Nectary that calls is older than the service of this machine: start it again, a Claude Code session too, and update it if it says this again');
+    }
+    const named = QueenSchema.safeParse(line);
     const parsed = CallSchema.safeParse(line);
     if (!named.success || !parsed.success) throw new NectaryError('bad_request', 'not a call this service has');
-    const { project, opening } = this.options.projects.at(named.data.project);
+    const { queen, opening } = this.options.queens.at(named.data.queen);
     said.push(...opening);
-    const heard = project.listen();
+    const heard = queen.listen();
     try {
-      const { value, ...more } = await this.call(project, parsed.data, rest);
+      const { value, ...more } = await this.call(queen, parsed.data, rest);
       said.push(...heard());
       return { value: { value, said }, ...more };
     } catch (thrown) {
@@ -142,23 +145,23 @@ export class QueenService {
   }
 
   private hello(): Hello {
-    const { print, pid, page, projects } = this.options;
+    const { print, pid, page, queens } = this.options;
     return {
       print,
       pid,
       since_ms: this.sinceMs,
       page: page(),
-      projects: projects.all().map((one) => ('error' in one ? one : { dir: one.dir, id: one.project.open.project, node: one.project.open.node })),
+      queens: queens.all().map((one) => ('error' in one ? one : { dir: one.dir, id: one.queen.open.queen, node: one.queen.open.node })),
     };
   }
 
-  private async call(project: HeldProject, call: Call, rest: AsyncIterable<Uint8Array>): Promise<Answer> {
-    const { bridge, project: id, own } = project.open;
+  private async call(queen: HeldQueen, call: Call, rest: AsyncIterable<Uint8Array>): Promise<Answer> {
+    const { bridge, queen: id, own } = queen.open;
     switch (call.call) {
-      case 'project':
+      case 'queen':
         return { value: { id, own } };
       case 'start':
-        return { value: await this.start(project, call, rest) };
+        return { value: await this.start(queen, call, rest) };
       case 'status':
         return { value: await bridge.status(call.id) };
       case 'wait':
@@ -170,7 +173,7 @@ export class QueenService {
       case 'result':
         return { value: await bridge.result(call.id) };
       case 'file':
-        return this.file(project, call);
+        return this.file(queen, call);
       case 'send':
         return { value: await bridge.send(call.id, call.text) };
       case 'stop':
@@ -182,7 +185,7 @@ export class QueenService {
       case 'asking':
         return { value: await bridge.asking() };
       case 'meet':
-        return { value: await project.meet() };
+        return { value: await queen.meet() };
       case 'aside':
         return { value: bridge.aside() };
       case 'remove_aside':
@@ -191,7 +194,7 @@ export class QueenService {
   }
 
   /** The bytes of the inputs come one after another, in the order they are named, and wait on disk to be sealed. */
-  private async start({ open: { bridge } }: HeldProject, { spec, files }: Extract<Call, { call: 'start' }>, rest: AsyncIterable<Uint8Array>): Promise<unknown> {
+  private async start({ open: { bridge } }: HeldQueen, { spec, files }: Extract<Call, { call: 'start' }>, rest: AsyncIterable<Uint8Array>): Promise<unknown> {
     const kept: string[] = [];
     try {
       const bodies: NonNullable<StartSpec['files']> = [];
@@ -216,7 +219,7 @@ export class QueenService {
     }
   }
 
-  private async file({ open: { bridge } }: HeldProject, { id, name, max_bytes }: Extract<Call, { call: 'file' }>): Promise<Answer> {
+  private async file({ open: { bridge } }: HeldQueen, { id, name, max_bytes }: Extract<Call, { call: 'file' }>): Promise<Answer> {
     if (max_bytes !== undefined) {
       const { bytes, ...file } = await bridge.getFile(id, name, max_bytes);
       return { value: file, bytes };

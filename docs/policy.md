@@ -43,12 +43,12 @@ nectary worker                   # runs it in this terminal: what a unit of a se
 
 ### Flags
 
-`nectary worker --help` lists them. Those given once are remembered in `~/.nectary/donor/donor.json`: edit that file to take one out.
+`nectary worker --help` lists them. Those given once are remembered in `~/.nectary/worker/worker.json`: edit that file to take one out.
 
 | flag | default | |
 | --- | --- | --- |
 | `--node <url>` | from the line | The node to work through. |
-| `--key <file>` | `donor.key` | The worker's key, made if missing. |
+| `--key <file>` | `worker.key` | The worker's key, made if missing. |
 | `--policy <file>` | `policy.json` | What this worker takes, and from whom. |
 | `--work <dir>` | `work` | Where jobs work, one folder each, and where the cache of inputs is. |
 | `--claude <program>`, `--codex <program>`, `--kimi <program>`, `--gemini <program>`, `--opencode <program>`, `--qwen <program>` | the same word | The agent CLIs, by the command that starts each. |
@@ -59,18 +59,18 @@ nectary worker                   # runs it in this terminal: what a unit of a se
 | `--open-page <address>` | `off` | Its page for other machines: `0.0.0.0:7444`. |
 | `--plain` | | A line for each event, in place of the live screen. |
 
-Files whose place nobody said are in `~/.nectary/donor`.
+Files whose place nobody said are in `~/.nectary/worker`.
 
 ## The policy
 
-`~/.nectary/donor/policy.json`. The worker reads it again when it changes: no restart. An edit that is not good changes nothing; the
+`~/.nectary/worker/policy.json`. The worker reads it again when it changes: no restart. An edit that is not good changes nothing; the
 worker says which field is wrong and goes on with the policy it had.
 
 What the line writes for a machine with eight cores and 16 GB, lent to one queen for commands in Docker:
 
 ```json
 {
-  "projects": {
+  "queens": {
     "ed25519:<the queen's key>": { "kinds": ["command"], "sandboxes": ["docker"] }
   },
   "adapters": [],
@@ -100,7 +100,7 @@ what her jobs ask for, and nobody edits the policy for a build that needs one mo
 It is for a machine among people who trust each other: a team and its own machines. For anybody else leave it out, and say for each
 queen what she gets, in the fields below.
 
-What stays yours with it on: which queens (`projects`), which kinds of job each may send and whether on `host` (`kinds` and
+What stays yours with it on: which queens (`queens`), which kinds of job each may send and whether on `host` (`kinds` and
 `sandboxes` of her entry), and what the machine has to give, which is all of [the whole machine](#for-the-whole-machine):
 resources, slots, the longest a job may run, the images of its agents.
 
@@ -108,7 +108,7 @@ Taking it out puts every queen back to what her entry says.
 
 ### For each queen
 
-`projects` has one entry for each queen this worker works for, by her key id. A job of any other queen is refused.
+`queens` has one entry for each queen this worker works for, by her key id. A job of any other queen is refused.
 
 | field | default | |
 | --- | --- | --- |

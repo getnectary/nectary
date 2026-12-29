@@ -230,7 +230,7 @@ trouble, questions and recipes.
 its queen: the line that joins them is made by her and pasted on the worker, and carries a secret that the node
 never sees. So somebody who breaks into the node can lose or delay
 jobs, but has no way to read one, to give one to your workers, or to put in a worker of their own. What to look after is the
-queen's key, in `~/.nectary/project`: with it, one can run on your workers what their policies allow.
+queen's key, in `~/.nectary/queen-key`: with it, one can run on your workers what their policies allow.
 
 That holds while a machine is set up, too, when its line comes from your own machine: the line names the program by its sum, the
 program is the one your machine runs, and the node only carries it. The one line that is the node's own word is the one its page

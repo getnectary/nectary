@@ -1,4 +1,4 @@
-// The life of a job, as one table. Node, donor and bridge all use this and nothing else to decide
+// The life of a job, as one table. Node, worker and bridge all use this and nothing else to decide
 // what a job may do next. No code outside this file may assign a job state directly.
 //
 // `transition(state, event)` is pure. Every (state, event) pair has a defined answer: a new state
@@ -8,28 +8,28 @@
 import type { ErrorCode } from './errors.ts';
 
 export const JOB_STATES = [
-  'queued', // waiting for a donor
-  'leased', // a donor holds it and has not started the work
-  'running', // the donor reported that the work started
+  'queued', // waiting for a worker
+  'leased', // a worker holds it and has not started the work
+  'running', // the worker reported that the work started
   'done', // a result with status done arrived; a follow-up may still come
   'failed', // the work ended without success; an agent job may still take a follow-up
-  'lost', // the donor went silent and no attempts remain
+  'lost', // the worker went silent and no attempts remain
   'expired', // nobody took it before its expiry
-  'cancelled', // the project cancelled it
-  'closed', // the project is finished with it; the node may delete it
+  'cancelled', // the queen cancelled it
+  'closed', // the queen is finished with it; the node may delete it
 ] as const;
 export type JobState = (typeof JOB_STATES)[number];
 
 export const JOB_EVENTS = [
-  'claim', // a donor took the job
-  'started', // the donor began the work
+  'claim', // a worker took the job
+  'started', // the worker began the work
   'result_done',
   'result_failed', // result with status failed or timeout
-  'result_refused_retry', // the donor refused and another donor may try
-  'result_refused_final', // the donor refused and nobody else may try
-  'lease_expired_retry', // the donor went silent and another donor may try
-  'lease_expired_final', // the donor went silent and nobody else may try
-  'followup', // the project sent more instructions for a job that ended done or failed
+  'result_refused_retry', // the worker refused and another worker may try
+  'result_refused_final', // the worker refused and nobody else may try
+  'lease_expired_retry', // the worker went silent and another worker may try
+  'lease_expired_final', // the worker went silent and nobody else may try
+  'followup', // the queen sent more instructions for a job that ended done or failed
   'cancel',
   'queue_expired', // the job's own expiry passed while queued
   'close',

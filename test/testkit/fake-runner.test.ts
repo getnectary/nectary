@@ -10,13 +10,13 @@ import {
   VirtualClock,
   type FakeScript,
 } from '../../src/testkit/index.ts';
-import type { RunOutcome } from '../../src/donor/index.ts';
+import type { RunOutcome } from '../../src/worker/index.ts';
 
 const keys = new SeededRandom(51);
-const project = newKeyPair(keys);
+const queen = newKeyPair(keys);
 
 function job(): Job {
-  return JobSchema.parse(agentJob(project, keys));
+  return JobSchema.parse(agentJob(queen, keys));
 }
 
 function start(script: FakeScript | ((job: Job) => FakeScript)) {

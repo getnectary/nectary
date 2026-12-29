@@ -29,13 +29,13 @@ subscription works too, with the token of `claude setup-token` (see the end). An
 
    ```json
    {
-     "projects": { "<the queen's key>": { "kinds": ["agent"], "sandboxes": ["docker"], "agent_tools": ["Bash"] } },
+     "queens": { "<the queen's key>": { "kinds": ["agent"], "sandboxes": ["docker"], "agent_tools": ["Bash"] } },
      "adapters": ["claude"],
      "agent_images": { "claude": ["nectary-agents@sha256:<digest>"] }
    }
    ```
 
-   Under `projects` is each queen, the machine that sends work, by her key. The other fields are as for any policy. `"Bash"` lets the agent run any command, which every CLI but claude requires.
+   Under `queens` is each queen, the machine that sends work, by her key. The other fields are as for any policy. `"Bash"` lets the agent run any command, which every CLI but claude requires.
 
 4. Check the image with no account and no cost, from a clone of the repository:
 

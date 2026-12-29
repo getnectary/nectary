@@ -2,32 +2,39 @@
 
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { donorBoxFromSeed, keyPairFromSeed, NectaryError, projectSecretsFromSeed, toHex, type DonorBox, type KeyPair, type ProjectSecrets } from '../protocol/index.ts';
+import { workerBoxFromSeed, keyPairFromSeed, NectaryError, queenSecretsFromSeed, toHex, type WorkerBox, type KeyPair, type QueenSecrets } from '../protocol/index.ts';
 import type { Random } from '../ports.ts';
 import { depthOn, folded, helpWords, refused } from './look.ts';
 
 /** A command's flags as parseArgs takes them, each with what `--help` says of it. */
 export type Options = Record<string, NonNullable<ParseArgsConfig['options']>[string] & { help: string; value?: string }>;
 
-/**
- * A flag that names workers is `donor` in the code and in what it keeps. A person types `--worker`, and `--donor` is the
- * same: whoever has it in a script or a service goes on.
- */
-export function withWorker<T extends Record<string, object>>(options: T): T {
-  return 'donor' in options ? { ...options, worker: options.donor } : options;
+/** Another word a person may type for a flag: whoever has it in a script or a service goes on. */
+const ALSO: Record<string, string> = { worker: 'donor', queen: 'project' };
+
+/** The flags with the other word of each beside it, for parseArgs. */
+export function bothWords<T extends NonNullable<ParseArgsConfig['options']>>(options: T): T {
+  return { ...options, ...Object.fromEntries(Object.entries(ALSO).flatMap(([name, also]) => (name in options ? [[also, options[name]!]] : []))) };
 }
 
-/** What was given as `--worker` with what was given as `--donor`, under the one name. */
-export function asDonor<T extends object>(values: T): T {
-  const { worker, ...rest } = values as T & { worker?: string[]; donor?: string[] };
-  return (worker === undefined ? rest : { ...rest, donor: [...(rest.donor ?? []), ...worker] }) as T;
+/** What was given by either word, under the one name. */
+export function oneWord<T extends object>(values: T): T {
+  const given = { ...values } as Record<string, unknown>;
+  for (const [name, also] of Object.entries(ALSO)) {
+    const other = given[also];
+    delete given[also];
+    if (other === undefined) continue;
+    const own = given[name];
+    given[name] = Array.isArray(other) ? [...(Array.isArray(own) ? own : []), ...other] : own || other;
+  }
+  return given as unknown as T;
 }
 
 /** `width`: folds what each flag is said to do; without it, a flag is one line, for a program that looks for it. */
 export function flagRows(options: Options, width?: number): string[] {
   const rows: Array<[string, string]> = Object.entries(options).map(([name, { value, help }]) => {
-    const [said, more] = name === 'donor' ? ['worker', `${help}. --donor, the word before, is the same`] : [name, help];
-    return [value === undefined ? `--${said}` : `--${said} ${value}`, more];
+    const more = ALSO[name] === undefined ? help : `${help}. --${ALSO[name]}, the word before, is the same`;
+    return [value === undefined ? `--${name}` : `--${name} ${value}`, more];
   });
   rows.push(['--help', 'print this and exit']);
   const wide = Math.max(...rows.map(([flag]) => flag.length));
@@ -46,7 +53,7 @@ export function flags<T extends Options>(argv: string[], options: T, command: st
     process.exit(0);
   }
   try {
-    return asDonor(parseArgs({ args: argv, options: withWorker(options), strict: true, allowPositionals: false }).values);
+    return oneWord(parseArgs({ args: argv, options: bothWords(options), strict: true, allowPositionals: false }).values);
   } catch (error) {
     // Some of parseArgs' messages run over several lines.
     fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
@@ -64,15 +71,15 @@ export function loadKey(path: string, random: Random): KeyPair {
 /** What one key file gives: the key that signs, and what seals and opens with the same seed. */
 export interface Identity {
   key: KeyPair;
-  /** For a project: seals its jobs and opens their results. */
-  secrets: ProjectSecrets;
-  /** For a donor: opens the jobs sealed for it. */
-  box: DonorBox;
+  /** For a queen: seals its jobs and opens their results. */
+  secrets: QueenSecrets;
+  /** For a worker: opens the jobs sealed for it. */
+  box: WorkerBox;
 }
 
 export function loadIdentity(path: string, random: Random): Identity {
   const seed = loadSeed(path, random);
-  return { key: keyPairFromSeed(seed), secrets: projectSecretsFromSeed(seed), box: donorBoxFromSeed(seed) };
+  return { key: keyPairFromSeed(seed), secrets: queenSecretsFromSeed(seed), box: workerBoxFromSeed(seed) };
 }
 
 /** The bytes of a key file, made on first use. */

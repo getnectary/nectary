@@ -8,7 +8,7 @@ import { ago, short, type Size } from '../screen.ts';
 import { BEE_WIDTH, beeside } from './bee.ts';
 import { compose, folded, listed, marked, markedWord, part, rooms, spread, tailOf, title, whole, type Line } from './lines.ts';
 import { invitable, keysOf, pickedAt, rowsOf, type Ui } from './queen-keys.ts';
-import type { JobNow, JobRow, ProjectRow, QueenNow, WorkerRow } from './queen-state.ts';
+import type { JobNow, JobRow, QueenRow, QueenNow, WorkerRow } from './queen-state.ts';
 import { counted } from './text.ts';
 
 export interface Shown {
@@ -17,7 +17,7 @@ export interface Shown {
   /** The job that is open; null while it is asked for. */
   job: JobNow | null;
   /** The line for a worker; null while it is made. */
-  line: (LendLine & { project: string }) | null;
+  line: (LendLine & { queen: string }) | null;
 }
 
 const SETTLED_WAIT = 9;
@@ -28,30 +28,30 @@ const MIN_BESIDE_BEE = 30;
 const lasting = (job: JobRow, nowMs: number): string => ago(job.in_state_ms + nowMs - job.at_ms);
 const whatOf = (job: JobRow): string => job.what ?? '(started elsewhere with the key of this queen)';
 
-function counts({ projects }: QueenNow): { online: number; running: number; waiting: number; ended: number } {
-  const open = projects.flatMap((one) => one.open);
+function counts({ queens }: QueenNow): { online: number; running: number; waiting: number; ended: number } {
+  const open = queens.flatMap((one) => one.open);
   return {
-    online: projects.flatMap((one) => one.workers).filter((worker) => worker.online).length,
+    online: queens.flatMap((one) => one.workers).filter((worker) => worker.online).length,
     running: open.filter((job) => markOf(job.state) === 'run').length,
     waiting: open.filter((job) => markOf(job.state) !== 'run').length,
-    ended: projects.flatMap((one) => one.ended).length,
+    ended: queens.flatMap((one) => one.ended).length,
   };
 }
 
 /** Of when the oldest of it is, when not all of it is of now. */
-function asOf({ projects }: QueenNow): number | null {
-  const old = projects.flatMap(({ as_of_ms }) => (as_of_ms === undefined ? [] : [as_of_ms]));
+function asOf({ queens }: QueenNow): number | null {
+  const old = queens.flatMap(({ as_of_ms }) => (as_of_ms === undefined ? [] : [as_of_ms]));
   return old.length === 0 ? null : Math.min(...old);
 }
 
 function headOf(now: QueenNow): { head: Line; counts: Line[] } {
   const { online, running, waiting } = counts(now);
-  const { projects } = now;
+  const { queens } = now;
   const old: Line = asOf(now) === null ? [] : [part('last known: ', 'bad')];
-  const about = projects.length === 1 ? projects[0]!.name : projects.length === 0 ? 'no queen yet' : `${projects.length} on this machine`;
+  const about = queens.length === 1 ? queens[0]!.name : queens.length === 0 ? 'no queen yet' : `${queens.length} on this machine`;
   const count = (mark: Mark, many: number, words: string): Line => (many === 0 ? [part(words, 'dim')] : markedWord(mark, words));
   return {
-    head: [part('⬢ nectary', 'brand'), part(projects.length > 1 ? ' · queens' : ' · queen', 'bold'), part(` · ${about}`, 'dim')],
+    head: [part('⬢ nectary', 'brand'), part(queens.length > 1 ? ' · queens' : ' · queen', 'bold'), part(` · ${about}`, 'dim')],
     counts: [
       [...old, ...count('good', online, `${counted(online, 'worker')} online`), part(' · ', 'dim'), ...count('run', running, `${running} running`), part(' · ', 'dim'), ...count('wait', waiting, `${waiting} waiting`)],
       [...(old.length === 0 ? [] : [part('was ', 'bad')]), marked('good'), part(`${online} `), marked('run'), part(`${running} `), marked('wait'), part(`${waiting}`)],
@@ -61,7 +61,7 @@ function headOf(now: QueenNow): { head: Line; counts: Line[] } {
 
 // ---- the side ------------------------------------------------------------------------------------
 
-function nodeWords(one: ProjectRow, { now_ms, problem }: Pick<QueenNow, 'now_ms' | 'problem'>): { mark: Mark; word: string; more: string } {
+function nodeWords(one: QueenRow, { now_ms, problem }: Pick<QueenNow, 'now_ms' | 'problem'>): { mark: Mark; word: string; more: string } {
   const since = now_ms - one.since_ms;
   if (one.node === undefined) return { mark: 'bad', word: 'cannot be read', more: one.why ?? '' };
   if (problem !== undefined) return { mark: 'off', word: 'not known now', more: '' };
@@ -69,10 +69,10 @@ function nodeWords(one: ProjectRow, { now_ms, problem }: Pick<QueenNow, 'now_ms'
   return one.answers ? { mark: 'good', word: 'answers', more: '' } : { mark: 'bad', word: since < 1_000 ? 'does not answer' : `no answer for ${ago(since)}`, more: one.why ?? '' };
 }
 
-/** A node once, however many projects go through it and get the same of it. */
+/** A node once, however many queens go through it and get the same of it. */
 function nodeLines(now: QueenNow, width: number): Line[] {
   const seen = new Map<string, Line[]>();
-  for (const one of now.projects) {
+  for (const one of now.queens) {
     const { mark, word, more } = nodeWords(one, now);
     const key = `${one.node ?? one.dir} ${one.answers}`;
     if (seen.has(key)) continue;
@@ -106,17 +106,17 @@ function workerLines(worker: WorkerRow, jobs: JobRow[], nowMs: number, width: nu
 
 /** `rows`: what there is no room for is counted. */
 export function sideLines(now: QueenNow, { width, height }: Size): Line[] {
-  const several = now.projects.length > 1;
-  const waiting = now.projects.flatMap((one) => one.open.filter((job) => markOf(job.state) === 'wait'));
-  const online = now.projects.flatMap((one) => one.workers.map((worker) => ({ worker, jobs: one.open, project: one.name }))).sort((a, b) => Number(b.worker.online) - Number(a.worker.online));
+  const several = now.queens.length > 1;
+  const waiting = now.queens.flatMap((one) => one.open.filter((job) => markOf(job.state) === 'wait'));
+  const online = now.queens.flatMap((one) => one.workers.map((worker) => ({ worker, jobs: one.open, queen: one.name }))).sort((a, b) => Number(b.worker.online) - Number(a.worker.online));
   const lines: Line[] = [
     ...nodeLines(now, width),
     [],
     title('WORKERS', asOf(now) === null ? '' : 'as last known'),
     ...(online.length === 0 ? [[part('  (none yet)', 'dim')]] : []),
-    ...online.flatMap(({ worker, jobs, project }) => {
+    ...online.flatMap(({ worker, jobs, queen }) => {
       const [first, ...more] = workerLines(worker, jobs, now.now_ms, width);
-      return [first!, ...(several ? [[part(`  for ${project}`, 'dim')]] : []), ...more];
+      return [first!, ...(several ? [[part(`  for ${queen}`, 'dim')]] : []), ...more];
     }),
     [],
     title('WAITING'),
@@ -147,11 +147,11 @@ function underJob(job: JobRow, width: number, picked: boolean): Line[] {
   ];
 }
 
-function jobBlock({ row, project }: ReturnType<typeof rowsOf>[number], now: QueenNow, width: number, picked: boolean, several: boolean): Line[] {
+function jobBlock({ row, queen }: ReturnType<typeof rowsOf>[number], now: QueenNow, width: number, picked: boolean, several: boolean): Line[] {
   const mark = markOf(row.state);
   const left: Line = [part(picked ? '▸ ' : '  ', 'brand'), ...markedWord(mark, row.state.padEnd(SETTLED_WAIT)), part(` ${short(row.id)}  `, 'dim'), part(whatOf(row), picked ? 'bold' : undefined)];
   const since = part(lasting(row, now.now_ms), 'dim');
-  const where: Line[] = [...(several ? [[part(project, 'dim')]] : []), ...(row.worker === undefined ? [] : [[part(row.worker)]])];
+  const where: Line[] = [...(several ? [[part(queen, 'dim')]] : []), ...(row.worker === undefined ? [] : [[part(row.worker)]])];
   // On a narrow one what the job is comes first, and what else there is to say of it is a line below.
   if (width >= 60) return [spread(left, [...where.flatMap((one) => [...one, part(' · ', 'dim')]), since], width), ...underJob(row, width, picked)];
   return [spread(left, [since], width), ...(where.length === 0 ? [] : [[part(' '.repeat(UNDER)), ...where.flatMap((one, at) => [...(at === 0 ? [] : [part(' · ', 'dim')]), ...one])]]), ...underJob(row, width, picked)];
@@ -161,18 +161,18 @@ function welcome(now: QueenNow, width: number): Line[] {
   const { online } = counts(now);
   if (now.problem !== undefined) return [[part('nectary', 'brand')], ...folded(now.problem, 0, width - BEE_WIDTH - 2, 'bad').slice(0, 4)];
   if (!now.read) return [[part('nectary', 'brand')], [part('asking the queen of this machine', 'dim')]];
-  if (now.projects.length === 0) return [[part('nectary', 'brand')], [part('this machine sends no work yet')], [part('nectary connect <node>', 'section')]];
-  if (now.projects.every(({ answers, node }) => answers === null && node !== undefined)) return [[part('nectary', 'brand')], [part('asking the node', 'dim')]];
+  if (now.queens.length === 0) return [[part('nectary', 'brand')], [part('this machine sends no work yet')], [part('nectary connect <node>', 'section')]];
+  if (now.queens.every(({ answers, node }) => answers === null && node !== undefined)) return [[part('nectary', 'brand')], [part('asking the node', 'dim')]];
   return [[part('nectary', 'brand')], [part(online === 0 ? 'no worker is online: i makes the line that invites one' : `${counted(online, 'worker')} online for what you send`)], [part('nectary jobs start sends a job, and so does your agent', 'dim')]];
 }
 
 function jobsMiddle({ ui, now }: Shown, { width, height }: Size, depth: Depth): Line[] {
   const rows = rowsOf(now);
   const at = pickedAt(ui, now);
-  const several = now.projects.length > 1;
+  const several = now.queens.length > 1;
   const open = rows.filter(({ row }) => !isSettled(row.state)).length;
   const old = asOf(now);
-  const top: Line[] = [[...title('JOBS', open === 0 ? 'none waits or runs' : `${open} that wait or run`), ...(old === null ? [] : [part(`, as of ${ago(now.now_ms - old)} ago`, 'bad')])], ...now.projects.flatMap((one) => (one.cut === undefined ? [] : folded(`not all of them: ${one.cut}`, 2, width, 'wait').slice(0, 2)))];
+  const top: Line[] = [[...title('JOBS', open === 0 ? 'none waits or runs' : `${open} that wait or run`), ...(old === null ? [] : [part(`, as of ${ago(now.now_ms - old)} ago`, 'bad')])], ...now.queens.flatMap((one) => (one.cut === undefined ? [] : folded(`not all of them: ${one.cut}`, 2, width, 'wait').slice(0, 2)))];
   const blocks = rows.map((one, index): Line[] => [
     ...(index === 0 ? top : []),
     ...(index === open ? [[], title('ENDED LATELY')] : []),
@@ -234,7 +234,7 @@ function lineMiddle({ line, now, ui }: Shown, { width, height }: Size): Line[] {
   if (line === null) return [title('INVITE A WORKER'), [], [part(ui.said === null ? 'making the line' : 'there is no line', 'dim')]];
   const install = installLine(line);
   const lines = [
-    title('INVITE A WORKER', `for ${line.project}`),
+    title('INVITE A WORKER', `for ${line.queen}`),
     [],
     ...folded('On the machine that is to work for her:', 0, width),
     ...whole(joinLine(line), width, 'run'),
@@ -254,7 +254,7 @@ export function queenLines(shown: Shown, size: Size, depth: Depth): Line[] {
   const { head, counts: right } = headOf(now);
   const opened = job?.row ?? null;
   const asked = ui.asking === null ? undefined : (rowsOf(now).find(({ ref }) => ref.id === ui.asking!.id)?.row ?? opened);
-  const failing = now.projects.find((one) => one.answers === false || one.node === undefined);
+  const failing = now.queens.find((one) => one.answers === false || one.node === undefined);
   const saying: Line =
     ui.asking !== null
       ? [part(`Stop job ${short(ui.asking.id)}?`, 'bad'), part(asked == null ? '' : `  ${whatOf(asked)}`, 'bold')]
@@ -278,8 +278,8 @@ const row = (...cells: Array<string | false | undefined>): string => cells.filte
 export function plainText(now: QueenNow): string {
   const lines: string[] = [];
   if (now.problem !== undefined) lines.push(now.problem);
-  if (now.problem === undefined && now.projects.length === 0) lines.push('this machine sends no work yet: nectary connect <node>');
-  for (const one of now.projects) {
+  if (now.problem === undefined && now.queens.length === 0) lines.push('this machine sends no work yet: nectary connect <node>');
+  for (const one of now.queens) {
     if (lines.length > 0) lines.push('');
     lines.push(`queen ${one.name}`);
     const { word, more } = nodeWords(one, now);

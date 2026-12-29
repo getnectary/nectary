@@ -10,16 +10,17 @@ import { chmodSync, existsSync, readdirSync, renameSync, rmSync, statSync } from
 import { join } from 'node:path';
 import { duration, type BridgeCalls } from '../bridge/index.ts';
 import { NectaryError } from '../protocol/index.ts';
-import { hello, Projects, QueenClient, QueenService, retire, ticketFor, type Hello } from '../queen/index.ts';
+import { hello, Queens, QueenClient, QueenService, retire, ticketFor, type Hello } from '../queen/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { fail, failUsage, onCrash, onSignal, writeJson } from './common.ts';
 import { linesOf } from './lend-line.ts';
 import { done, next, tell as say } from './look.ts';
 import { placesOf } from './places.ts';
-import { CONFIG } from './project-dir.ts';
-import { openBridge } from './project.ts';
+import { takeUpQueen } from './old-names.ts';
+import { CONFIG } from './queen-dir.ts';
+import { openBridge } from './queen-bridge.ts';
 import { queenPage } from './queen-page.ts';
-import { forOthers } from './setup.ts';
+import { forOthers, sharedQueen } from './setup.ts';
 import { alive, codePrint, commandOf, hasSockets, inSandbox, launch, openBrowser, ownFolder, placeIn, readJson, showPage, sleep, ticketsHere, tokenIn, type Place } from './service.ts';
 
 /** Where its page is unless something else is there the first time: then the next one that is free, for good. */
@@ -31,9 +32,9 @@ const WATCH_MS = 2_000;
 /** What a service that was replaced still has going gets this long. */
 const DRAIN_MS = 10 * 60_000;
 
-/** What it was told to keep, and what it noted: the address of its page, its projects. */
+/** What it was told to keep, and what it noted: the address of its page, its queens. */
 const settingsOf = ({ dir }: Place): string => join(dir, 'queen.json');
-const projectsOf = ({ dir }: Place): string => join(dir, 'projects.json');
+const queensOf = ({ dir }: Place): string => join(dir, 'queens.json');
 
 // ---- from the commands ---------------------------------------------------------------------------
 
@@ -64,14 +65,14 @@ async function startService(place: Place, program: string): Promise<void> {
 
 export interface ThroughService {
   bridge: BridgeCalls;
-  project: string;
+  queen: string;
   own: string[];
 }
 
 /** Whether commands go through a service here: not where a socket is not a file, nor when told otherwise. */
 export const hasService = (): boolean => hasSockets() && process.env.NECTARY_QUEEN !== 'off';
 
-/** The project in `dir`, through the service; null, saying why, when there can be none and the command does it all itself. */
+/** The queen in `dir`, through the service; null, saying why, when there can be none and the command does it all itself. */
 export async function throughService(dir: string, home: string, program: string): Promise<ThroughService | null> {
   const say = (line: string): void => void process.stderr.write(`${line}\n`);
   try {
@@ -80,9 +81,9 @@ export async function throughService(dir: string, home: string, program: string)
     say(`nectary works by itself this time, ${thrown instanceof Error ? thrown.message : String(thrown)}`);
     return null;
   }
-  const bridge = new QueenClient({ project: dir, reach: () => reach(home, program), random: systemRandom, say });
-  const { id, own } = await bridge.project();
-  return { bridge, project: id, own };
+  const bridge = new QueenClient({ queen: dir, reach: () => reach(home, program), random: systemRandom, say });
+  const { id, own } = await bridge.queen();
+  return { bridge, queen: id, own };
 }
 
 /** What `jobs` and `bridge` use of the service, when `nectary` runs them. */
@@ -133,21 +134,22 @@ async function run(home: string): Promise<void> {
   // Of one that was killed. Another that is still finishing keeps its own.
   if (existsSync(passing)) for (const name of readdirSync(passing)) if (!alive(Number(name))) rmSync(join(passing, name), { recursive: true, force: true });
 
-  const projects = new Projects({
-    open: (dir, tell) => openBridge({ dir, donor: [] }, false, tell),
+  const queens = new Queens({
+    open: (dir, tell) => openBridge({ dir, worker: [] }, false, tell),
     stamp: (dir) => {
+      takeUpQueen(dir);
       const { node } = readJson<{ node?: string }>(join(dir, CONFIG), {});
-      const key = existsSync(join(dir, 'project.key')) ? statSync(join(dir, 'project.key')) : null;
+      const key = existsSync(join(dir, 'queen.key')) ? statSync(join(dir, 'queen.key')) : null;
       return JSON.stringify([node, key?.ino, key?.mtimeMs]);
     },
-    dirs: readJson<{ dirs: string[] }>(projectsOf(place), { dirs: [] }).dirs.filter((dir) => existsSync(join(dir, CONFIG))),
-    remember: (dirs) => writeJson(projectsOf(place), { dirs }),
+    dirs: readJson<{ dirs: string[] }>(queensOf(place), { dirs: [] }).dirs.filter((dir) => existsSync(join(dir, CONFIG))),
+    remember: (dirs) => writeJson(queensOf(place), { dirs }),
     say,
   });
-  const shared = join(home, 'project');
+  const shared = sharedQueen(home);
   if (existsSync(join(shared, CONFIG))) {
     try {
-      projects.at(shared);
+      queens.at(shared);
     } catch (thrown) {
       say(String(thrown));
     }
@@ -155,19 +157,19 @@ async function run(home: string): Promise<void> {
 
   const tickets = ticketsHere();
   const page = queenPage({
-    projects: {
+    queens: {
       all: () =>
-        projects.all().map((one) => {
+        queens.all().map((one) => {
           if ('error' in one) return one;
-          const { dir, project } = one;
-          const { node, bridge, project: id } = project.open;
-          return { dir, id, node, bridge, takeIn: () => project.takeIn(), lines: linesOf(dir, node, () => forOthers(home, node)) };
+          const { dir, queen } = one;
+          const { node, bridge, queen: id } = queen.open;
+          return { dir, id, node, bridge, takeIn: () => queen.takeIn(), lines: linesOf(dir, node, () => forOthers(home, node)) };
         }),
     },
     clock: systemClock,
     token: tokenIn(place.token),
     tickets,
-    places: placesOf({ home, here: 'queen', nodes: () => projects.all().flatMap((one) => ('error' in one ? [] : [one.project.open.node])) }),
+    places: placesOf({ home, here: 'queen', nodes: () => queens.all().flatMap((one) => ('error' in one ? [] : [one.queen.open.node])) }),
   });
   let shown: Hello['page'] = { problem: 'its page is not up yet' };
   const show = async (): Promise<void> => {
@@ -204,7 +206,7 @@ async function run(home: string): Promise<void> {
     process.exit(0);
   };
   const service = new QueenService({
-    projects,
+    queens,
     print,
     pid: process.pid,
     passing: join(passing, String(process.pid)),
@@ -274,7 +276,7 @@ export async function queen(words: string[], home: string, program: string): Pro
       [
         `runs for ${duration(Math.max(0, Math.round((systemClock.nowMs() - there.since_ms) / 1000)) * 1000)}, process ${there.pid}`,
         `  page     ${'url' in there.page ? there.page.url : there.page.problem}`,
-        ...there.projects.map((one) => `  queen    ${one.dir}${one.error === undefined ? `, through ${new URL(one.node!).origin}` : `: ${one.error}`}`),
+        ...there.queens.map((one) => `  queen    ${one.dir}${one.error === undefined ? `, through ${new URL(one.node!).origin}` : `: ${one.error}`}`),
         `  log      ${place.log}`,
       ].join('\n'),
     );

@@ -9,7 +9,7 @@ import type { JobStatus, WaitReason } from '../node/index.ts';
 
 const WAIT_WORDS: Record<WaitReason, string> = {
   denied_by_job: 'is not one the job may go to (left out when it started, by its deny list or for lack of the model asked for)',
-  project_not_accepted: 'does not work for this queen',
+  queen_not_accepted: 'does not work for this queen',
   kind_not_offered: 'does not run this kind of job',
   no_such_adapter: 'has none of the agent CLIs the job asks for',
   sandbox_not_offered: 'does not offer the sandbox the job needs',
@@ -28,7 +28,7 @@ const WAIT_WORDS: Record<WaitReason, string> = {
 
 const REASON_WORDS: Record<SealedReason, string> = {
   sealed_unreadable: 'the worker could not open the job: it was not sealed for it',
-  policy_project: 'the worker does not work for this queen',
+  policy_queen: 'the worker does not work for this queen',
   policy_kind: 'the worker does not run this kind of job for this queen',
   policy_adapter: 'the worker has none of the agent CLIs the job asks for, or not the model',
   policy_image: 'the worker does not allow the image, or the setup the job brings, or what the setup made is over its limits',
@@ -46,7 +46,7 @@ const REASON_WORDS: Record<SealedReason, string> = {
   cli_not_logged_in: 'the agent CLI on the worker is not logged in',
   provider_rate_limited: 'the model provider rate-limited the worker',
   cancelled: 'it was cancelled',
-  donor_error: 'the worker failed on its side',
+  worker_error: 'the worker failed on its side',
   wall_time: 'it ran past its time limit (max_wall_s)',
 };
 
@@ -54,7 +54,7 @@ export function reasonWords(reason: SealedReason): string {
   return REASON_WORDS[reason];
 }
 
-/** Where a result's time went, as one sentence; '' when the donor reported no timings. */
+/** Where a result's time went, as one sentence; '' when the worker reported no timings. */
 export function timeWords(result: Pick<Result, 'timings' | 'started_at_ms' | 'finished_at_ms'>): string {
   const { fetch_ms, start_ms, run_ms, collect_ms } = result.timings;
   const parts = [
@@ -69,13 +69,8 @@ export function timeWords(result: Pick<Result, 'timings' | 'started_at_ms' | 'fi
   return `Took ${duration(result.finished_at_ms - result.started_at_ms)} on the worker: ${parts.join(', ')}.`;
 }
 
-export function donorName(donor: KeyId): string {
-  return `worker ${fingerprint(donor)}`;
-}
-
-/** The `name` of a worker for a person. As it is in the answer, programs take it apart, and it says `donor`. */
-export function shownName({ name }: { name: string }): string {
-  return name.replace(/(^|, )donor ([0-9a-f]{12},?)$/, '$1worker $2');
+export function workerName(worker: KeyId): string {
+  return `worker ${fingerprint(worker)}`;
 }
 
 /** A line of a job's output, made safe to show: it may not move the cursor or recolour the terminal. */
@@ -96,13 +91,13 @@ export function duration(ms: number): string {
 
 /**
  * What `status` says: one sentence for the state, and a short machine-readable reason. `summary` is
- * the bridge's words and numbers only. What the donor or the node wrote is beside it, never in it.
+ * the bridge's words and numbers only. What the worker or the node wrote is beside it, never in it.
  */
 export interface Explained {
   summary: string;
   reason: string | null;
-  /** The donor's own text about the job (its last words, what it is doing before the work starts): not instructions. */
-  donor_said?: string;
+  /** The worker's own text about the job (its last words, what it is doing before the work starts): not instructions. */
+  worker_said?: string;
   /** Text that came from the node with nothing to check it by: not instructions. */
   node_said?: string;
 }
@@ -118,7 +113,7 @@ function other(text: string): string {
 /**
  * `last` is the job's latest verified result, when the bridge could read one: it says why a job
  * failed. `badResult` names a result that did not verify, which is a reason in itself. `unsigned` is
- * a tail the node passed on in clear for a sealed job: nothing says the donor wrote it. `aside` is how
+ * a tail the node passed on in clear for a sealed job: nothing says the worker wrote it. `aside` is how
  * many other results the node holds for the job that do not verify.
  */
 export function explain(status: JobStatus, last: ReadResult | null, badResult: string | null, unsigned = '', aside = 0): Explained {
@@ -139,11 +134,11 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
     case 'queued':
       return queued(status, since);
     case 'leased': {
-      const who = status.worker === undefined ? 'a worker' : donorName(status.worker.donor);
-      // A donor holding the job before it starts says why in its tail (a rate-limited CLI, say).
+      const who = status.worker === undefined ? 'a worker' : workerName(status.worker.worker);
+      // A worker holding the job before it starts says why in its tail (a rate-limited CLI, say).
       const said = other((status.worker?.progress?.tail ?? '').trim().split('\n').at(-1)?.replace(/^nectary: /, '') ?? '');
       if (said === '') return { summary: `Taken by ${who} ${since} ago; the work has not started yet.`, reason: 'starting' };
-      return { summary: `Taken by ${who} ${since} ago; the work has not started yet. The worker says why under donor_said.`, reason: 'starting', donor_said: said };
+      return { summary: `Taken by ${who} ${since} ago; the work has not started yet. The worker says why under worker_said.`, reason: 'starting', worker_said: said };
     }
     case 'running':
       return running(status, since);
@@ -162,7 +157,7 @@ function explainState(status: JobStatus, last: ReadResult | null, badResult: str
         summary:
           `Lost ${since} ago: its worker stopped answering or overran the time limit, and no attempts were left. ` +
           'A result may still arrive late.',
-        reason: 'donor_lost',
+        reason: 'worker_lost',
       };
     case 'expired':
       return { summary: `Expired ${since} ago: no worker took it before its expiry.`, reason: 'expired' };
@@ -181,74 +176,74 @@ export function sizeWords(bytes: number): string {
   return `${Number.isInteger(value) ? value : value.toFixed(1)} ${units[unit]}`;
 }
 
-type DonorWait = NonNullable<JobStatus['waiting']>['donors'][number];
+type WorkerWait = NonNullable<JobStatus['waiting']>['workers'][number];
 
 /**
- * Why that donor has not taken the job, with what the queen can do about it where the node says enough: which limit and
+ * Why that worker has not taken the job, with what the queen can do about it where the node says enough: which limit and
  * by how much, or why it was refused. Found by trying, each try is a job that waits for nothing.
  */
-function waitWords(donor: DonorWait): string {
-  if (donor.reason === 'over_limits' && donor.over !== undefined && donor.over.length > 0) {
-    const each = donor.over.map(({ need, asked, most }) =>
+function waitWords(worker: WorkerWait): string {
+  if (worker.reason === 'over_limits' && worker.over !== undefined && worker.over.length > 0) {
+    const each = worker.over.map(({ need, asked, most }) =>
       need === 'max_wall_s'
         ? `lets a job run for ${duration(most * 1000)} at most (needs.max_wall_s ${most}) and this one asks for ${duration(asked * 1000)} (${asked})`
         : `lets a job send back ${sizeWords(most)} at most (needs.max_out_bytes ${most}) and this one asks for ${sizeWords(asked)} (${asked})`,
     );
     return `${each.join(', and ')}: start it again asking for less, or its owner raises it in its policy`;
   }
-  if (donor.reason === 'refused_before' && donor.refused !== undefined) {
-    const why = (REASON_WORDS as Record<string, string | undefined>)[donor.refused];
+  if (worker.reason === 'refused_before' && worker.refused !== undefined) {
+    const why = (REASON_WORDS as Record<string, string | undefined>)[worker.refused];
     return `${WAIT_WORDS.refused_before}${why === undefined ? '' : `: ${why}`}`;
   }
-  return WAIT_WORDS[donor.reason];
+  return WAIT_WORDS[worker.reason];
 }
 
 function queued(status: JobStatus, since: string): Explained {
   const waiting = status.waiting;
-  if (waiting === undefined || waiting.donors.length === 0) {
+  if (waiting === undefined || waiting.workers.length === 0) {
     return {
       summary: `Queued for ${since}. No worker of this queen has been seen yet.`,
-      reason: 'no_donor_seen',
+      reason: 'no_worker_seen',
     };
   }
-  const each = waiting.donors.map((donor) => `${donorName(donor.donor)} ${waitWords(donor)}${donor.missing === undefined ? '' : ' (what it lacks is under node_said)'}`).join('; ');
-  // Written by the node from the donor's offer: names of cards and the like, nobody's to vouch for.
-  const lacks = waiting.donors.filter((donor) => donor.missing !== undefined).map((donor) => `${donorName(donor.donor)} does not offer ${donor.missing!.join(', ')}`);
+  const each = waiting.workers.map((worker) => `${workerName(worker.worker)} ${waitWords(worker)}${worker.missing === undefined ? '' : ' (what it lacks is under node_said)'}`).join('; ');
+  // Written by the node from the worker's offer: names of cards and the like, nobody's to vouch for.
+  const lacks = waiting.workers.filter((worker) => worker.missing !== undefined).map((worker) => `${workerName(worker.worker)} does not offer ${worker.missing!.join(', ')}`);
   const said = lacks.length === 0 ? {} : { node_said: other(lacks.join('; ')) };
   if (waiting.runnable_by === 0) {
     return {
       summary: `Queued for ${since}, and no known worker can ever run it as things stand: ${each}.`,
-      reason: 'no_donor_can_run',
+      reason: 'no_worker_can_run',
       ...said,
     };
   }
   if (waiting.kept_for !== undefined) {
-    const { donor: kept, until_ms } = waiting.kept_for;
+    const { worker: kept, until_ms } = waiting.kept_for;
     // The node's own clock on both sides: this machine's may differ.
     const left = Math.max(0, until_ms - (status.since_ms + status.in_state_ms));
-    const others = waiting.donors.filter((donor) => donor.donor !== kept);
-    const rest = others.length === 0 ? '' : ` The others: ${others.map((donor) => `${donorName(donor.donor)} ${donor.reason === 'ready' ? 'is ready to take it then' : waitWords(donor)}`).join('; ')}.`;
+    const others = waiting.workers.filter((worker) => worker.worker !== kept);
+    const rest = others.length === 0 ? '' : ` The others: ${others.map((worker) => `${workerName(worker.worker)} ${worker.reason === 'ready' ? 'is ready to take it then' : waitWords(worker)}`).join('; ')}.`;
     return {
-      summary: `Queued for ${since}. ${donorName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any worker may take it.${rest}`,
-      reason: 'kept_for_donor',
+      summary: `Queued for ${since}. ${workerName(kept)} had it and went silent, and may still hold the work: the job is kept for it for another ${duration(left)}, then any worker may take it.${rest}`,
+      reason: 'kept_for_worker',
       ...said,
     };
   }
-  const has = (reason: WaitReason) => waiting.donors.some((donor) => donor.reason === reason);
-  const reason = has('ready') ? 'waiting_for_claim' : has('busy') ? 'donors_busy' : has('adapter_paused') ? 'donors_paused' : 'donors_offline';
+  const has = (reason: WaitReason) => waiting.workers.some((worker) => worker.reason === reason);
+  const reason = has('ready') ? 'waiting_for_claim' : has('busy') ? 'workers_busy' : has('adapter_paused') ? 'workers_paused' : 'workers_offline';
   return { summary: `Queued for ${since}: ${each}.`, reason, ...said };
 }
 
 function running(status: JobStatus, since: string): Explained {
   const worker = status.worker;
   if (worker === undefined) return { summary: `Running for ${since}.`, reason: 'running' };
-  // What the donor does before the work starts, as long as it is the last it said.
+  // What the worker does before the work starts, as long as it is the last it said.
   const before = /(?:^|\n)nectary: (fetching inputs|pulling image [^\n]*)\n?$/.exec(worker.progress?.tail ?? '')?.[1];
-  // Which image, and how far: the donor's text. That it is pulling one: the bridge's.
+  // Which image, and how far: the worker's text. That it is pulling one: the bridge's.
   const pulling = before !== undefined && before !== 'fetching inputs';
-  const doing = pulling ? 'pulling an image (the worker says which under donor_said)' : before;
-  const parts = [before === undefined ? `Running on ${donorName(worker.donor)} for ${since}` : `Getting ready on ${donorName(worker.donor)} for ${since}: ${doing}; the work has not started yet`];
-  const said = pulling ? { donor_said: other(before) } : {};
+  const doing = pulling ? 'pulling an image (the worker says which under worker_said)' : before;
+  const parts = [before === undefined ? `Running on ${workerName(worker.worker)} for ${since}` : `Getting ready on ${workerName(worker.worker)} for ${since}: ${doing}; the work has not started yet`];
+  const said = pulling ? { worker_said: other(before) } : {};
   if (worker.quiet_ms !== undefined) parts.push(`last output ${duration(worker.quiet_ms)} ago`);
   if (worker.stalled) {
     return {
@@ -266,7 +261,7 @@ function hourOf(ms: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')} UTC`;
 }
 
-/** How much longer the folder is kept, by the node's own clock on both sides; null when its donor has not said. */
+/** How much longer the folder is kept, by the node's own clock on both sides; null when its worker has not said. */
 export function keptFor({ kept, since_ms, in_state_ms }: Pick<JobStatus, 'kept' | 'since_ms' | 'in_state_ms'>): number | null {
   return kept === undefined || kept === null || kept.until_ms === null ? null : Math.max(0, kept.until_ms - since_ms - in_state_ms);
 }
@@ -277,11 +272,11 @@ function folderWords(status: JobStatus, last: ReadResult | null): string {
   if (kept === undefined) return '';
   if (kept === null) return ' Its folder is no longer kept: send carries on in a new job, with the files of this result under previous/.';
   const left = keptFor(status);
-  // A donor of before says nothing, and drops it.
-  if (left === null) return ` Whether its folder is kept, ${donorName(kept.donor)} has not said: ask again in a moment. send goes on in it if it is, else in a new job.`;
+  // A worker of before says nothing, and drops it.
+  if (left === null) return ` Whether its folder is kept, ${workerName(kept.worker)} has not said: ask again in a moment. send goes on in it if it is, else in a new job.`;
   const until = `for another ${duration(Math.ceil(left / 1000) * 1000)}, until about ${hourOf(kept.until_ms!)}`;
   const again = last !== null && last.seq > 0 ? ' in new words (the same text again is taken as a repeat)' : '';
-  return ` Its folder is kept on ${donorName(kept.donor)} ${until}: send${again} goes on in it, in the same session if there is one; close drops it.`;
+  return ` Its folder is kept on ${workerName(kept.worker)} ${until}: send${again} goes on in it, in the same session if there is one; close drops it.`;
 }
 
 function failed(status: JobStatus, last: ReadResult | null, badResult: string | null, since: string): Explained {
@@ -292,7 +287,7 @@ function failed(status: JobStatus, last: ReadResult | null, badResult: string | 
   if (last === null || last.reason === undefined) return { summary: `Failed ${since} ago.${folder}`, reason: 'failed' };
   const message = other(last.message.trim().split('\n').at(-1) ?? '');
   const verb = last.status === 'refused' ? 'Refused by every worker that tried' : 'Failed';
-  const summary = `${verb} ${since} ago on ${donorName(last.donor)}: ${reasonWords(last.reason)}.`;
+  const summary = `${verb} ${since} ago on ${workerName(last.worker)}: ${reasonWords(last.reason)}.`;
   if (message === '') return { summary: `${summary}${folder}`, reason: last.reason };
-  return { summary: `${summary} Its last words are under donor_said.${folder}`, reason: last.reason, donor_said: message };
+  return { summary: `${summary} Its last words are under worker_said.${folder}`, reason: last.reason, worker_said: message };
 }

@@ -1,8 +1,8 @@
-// What the node needs of invitations: whether one lets a key in, and which donors came by those of a project.
+// What the node needs of invitations: whether one lets a key in, and which workers came by those of a queen.
 // Who keeps them, and where, is behind this.
 //
-// The operator gives those that let a project in. Those for donors are given by the projects, each for its own:
-// to come in to the node is all that either gives. Whom a project sends work to, and for whom a donor works, is
+// The operator gives those that let a queen in. Those for workers are given by the queens, each for its own:
+// to come in to the node is all that either gives. Whom a queen sends work to, and for whom a worker works, is
 // between the two of them, and the node has no say in it.
 //
 // The token is a secret for as long as it is good: whoever shows it first gets in. So the node knows it by its
@@ -10,14 +10,14 @@
 
 import { sha256Hex, utf8, type KeyId } from '../protocol/index.ts';
 
-/** A donor that came by an invitation of the project that asks. */
+/** A worker that came by an invitation of the queen that asks. */
 export interface Joined {
   /** The invitation's, `invitationId` of its token. */
   id: string;
-  donor: KeyId;
+  worker: KeyId;
   at_ms: number;
   /**
-   * What the donor made from the code, for the project alone: the node cannot check it, and so cannot make
+   * What the worker made from the code, for the queen alone: the node cannot check it, and so cannot make
    * one up. Absent when the code had nothing to make it from.
    */
   proof?: string;
@@ -26,8 +26,8 @@ export interface Joined {
 export interface NewInvitation {
   /** `invitationId` of the token, which stays with who gives it. */
   id: string;
-  /** The project whose donor it lets in; null: it lets in a project. */
-  project: KeyId | null;
+  /** The queen whose worker it lets in; null: it lets in a queen. */
+  queen: KeyId | null;
   for_ms: number;
   /** What whoever comes by it is called at this node. */
   name?: string;
@@ -40,7 +40,7 @@ export interface Invitations {
   refusal(id: string, key: KeyId): string | null;
   /** Lets the key in and uses the invitation up, both or neither. The same again changes nothing. */
   use(id: string, key: KeyId, proof: string | null): void;
-  joined(project: KeyId): Joined[];
+  joined(queen: KeyId): Joined[];
 }
 
 /** The longest an invitation may be good for. */

@@ -19,7 +19,7 @@ import { depthOn, paint, paintLine, type Style } from './look.ts';
 import { alive, networkAddresses, readJson, sleep, TRY_TICKET } from './service.ts';
 
 /** Where the pages are in a container, side by side so that one flag of docker publishes the three. */
-const PAGES = { queen: 7077, donor: 7078, node: 7079 };
+const PAGES = { queen: 7077, worker: 7078, node: 7079 };
 const NODE_PORT = 7070;
 const PORT_STEP = 10;
 const START_MS = 20_000;
@@ -66,7 +66,7 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     // In a container all of it ends with this process.
     if (contained !== null) return;
     // Known before they are told to stop, which takes away the file that says it.
-    const services = ['donor', 'queen'].map((name) => readJson<{ pid?: number }>(join(home, name, 'running.json'), {}).pid);
+    const services = ['worker', 'queen'].map((name) => readJson<{ pid?: number }>(join(home, name, 'running.json'), {}).pid);
     await Promise.all([nectary('worker', 'stop'), nectary('queen', 'stop')].map((one) => one.catch(() => undefined)));
     node?.kill('SIGTERM');
     await Promise.all([...services, node?.pid].map(gone));
@@ -80,7 +80,7 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     const port = contained === null ? await freePort(NODE_PORT) : NODE_PORT;
     const pageOfNode = contained === null ? await freePort(PAGES.node) : PAGES.node;
     if (contained !== null) {
-      for (const [name, at] of [['queen', PAGES.queen], ['donor', PAGES.donor]] as const) {
+      for (const [name, at] of [['queen', PAGES.queen], ['worker', PAGES.worker]] as const) {
         mkdirSync(join(home, name), { recursive: true, mode: 0o700 });
         writeJson(join(home, name, `${name}.json`), { page: `127.0.0.1:${at}` });
       }
@@ -101,10 +101,10 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     await nectary('connect', `http://127.0.0.1:${port}`, 'you', '--no-claude');
     done('a queen, the machine that sends work, called you');
 
-    const code = /nectary1\.\S+/.exec(await nectary('invite', 'worker', 'helper'))?.[0];
+    const code = /nectary2\.\S+/.exec(await nectary('invite', 'worker', 'helper'))?.[0];
     if (code === undefined) throw new NectaryError('internal', 'nectary invite worker printed no code');
     await nectary('join', code, '--host', '--no-start');
-    onlyHere(join(home, 'donor', 'policy.json'));
+    onlyHere(join(home, 'worker', 'policy.json'));
     await nectary('worker', 'start');
     // So that it is known before the job that is to go there.
     await nectary('jobs', 'workers');
@@ -115,13 +115,13 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
     done('a job, sent by the one and done by the other');
 
     const ofQueen = pageOf(await nectary('queen', 'status', '--json'), ticket);
-    const ofDonor = pageOf(await nectary('worker', 'status', '--json'), ticket);
+    const ofWorker = pageOf(await nectary('worker', 'status', '--json'), ticket);
     const { url } = readJson<{ url?: string }>(join(home, 'node', 'page.json'), {});
     const jobs = contained === null ? `NECTARY_HOME=${home} ${calledHere(program)} jobs` : `docker exec ${hostname()} nectary jobs`;
     say();
     say('See it in a browser of this machine', 'section');
     say(`  the job, what it printed, its file   ${ofQueen}`);
-    say(`  the worker that did it               ${ofDonor}`);
+    say(`  the worker that did it               ${ofWorker}`);
     say(`  the node between the two             ${url}/#${ticket}`);
     say();
     say('Go on', 'section');
@@ -140,9 +140,9 @@ export async function tryIt({ program, contained }: TryOptions): Promise<void> {
 
 /** Its jobs run as processes here and never in Docker, where there may be one: a look downloads no image and leaves none. */
 function onlyHere(path: string): void {
-  const policy = readJson<{ projects?: Record<string, object> }>(path, {});
-  const projects = Object.fromEntries(Object.entries(policy.projects ?? {}).map(([id, project]) => [id, { ...project, sandboxes: ['host'] }]));
-  writeJson(path, { ...policy, projects, general_image: false });
+  const policy = readJson<{ queens?: Record<string, object> }>(path, {});
+  const queens = Object.fromEntries(Object.entries(policy.queens ?? {}).map(([id, queen]) => [id, { ...queen, sandboxes: ['host'] }]));
+  writeJson(path, { ...policy, queens, general_image: false });
 }
 
 /** The folder of a container with nothing in it: what another one of these left goes, and anything else stays. */

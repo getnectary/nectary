@@ -1,7 +1,7 @@
 # Claude Code stream recordings
 
 What `claude -p --output-format stream-json --verbose` prints, one event per line, for the
-adapter tests (`test/donor/claude.test.ts`). Nothing in `pnpm check` runs the real CLI.
+adapter tests (`test/worker/claude.test.ts`). Nothing in `pnpm check` runs the real CLI.
 
 **These files were written by hand** from the documented stream format (Claude Code 2.1), not
 captured, so that writing them spent nobody's subscription. Replace them

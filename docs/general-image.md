@@ -66,7 +66,7 @@ A `command` job may name another image, pinned by digest (`needs.image`). By def
 policy. To let a queen name any public one, once and for all:
 
 ```json
-"projects": { "<the queen's key>": { "kinds": ["command"], "sandboxes": ["docker"], "images": "any" } }
+"queens": { "<the queen's key>": { "kinds": ["command"], "sandboxes": ["docker"], "images": "any" } }
 ```
 
 The worker pulls it when a job asks. The container has the same limits whatever the image; what this costs is the time
@@ -122,7 +122,7 @@ nectary allow <job> --always --any-setup   # any setup she brings: none is shown
 In the policy this is `setups` of that queen: the list of those said yes to, each by the SHA-256 of its text, or `"any"`.
 
 ```json
-"projects": { "<the queen's key>": { "kinds": ["command"], "sandboxes": ["docker"], "setups": "any" } }
+"queens": { "<the queen's key>": { "kinds": ["command"], "sandboxes": ["docker"], "setups": "any" } }
 ```
 
 What saying yes means: that script runs as root in a container of this machine, with what Docker gives any container.

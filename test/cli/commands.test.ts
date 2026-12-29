@@ -10,9 +10,9 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OPTIONS as BRIDGE_OPTIONS } from '../../src/cli/bridge.ts';
-import { OPTIONS as DONOR_OPTIONS } from '../../src/cli/donor.ts';
+import { OPTIONS as WORKER_OPTIONS } from '../../src/cli/worker.ts';
 import { OPTIONS as NODE_OPTIONS } from '../../src/cli/node.ts';
-import { DEFAULT_RELAY_IMAGE, HttpSession, NoReply } from '../../src/donor/index.ts';
+import { DEFAULT_RELAY_IMAGE, HttpSession, NoReply } from '../../src/worker/index.ts';
 import { keyPairFromSeed, toHex } from '../../src/protocol/index.ts';
 import { standInDocker } from './stand-in-docker.ts';
 
@@ -88,18 +88,18 @@ function keyFile(dir: string, name: string, fill: number): { path: string; id: s
   return { path, id: keyPairFromSeed(seed).id };
 }
 
-function policyFile(dir: string, project: string, sandbox: 'docker' | 'host' = 'docker'): string {
+function policyFile(dir: string, queen: string, sandbox: 'docker' | 'host' = 'docker'): string {
   const path = join(dir, 'policy.json');
   writeFileSync(
     path,
     JSON.stringify({
-      projects: { [project]: { kinds: ['command'], sandboxes: [sandbox] } },
+      queens: { [queen]: { kinds: ['command'], sandboxes: [sandbox] } },
       resources: { cpu: 4, memory_mb: 4096 },
       max_wall_s: 3600,
       max_out_bytes: 100_000_000,
       slots: 1,
       keep_idle_ms: 60_000,
-      // A test keeps nobody's machine awake, and where the system would refuse, the donor would say so among its lines.
+      // A test keeps nobody's machine awake, and where the system would refuse, the worker would say so among its lines.
       stay_awake: false,
     }),
   );
@@ -122,8 +122,8 @@ function bridgeClient(proc: Proc) {
   return { rpc, tool };
 }
 
-async function startNode(dir: string, project: string, donor: string, listen = '127.0.0.1:0'): Promise<{ proc: Proc; url: string }> {
-  const proc = start('node', ['--listen', listen, '--project', project, '--donor', donor, '--store', join(dir, 'node.db')]);
+async function startNode(dir: string, queen: string, worker: string, listen = '127.0.0.1:0'): Promise<{ proc: Proc; url: string }> {
+  const proc = start('node', ['--listen', listen, '--project', queen, '--donor', worker, '--store', join(dir, 'node.db')]);
   const line = await proc.line(/listening on /);
   return { proc, url: line.slice(line.indexOf('http')) };
 }
@@ -132,10 +132,10 @@ describe('the start commands', () => {
   it.each([
     ['bridge', ['--helpme'], "Unknown option '--helpme'"],
     ['node', ['--helpme'], "Unknown option '--helpme'"],
-    ['donor', ['--helpme'], "Unknown option '--helpme'"],
+    ['worker', ['--helpme'], "Unknown option '--helpme'"],
     ['node', ['stray'], "Unexpected argument 'stray'"],
     // A message of several lines, as parseArgs words it.
-    ['donor', ['--key', '--plain'], "Option '--key' argument is ambiguous"],
+    ['worker', ['--key', '--plain'], "Option '--key' argument is ambiguous"],
   ])('%s %j: a wrong flag is said in one line, with no stack trace', (command, args, says) => {
     const ran = spawnSync(process.execPath, [join(ROOT, 'src', 'cli', `${command}.ts`), ...args], { encoding: 'utf8', timeout: 20_000 });
     expect(ran.status).toBe(2);
@@ -148,7 +148,7 @@ describe('the start commands', () => {
   it.each([
     ['bridge', BRIDGE_OPTIONS],
     ['node', NODE_OPTIONS],
-    ['donor', DONOR_OPTIONS],
+    ['worker', WORKER_OPTIONS],
   ])('%s --help: prints one line of usage and one for each flag it takes, and exits 0', (command, options) => {
     const ran = spawnSync(process.execPath, [CLI(command), '--help'], { encoding: 'utf8', timeout: 20_000 });
     expect(ran.status).toBe(0);
@@ -156,13 +156,13 @@ describe('the start commands', () => {
     expect(first).toBe(`Usage: node src/cli/${command}.ts [flags]`);
     // Every row names a flag and says something of it.
     for (const row of rows) expect(row).toMatch(/^  --[a-z-]+( <[^>]+>)? {2,}\S/);
-    expect(rows.map((row) => row.trim().split(' ')[0]).sort()).toEqual([...Object.keys(options), 'help'].map((name) => `--${name === 'donor' ? 'worker' : name}`).sort());
+    expect(rows.map((row) => row.trim().split(' ')[0]).sort()).toEqual([...Object.keys(options), 'help'].map((name) => `--${name}`).sort());
   });
 
   it.each([
     ['bridge', ['--node', 'http://127.0.0.1:9', '--donor', 'x', '--help']],
     ['node', ['--listen', 'nowhere', '--bogus', '--help']],
-    ['donor', ['--key', '--help']],
+    ['worker', ['--key', '--help']],
   ])('%s %j: --help wins over the other flags, and nothing is started', (command, args) => {
     const dir = workDir();
     const ran = spawnSync(process.execPath, [CLI(command), ...args], { cwd: dir, encoding: 'utf8', timeout: 20_000 });
@@ -186,42 +186,42 @@ describe('the start commands', () => {
     const dir = workDir();
     const { path, id } = keyFile(dir, 'd.key', 2);
     chmodSync(path, 0o644);
-    const proc = start('donor', ['--node', 'http://127.0.0.1:9', '--key', path, '--policy', policyFile(dir, id)]);
+    const proc = start('worker', ['--node', 'http://127.0.0.1:9', '--key', path, '--policy', policyFile(dir, id)]);
     expect(await proc.exit()).not.toBe(0);
     expect(proc.errors.join('\n')).toMatch(/others can read this key.*chmod 600/);
     expect(proc.errors.join('\n')).not.toContain(readFileSync(path, 'utf8').trim());
   });
 
-  it('donor: a fault nobody caught is written with its stack before the process ends, not with 0', async () => {
+  it('worker: a fault nobody caught is written with its stack before the process ends, not with 0', async () => {
     const dir = workDir();
     const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id);
     const crashing = join(ROOT, 'test', 'cli', 'crashing-runner.ts');
-    const proc = start('donor', ['--node', 'http://127.0.0.1:9', '--key', keyFile(dir, 'd.key', 2).path, '--policy', policy, '--runner', crashing]);
+    const proc = start('worker', ['--node', 'http://127.0.0.1:9', '--key', keyFile(dir, 'd.key', 2).path, '--policy', policy, '--runner', crashing]);
     expect(await proc.exit()).toBe(1);
     expect(proc.errors.join('\n')).toMatch(/stopped by a fault nobody caught[\s\S]*a fault nobody caught\n\s+at .*crashing-runner/);
   });
 
   it('bridge: speaks MCP, keeps its key owner-only in a git-ignored directory, and exits 0 when stdin ends', async () => {
     const dir = workDir();
-    const donor = keyFile(dir, 'd.key', 2);
+    const worker = keyFile(dir, 'd.key', 2);
     const state = join(dir, '.nectary');
-    // The node admits a project it cannot know yet: the bridge makes its key on first start.
-    const bridgeFirst = start('bridge', ['--node', 'http://127.0.0.1:9', '--dir', state, '--donor', donor.id]);
+    // The node admits a queen it cannot know yet: the bridge makes its key on first start.
+    const bridgeFirst = start('bridge', ['--node', 'http://127.0.0.1:9', '--dir', state, '--donor', worker.id]);
     bridgeFirst.child.stdin!.end();
     expect(await bridgeFirst.exit()).toBe(0);
-    const projectKey = join(state, 'project.key');
-    expect(statSync(projectKey).mode & 0o777).toBe(0o600);
+    const queenKey = join(state, 'queen.key');
+    expect(statSync(queenKey).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(state, '.gitignore'), 'utf8')).toBe('*\n');
-    const project = keyPairFromSeed(new Uint8Array(Buffer.from(readFileSync(projectKey, 'utf8').trim(), 'hex')));
+    const queen = keyPairFromSeed(new Uint8Array(Buffer.from(readFileSync(queenKey, 'utf8').trim(), 'hex')));
 
-    const { url } = await startNode(dir, project.id, donor.id);
-    const bridge = start('bridge', ['--node', url, '--dir', state, '--donor', donor.id]);
+    const { url } = await startNode(dir, queen.id, worker.id);
+    const bridge = start('bridge', ['--node', url, '--dir', state, '--donor', worker.id]);
     const { rpc, tool } = bridgeClient(bridge);
     expect((await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {} })).result).toMatchObject({
       protocolVersion: '2025-06-18',
       serverInfo: { name: 'nectary-bridge' },
     });
-    expect((await tool('workers')).structuredContent.workers).toEqual([expect.objectContaining({ donor: donor.id, online: false })]);
+    expect((await tool('workers')).structuredContent.workers).toEqual([expect.objectContaining({ worker: worker.id, online: false })]);
     const missing = await tool('status', { job_id: 'f'.repeat(32) });
     expect(missing.isError).toBe(true);
     expect(missing.structuredContent.error?.code).toBe('not_found');
@@ -229,36 +229,36 @@ describe('the start commands', () => {
     expect(await bridge.exit()).toBe(0);
   });
 
-  it('donor: on its own machine, refuses a policy that offers Docker with no image to run, and says why', async () => {
+  it('worker: on its own machine, refuses a policy that offers Docker with no image to run, and says why', async () => {
     const dir = workDir();
     const first = policyFile(dir, keyFile(dir, 'p.key', 1).id);
     writeFileSync(first, JSON.stringify({ ...JSON.parse(readFileSync(first, 'utf8')), general_image: false }));
-    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', first]);
-    expect(await donor.exit()).toBe(2);
-    expect(donor.errors.join('\n')).toMatch(/offers docker.*images is empty/);
+    const worker = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', first]);
+    expect(await worker.exit()).toBe(2);
+    expect(worker.errors.join('\n')).toMatch(/offers docker.*images is empty/);
 
     const policy = join(dir, 'agents.json');
-    const projectId = keyFile(dir, 'p.key', 1).id;
-    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile(dir, projectId, 'host'), 'utf8')), adapters: ['cursor'] }));
-    const agents = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy]);
+    const queenId = keyFile(dir, 'p.key', 1).id;
+    writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile(dir, queenId, 'host'), 'utf8')), adapters: ['cursor'] }));
+    const agents = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy]);
     expect(await agents.exit()).toBe(2);
     expect(agents.errors.join('\n')).toMatch(/drives claude, kimi, codex, gemini, opencode, qwen only, not cursor/);
   });
 
-  it('donor: with no image in its policy, starts work in a small one and builds the general one behind, with nothing else to run', { timeout: 30_000 }, async () => {
+  it('worker: with no image in its policy, starts work in a small one and builds the general one behind, with nothing else to run', { timeout: 30_000 }, async () => {
     const dir = workDir();
     standInDocker(dir);
     const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id);
-    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--work', join(dir, 'work')], { PATH: `${dir}:${process.env.PATH ?? ""}` });
-    await donor.line(/working for/, 25_000);
-    expect(donor.errors.join('\n')).toMatch(/getting a small image to begin with/);
+    const worker = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--work', join(dir, 'work')], { PATH: `${dir}:${process.env.PATH ?? ""}` });
+    await worker.line(/working for/, 25_000);
+    expect(worker.errors.join('\n')).toMatch(/getting a small image to begin with/);
     await expect.poll(() => (JSON.parse(readFileSync(policy, 'utf8')) as { images: string[] }).images[0], { timeout: 15_000 }).toMatch(/^nectary-general@sha256:/);
   });
 
   it('node: off loopback only with a certificate, which clients check', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const [project, donor] = [keyFile(dir, 'p.key', 1), keyFile(dir, 'd.key', 2)];
-    const admitted = ['--project', project.id, '--donor', donor.id, '--store', join(dir, 'n.db')];
+    const [queen, worker] = [keyFile(dir, 'p.key', 1), keyFile(dir, 'd.key', 2)];
+    const admitted = ['--project', queen.id, '--donor', worker.id, '--store', join(dir, 'n.db')];
     // Off loopback it never speaks plain HTTP, and an address that says so is refused.
     const plain = start('node', ['--listen', '0.0.0.0:0', '--public-url', 'http://node.example', '--own-key', join(dir, 'tls.key'), ...admitted]);
     expect(await plain.exit()).toBe(2);
@@ -300,48 +300,48 @@ describe('the start commands', () => {
     expect(nameless.errors.join('\n')).toMatch(/give --public-url/);
     const node = start('node', ['--listen', '127.0.0.1:0', ...admitted, '--tls-cert', cert, '--tls-key', certKey]);
     const url = (await node.line(/listening on https:/)).split(' ').at(-1)!;
-    const workers = ['workers', '--json', '--node', url, '--donor', donor.id, '--dir', join(dir, 'bridge'), '--key', project.path];
+    const workers = ['workers', '--json', '--node', url, '--donor', worker.id, '--dir', join(dir, 'bridge'), '--key', queen.path];
     const trusts = start('jobs', workers, { NODE_EXTRA_CA_CERTS: cert });
     expect(await trusts.exit()).toBe(0);
-    expect(trusts.lines.join('')).toContain(donor.id);
+    expect(trusts.lines.join('')).toContain(worker.id);
     // A certificate nobody vouches for is no node: the call is never made.
-    const session = new HttpSession({ url, key: keyPairFromSeed(new Uint8Array(32).fill(1)), role: 'project' });
+    const session = new HttpSession({ url, key: keyPairFromSeed(new Uint8Array(32).fill(1)), role: 'queen' });
     await expect(session.call({ method: 'GET', path: '/v1/workers' })).rejects.toBeInstanceOf(NoReply);
     expect(session.opened).toBe(0);
   });
 
-  it('donor: refuses a --claude-env file others can read, or one it cannot read, and never prints a value', async () => {
+  it('worker: refuses a --claude-env file others can read, or one it cannot read, and never prints a value', async () => {
     const dir = workDir();
     const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id, 'host');
     const env = join(dir, 'claude.env');
     writeFileSync(env, 'ANTHROPIC_AUTH_TOKEN=secret-value\n', { mode: 0o644 });
-    const open = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-env', env]);
+    const open = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-env', env]);
     expect(await open.exit()).toBe(2);
     expect(open.errors.join('\n')).toMatch(/others can read it.*chmod 600/);
 
     writeFileSync(join(dir, 'bad.env'), 'HOME=secret-value\n', { mode: 0o600 });
-    const bad = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-env', join(dir, 'bad.env')]);
+    const bad = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-env', join(dir, 'bad.env')]);
     expect(await bad.exit()).toBe(2);
     expect(bad.errors.join('\n')).toMatch(/line 1: HOME/);
     expect([...open.errors, ...bad.errors].join('\n')).not.toContain('secret-value');
   });
 
-  it('a command job that names no sandbox runs for real on a host donor, with an input from the queen, and comes back',{ timeout: 30_000 }, async () => {
+  it('a command job that names no sandbox runs for real on a host worker, with an input from the queen, and comes back',{ timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const node = await startNode(dir, project.id, donorKey.id);
-    const donor = start('donor', [
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, queen.id, workerKey.id);
+    const worker = start('worker', [
       '--node', node.url,
-      '--key', donorKey.path,
-      '--policy', policyFile(dir, project.id, 'host'),
+      '--key', workerKey.path,
+      '--policy', policyFile(dir, queen.id, 'host'),
       '--work', join(dir, 'work'),
       '--claim-every-ms', '100',
       '--beat-every-ms', '100',
     ]);
-    await donor.line(/working for/);
-    writeFileSync(join(dir, 'words.txt'), 'hello donor');
-    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]);
+    await worker.line(/working for/);
+    writeFileSync(join(dir, 'words.txt'), 'hello worker');
+    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id]);
     const { tool } = bridgeClient(bridge);
 
     const script = "const fs = require('fs'); fs.writeFileSync('out/upper.txt', fs.readFileSync('words.txt', 'utf8').toUpperCase()); console.log('upper done')";
@@ -357,22 +357,22 @@ describe('the start commands', () => {
     }
     expect(view.state).toBe('done');
     expect((await tool('result', { job_id: jobId })).structuredContent).toMatchObject({ exit_code: 0, message: 'upper done\n' });
-    expect((await tool('get_file', { job_id: jobId, name: 'upper.txt' })).structuredContent).toMatchObject({ text: 'HELLO DONOR' });
+    expect((await tool('get_file', { job_id: jobId, name: 'upper.txt' })).structuredContent).toMatchObject({ text: 'HELLO WORKER' });
 
     bridge.child.stdin!.end();
-    donor.child.kill('SIGTERM');
+    worker.child.kill('SIGTERM');
     node.proc.child.kill('SIGTERM');
-    expect(await Promise.all([bridge.exit(), donor.exit(), node.proc.exit()])).toEqual([0, 0, 0]);
+    expect(await Promise.all([bridge.exit(), worker.exit(), node.proc.exit()])).toEqual([0, 0, 0]);
   });
 
-  it('an idle donor starts each job as it is sent, however seldom it would ask', { timeout: 30_000 }, async () => {
+  it('an idle worker starts each job as it is sent, however seldom it would ask', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const node = await startNode(dir, project.id, donorKey.id);
-    const donor = start('donor', ['--node', node.url, '--key', donorKey.path, '--policy', policyFile(dir, project.id, 'host'), '--work', join(dir, 'work'), '--claim-every-ms', '60000']);
-    await donor.line(/connected to the node/);
-    const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]));
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, queen.id, workerKey.id);
+    const worker = start('worker', ['--node', node.url, '--key', workerKey.path, '--policy', policyFile(dir, queen.id, 'host'), '--work', join(dir, 'work'), '--claim-every-ms', '60000']);
+    await worker.line(/connected to the node/);
+    const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id]));
     for (const code of [0, 3]) {
       const started = await tool('start', { run: { kind: 'command', argv: [process.execPath, '-e', `process.exit(${code})`] } });
       const view = (await tool('wait', { job_id: String(started.structuredContent.job_id), max_s: 10 })).structuredContent;
@@ -380,25 +380,25 @@ describe('the start commands', () => {
     }
   });
 
-  it.skipIf(!RELAY_HERE)('an agent job of a project that allows Docker only runs in a container, its key outside, through node, donor and bridge', { timeout: 60_000 }, async () => {
+  it.skipIf(!RELAY_HERE)('an agent job of a queen that allows Docker only runs in a container, its key outside, through node, worker and bridge', { timeout: 60_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const node = await startNode(dir, project.id, donorKey.id);
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, queen.id, workerKey.id);
     const asked: unknown[] = [];
     const provider = createServer((req, res) => (asked.push(req.headers['x-api-key']), req.resume(), void res.end('forty-two')));
     await new Promise<void>((done) => provider.listen(0, '127.0.0.1', done));
     try {
       const policy = join(dir, 'policy.json');
-      const rules = JSON.parse(readFileSync(policyFile(dir, project.id), 'utf8')) as Record<string, unknown>;
-      writeFileSync(policy, JSON.stringify({ ...rules, projects: { [project.id]: { kinds: ['agent'], sandboxes: ['docker'] } }, adapters: ['claude'], agent_images: { claude: [DEFAULT_RELAY_IMAGE] } }));
-      const donor = start(
-        'donor',
-        ['--node', node.url, '--key', donorKey.path, '--policy', policy, '--runner', join(ROOT, 'test', 'cli', 'contained-runner.ts'), '--claim-every-ms', '100', '--beat-every-ms', '100'],
+      const rules = JSON.parse(readFileSync(policyFile(dir, queen.id), 'utf8')) as Record<string, unknown>;
+      writeFileSync(policy, JSON.stringify({ ...rules, queens: { [queen.id]: { kinds: ['agent'], sandboxes: ['docker'] } }, adapters: ['claude'], agent_images: { claude: [DEFAULT_RELAY_IMAGE] } }));
+      const worker = start(
+        'worker',
+        ['--node', node.url, '--key', workerKey.path, '--policy', policy, '--runner', join(ROOT, 'test', 'cli', 'contained-runner.ts'), '--claim-every-ms', '100', '--beat-every-ms', '100'],
         { TEST_POLICY: policy, TEST_WORK: join(dir, 'work'), TEST_PROVIDER: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, TEST_KEY: 'the-real-key' },
       );
-      await donor.line(/working for/);
-      const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]));
+      await worker.line(/working for/);
+      const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id]));
       const started = await tool('start', { run: { kind: 'agent', instructions: 'What is it?', adapters: ['claude'] }, context: [] });
       const jobId = String(started.structuredContent.job_id);
       let view = (await tool('wait', { job_id: jobId, max_s: 10 })).structuredContent;
@@ -412,21 +412,21 @@ describe('the start commands', () => {
     }
   });
 
-  it('a command job goes through node, donor and bridge as three processes, and each stops cleanly', { timeout: 30_000 }, async () => {
+  it('a command job goes through node, worker and bridge as three processes, and each stops cleanly', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const node = await startNode(dir, project.id, donorKey.id);
-    const donor = start('donor', [
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, queen.id, workerKey.id);
+    const worker = start('worker', [
       '--node', node.url,
-      '--key', donorKey.path,
-      '--policy', policyFile(dir, project.id),
+      '--key', workerKey.path,
+      '--policy', policyFile(dir, queen.id),
       '--runner', FAKE_RUNNER,
       '--claim-every-ms', '100',
       '--beat-every-ms', '100',
     ]);
-    await donor.line(/working for/);
-    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id, '--allow-path', dir]);
+    await worker.line(/working for/);
+    const bridge = start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id, '--allow-path', dir]);
     const { tool } = bridgeClient(bridge);
 
     const started = await tool('start', { run: { kind: 'command', argv: ['make', 'shaders'] }, request_id: 'build-1' });
@@ -436,13 +436,13 @@ describe('the start commands', () => {
       view = (await tool('wait', { job_id: jobId, max_s: 5 })).structuredContent;
     }
     expect(view.state).toBe('done');
-    expect((await tool('result', { job_id: jobId })).structuredContent).toMatchObject({ status: 'done', message: 'built 2 shaders', donor: donorKey.id });
+    expect((await tool('result', { job_id: jobId })).structuredContent).toMatchObject({ status: 'done', message: 'built 2 shaders', worker: workerKey.id });
     const saveTo = join(dir, 'got', 'shaders.pak');
     expect((await tool('get_file', { job_id: jobId, name: 'shaders.pak', save_to: saveTo })).structuredContent).toMatchObject({ saved_to: saveTo });
     expect(readFileSync(saveTo, 'utf8')).toBe('packed shaders');
     // Neither is on a terminal here: plain lines, one per event, and no escape code.
     const id = jobId.slice(0, 8);
-    expect(donor.lines).toEqual([
+    expect(worker.lines).toEqual([
       expect.stringMatching(/^nectary worker .* working for /),
       expect.stringMatching(/^\d\d:\d\d:\d\d connected to the node$/),
       expect.stringMatching(new RegExp(`job ${id} started, for queen `)),
@@ -451,36 +451,36 @@ describe('the start commands', () => {
     const states = node.proc.lines.slice(1).map((line) => line.replace(/^\d\d:\d\d:\d\d job \w+ of \w+ /, ''));
     expect(states[0]).toBe('submitted');
     expect(states.at(-1)).toMatch(/-> done$/);
-    expect([...donor.lines, ...node.proc.lines].join('')).not.toContain('\x1b');
+    expect([...worker.lines, ...node.proc.lines].join('')).not.toContain('\x1b');
     expect((await tool('close', { job_id: jobId })).structuredContent).toMatchObject({ state: 'closed' });
 
     bridge.child.stdin!.end();
-    donor.child.kill('SIGTERM');
+    worker.child.kill('SIGTERM');
     node.proc.child.kill('SIGTERM');
-    expect(await Promise.all([bridge.exit(), donor.exit(), node.proc.exit()])).toEqual([0, 0, 0]);
+    expect(await Promise.all([bridge.exit(), worker.exit(), node.proc.exit()])).toEqual([0, 0, 0]);
   });
-  it('donor: a result finished while the node was down survives the donor being killed, and is delivered by the next one', { timeout: 30_000 }, async () => {
+  it('worker: a result finished while the node was down survives the worker being killed, and is delivered by the next one', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const first = await startNode(dir, project.id, donorKey.id);
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const first = await startNode(dir, queen.id, workerKey.id);
     const port = new URL(first.url).port;
-    const donorArgs = ['--node', first.url, '--key', donorKey.path, '--policy', policyFile(dir, project.id, 'host'), '--work', join(dir, 'work'), '--claim-every-ms', '100', '--beat-every-ms', '100'];
-    const donor = start('donor', donorArgs);
-    const bridge = start('bridge', ['--node', first.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]);
+    const workerArgs = ['--node', first.url, '--key', workerKey.path, '--policy', policyFile(dir, queen.id, 'host'), '--work', join(dir, 'work'), '--claim-every-ms', '100', '--beat-every-ms', '100'];
+    const worker = start('worker', workerArgs);
+    const bridge = start('bridge', ['--node', first.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id]);
     const { tool } = bridgeClient(bridge);
     const ran = join(dir, 'ran');
     const script = `require('fs').appendFileSync(${JSON.stringify(ran)}, 'x'); setTimeout(() => require('fs').writeFileSync('out/a.txt', 'made'), 800)`;
     const started = await tool('start', { run: { kind: 'command', argv: [process.execPath, '-e', script] }, needs: { sandbox: 'host' } });
     const jobId = String(started.structuredContent.job_id);
-    await donor.line(/started/);
+    await worker.line(/started/);
     first.proc.child.kill('SIGKILL');
-    await donor.line(/ done in/);
-    donor.child.kill('SIGKILL');
-    await Promise.all([first.proc.exit(), donor.exit()]);
+    await worker.line(/ done in/);
+    worker.child.kill('SIGKILL');
+    await Promise.all([first.proc.exit(), worker.exit()]);
 
-    await startNode(dir, project.id, donorKey.id, `127.0.0.1:${port}`);
-    const again = start('donor', donorArgs);
+    await startNode(dir, queen.id, workerKey.id, `127.0.0.1:${port}`);
+    const again = start('worker', workerArgs);
     await again.line(/carried over from before the worker stopped/);
     let view = (await tool('wait', { job_id: jobId, max_s: 5 })).structuredContent;
     for (let tries = 0; view.settled !== true && tries < 5; tries += 1) view = (await tool('wait', { job_id: jobId, max_s: 5 })).structuredContent;
@@ -490,27 +490,27 @@ describe('the start commands', () => {
   });
   it('a node and a bridge started again over their files carry on with a job started before', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
     const state = join(dir, '.nectary');
-    const first = await startNode(dir, project.id, donorKey.id);
+    const first = await startNode(dir, queen.id, workerKey.id);
     const port = new URL(first.url).port;
-    const bridge = start('bridge', ['--node', first.url, '--dir', state, '--key', project.path, '--donor', donorKey.id]);
+    const bridge = start('bridge', ['--node', first.url, '--dir', state, '--key', queen.path, '--donor', workerKey.id]);
     const started = await bridgeClient(bridge).tool('start', { run: { kind: 'command', argv: ['make', 'shaders'] }, request_id: 'build-1' });
     const jobId = String(started.structuredContent.job_id);
     bridge.child.stdin!.end();
     first.proc.child.kill('SIGTERM');
     expect(await Promise.all([bridge.exit(), first.proc.exit()])).toEqual([0, 0]);
 
-    const second = await startNode(dir, project.id, donorKey.id, `127.0.0.1:${port}`);
-    const again = start('bridge', ['--node', second.url, '--dir', state, '--key', project.path, '--donor', donorKey.id]);
+    const second = await startNode(dir, queen.id, workerKey.id, `127.0.0.1:${port}`);
+    const again = start('bridge', ['--node', second.url, '--dir', state, '--key', queen.path, '--donor', workerKey.id]);
     const { tool } = bridgeClient(again);
     expect((await tool('status', { job_id: jobId })).structuredContent).toMatchObject({ state: 'queued' });
     expect((await tool('start', { run: { kind: 'command', argv: ['make', 'shaders'] }, request_id: 'build-1' })).structuredContent).toEqual({ job_id: jobId });
-    const donor = start('donor', [
+    const worker = start('worker', [
       '--node', second.url,
-      '--key', donorKey.path,
-      '--policy', policyFile(dir, project.id),
+      '--key', workerKey.path,
+      '--policy', policyFile(dir, queen.id),
       '--runner', FAKE_RUNNER,
       '--claim-every-ms', '100',
       '--beat-every-ms', '100',
@@ -521,36 +521,36 @@ describe('the start commands', () => {
     expect((await tool('result', { job_id: jobId })).structuredContent).toMatchObject({ status: 'done', message: 'built 2 shaders' });
 
     again.child.stdin!.end();
-    donor.child.kill('SIGTERM');
+    worker.child.kill('SIGTERM');
     second.proc.child.kill('SIGTERM');
-    expect(await Promise.all([again.exit(), donor.exit(), second.proc.exit()])).toEqual([0, 0, 0]);
+    expect(await Promise.all([again.exit(), worker.exit(), second.proc.exit()])).toEqual([0, 0, 0]);
   });
 
   it('jobs: starts, waits for and collects a job over HTTP with no flags but those of the bridge started before', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
     const state = join(dir, '.nectary');
     const nothing = start('jobs', ['workers', '--dir', state]);
     expect(await nothing.exit()).toBe(2);
     expect(nothing.errors.join('\n')).toMatch(/--node <url> is required/);
 
-    const node = await startNode(dir, project.id, donorKey.id);
-    const donor = start('donor', [
+    const node = await startNode(dir, queen.id, workerKey.id);
+    const worker = start('worker', [
       '--node', node.url,
-      '--key', donorKey.path,
-      '--policy', policyFile(dir, project.id, 'host'),
+      '--key', workerKey.path,
+      '--policy', policyFile(dir, queen.id, 'host'),
       '--work', join(dir, 'work'),
       '--claim-every-ms', '100',
       '--beat-every-ms', '100',
     ]);
-    await donor.line(/working for/);
-    const bridge = start('bridge', ['--node', node.url, '--dir', state, '--key', project.path, '--donor', donorKey.id]);
+    await worker.line(/working for/);
+    const bridge = start('bridge', ['--node', node.url, '--dir', state, '--key', queen.path, '--donor', workerKey.id]);
     bridge.child.stdin!.end();
     expect(await bridge.exit()).toBe(0);
 
     const jobs = async (...args: string[]) => {
-      const proc = start('jobs', [args[0]!, '--dir', state, '--key', project.path, ...args.slice(1)]);
+      const proc = start('jobs', [args[0]!, '--dir', state, '--key', queen.path, ...args.slice(1)]);
       proc.child.stdin!.end();
       const code = await proc.exit();
       return { code, lines: proc.lines, errors: proc.errors };
@@ -575,24 +575,24 @@ describe('the start commands', () => {
     expect(workers.lines.join()).toMatch(/is online/);
     expect((await jobs('close', goodId)).code).toBe(0);
     expect((await jobs('open')).lines).toEqual(['no job waits or runs']);
-    const waiting = (await jobs('start', '--agent', 'none', '--instructions', project.path)).lines[0]!;
+    const waiting = (await jobs('start', '--agent', 'none', '--instructions', queen.path)).lines[0]!;
     expect((await jobs('line')).lines).toEqual([expect.stringMatching(new RegExp(`^${waiting.slice(0, 8)} Queued for`))]);
     expect(await jobs('line', '--dir', join(dir, 'elsewhere'))).toEqual({ code: 0, lines: [], errors: [] });
 
-    donor.child.kill('SIGTERM');
+    worker.child.kill('SIGTERM');
     node.proc.child.kill('SIGTERM');
-    expect(await Promise.all([donor.exit(), node.proc.exit()])).toEqual([0, 0]);
+    expect(await Promise.all([worker.exit(), node.proc.exit()])).toEqual([0, 0]);
   });
 
-  it('donor: takes up an edited policy without a restart, and keeps the last good one when the edit is wrong', { timeout: 30_000 }, async () => {
+  it('worker: takes up an edited policy without a restart, and keeps the last good one when the edit is wrong', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
-    const donorKey = keyFile(dir, 'd.key', 2);
-    const node = await startNode(dir, project.id, donorKey.id);
-    const policy = policyFile(dir, project.id, 'host');
-    const donor = start('donor', ['--node', node.url, '--key', donorKey.path, '--policy', policy, '--work', join(dir, 'work'), '--claim-every-ms', '50']);
-    await donor.line(/working for/);
-    const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', project.path, '--donor', donorKey.id]));
+    const queen = keyFile(dir, 'p.key', 1);
+    const workerKey = keyFile(dir, 'd.key', 2);
+    const node = await startNode(dir, queen.id, workerKey.id);
+    const policy = policyFile(dir, queen.id, 'host');
+    const worker = start('worker', ['--node', node.url, '--key', workerKey.path, '--policy', policy, '--work', join(dir, 'work'), '--claim-every-ms', '50']);
+    await worker.line(/working for/);
+    const { tool } = bridgeClient(start('bridge', ['--node', node.url, '--dir', join(dir, '.nectary'), '--key', queen.path, '--donor', workerKey.id]));
     const slots = async (want: number) => {
       for (let tries = 0; tries < 200; tries += 1) {
         const [worker] = (await tool('workers')).structuredContent.workers as Array<{ free_slots: number }>;
@@ -604,27 +604,27 @@ describe('the start commands', () => {
     expect(await slots(1)).toBe(1);
     const first = JSON.parse(readFileSync(policy, 'utf8')) as Record<string, unknown>;
     writeFileSync(policy, JSON.stringify({ ...first, slots: 0 }));
-    await expect.poll(() => donor.errors.join('\n'), { timeout: 5_000 }).toMatch(/slots.*still using the previous policy/);
+    await expect.poll(() => worker.errors.join('\n'), { timeout: 5_000 }).toMatch(/slots.*still using the previous policy/);
     expect(await slots(1)).toBe(1);
     writeFileSync(policy, JSON.stringify({ ...first, slots: 4 }));
     expect(await slots(4)).toBe(4);
-    expect(donor.errors.join('\n')).toMatch(/policy reloaded/);
+    expect(worker.errors.join('\n')).toMatch(/policy reloaded/);
   });
 
   it('node and bridge: take up edited lists of keys without a restart, and keep the last good one when the edit is wrong', { timeout: 30_000 }, async () => {
     const dir = workDir();
-    const project = keyFile(dir, 'p.key', 1);
+    const queen = keyFile(dir, 'p.key', 1);
     const [one, two] = [keyFile(dir, 'd1.key', 2), keyFile(dir, 'd2.key', 3)];
     const admitted = join(dir, 'admitted.json');
-    const admit = (donors: unknown) => writeFileSync(admitted, JSON.stringify({ projects: [project.id], donors }));
+    const admit = (workers: unknown) => writeFileSync(admitted, JSON.stringify({ queens: [queen.id], workers }));
     admit([one.id, two.id]);
     const node = start('node', ['--listen', '127.0.0.1:0', '--admitted', admitted, '--admitted-every-ms', '50', '--store', join(dir, 'node.db')]);
     const line = await node.line(/listening on /);
     const url = line.slice(line.indexOf('http'));
-    const session = new HttpSession({ url, key: keyPairFromSeed(new Uint8Array(32).fill(2)), role: 'donor' });
+    const session = new HttpSession({ url, key: keyPairFromSeed(new Uint8Array(32).fill(2)), role: 'worker' });
     const claim = () =>
       session
-        .call({ method: 'POST', path: '/v1/claims', json: { claim_id: 'c1', offer: { kinds: ['command'], adapters: [], sandboxes: ['host'], images: [], resources: {}, projects: [project.id], free_slots: 1 } } })
+        .call({ method: 'POST', path: '/v1/claims', json: { claim_id: 'c1', offer: { kinds: ['command'], adapters: [], sandboxes: ['host'], images: [], resources: {}, queens: [queen.id], free_slots: 1 } } })
         .then(() => 'taken', (thrown: { code?: string }) => thrown.code);
     expect(await claim()).toBe('taken');
     admit(['not a key']);
@@ -635,38 +635,38 @@ describe('the start commands', () => {
     expect(await claim()).toBe('forbidden');
 
     const state = join(dir, '.nectary');
-    const bridge = start('bridge', ['--node', url, '--dir', state, '--key', project.path, '--donor', one.id, '--donor', two.id]);
+    const bridge = start('bridge', ['--node', url, '--dir', state, '--key', queen.path, '--donor', one.id, '--donor', two.id]);
     const { tool } = bridgeClient(bridge);
-    const names = async () => ((await tool('workers')).structuredContent.workers as Array<{ donor: string }>).map((worker) => worker.donor);
+    const names = async () => ((await tool('workers')).structuredContent.workers as Array<{ worker: string }>).map((worker) => worker.worker);
     expect(await names()).toEqual([one.id, two.id]);
     writeFileSync(join(state, 'bridge.json'), '{');
     expect(await names()).toEqual([one.id, two.id]);
-    writeFileSync(join(state, 'bridge.json'), JSON.stringify({ node: url, donors: [two.id] }));
+    writeFileSync(join(state, 'bridge.json'), JSON.stringify({ node: url, workers: [two.id] }));
     expect(await names()).toEqual([two.id]);
     expect(bridge.errors.join('\n')).toMatch(/still using the previous accepted workers[\s\S]*accepted workers reloaded/);
     bridge.child.stdin!.end();
     expect(await bridge.exit()).toBe(0);
 
     // Started again with no flags, it goes by the file.
-    const again = start('bridge', ['--dir', state, '--key', project.path]);
+    const again = start('bridge', ['--dir', state, '--key', queen.path]);
     expect(((await bridgeClient(again).tool('workers')).structuredContent.workers as unknown[]).length).toBe(1);
   });
 
   it('node: takes the admitted keys from flags or from a file, never both', async () => {
     const dir = workDir();
-    const donor = keyFile(dir, 'd.key', 2);
+    const worker = keyFile(dir, 'd.key', 2);
     const path = join(dir, 'admitted.json');
-    writeFileSync(path, JSON.stringify({ projects: [], donors: [] }));
-    const node = start('node', ['--listen', '127.0.0.1:0', '--admitted', path, '--donor', donor.id, '--store', join(dir, 'n.db')]);
+    writeFileSync(path, JSON.stringify({ queens: [], workers: [] }));
+    const node = start('node', ['--listen', '127.0.0.1:0', '--admitted', path, '--donor', worker.id, '--store', join(dir, 'n.db')]);
     expect(await node.exit()).toBe(2);
     expect(node.errors.join('\n')).toMatch(/in one place/);
   });
 
-  it('donor: refuses a --claude-config-dir that is not there', async () => {
+  it('worker: refuses a --claude-config-dir that is not there', async () => {
     const dir = workDir();
     const policy = policyFile(dir, keyFile(dir, 'p.key', 1).id, 'host');
-    const donor = start('donor', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-config-dir', join(dir, 'none')]);
-    expect(await donor.exit()).toBe(2);
-    expect(donor.errors.join('\n')).toMatch(/no such folder/);
+    const worker = start('worker', ['--node', 'http://127.0.0.1:9', '--key', join(dir, 'd.key'), '--policy', policy, '--claude-config-dir', join(dir, 'none')]);
+    expect(await worker.exit()).toBe(2);
+    expect(worker.errors.join('\n')).toMatch(/no such folder/);
   });
 });

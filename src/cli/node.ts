@@ -1,9 +1,9 @@
-// `node src/cli/node.ts --listen 127.0.0.1:7070 --project <key id> --donor <key id> [--store nectary-node.db] [--plain]
+// `node src/cli/node.ts --listen 127.0.0.1:7070 --queen <key id> --worker <key id> [--store nectary-node.db] [--plain]
 //   [--tls-cert cert.pem --tls-key key.pem] [--public-url https://node.example]`
-// `--admitted keys.json` in place of --project and --donor: {"projects": [...], "donors": [...]}, read
+// `--admitted keys.json` in place of --queen and --worker: {"queens": [...], "workers": [...]}, read
 // again while the node runs, so a key is let in or taken out with no restart. Taken out: its sessions
-// end, a project's queued jobs wait, a donor's jobs go to another.
-// `--public-url`: how donors and bridges reach it, when that is not the address it listens on (a name, a
+// end, a queen's queued jobs wait, a worker's jobs go to another.
+// `--public-url`: how workers and bridges reach it, when that is not the address it listens on (a name, a
 // proxy in front). Repeat it for more than one. A client signs in to the URL it was given and no other.
 // Plain HTTP is for this machine only, or for a proxy on it that speaks TLS to the rest. Off loopback the node
 // speaks TLS itself, with a certificate it makes from a key of its own (--own-key), and its address carries that
@@ -18,13 +18,13 @@
 // `--behind-proxy`: plain HTTP even in a container, for something in front that speaks TLS.
 // Starts a node: the real clock and random source, a SQLite store (`:memory:` keeps nothing), the
 // HTTP server. A node started again over the same file carries on with the jobs it had. Prints the URL,
-// then shows donors and jobs: live on a terminal, a line per event elsewhere or with --plain.
+// then shows workers and jobs: live on a terminal, a line per event elsewhere or with --plain.
 
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Admitted, bothCertificates, curlPins, DEFAULT_LEASE_MS, Door, type FrontPage, isLoopback, Node, NodeServer, type NodeTls, ownCertificate, SqliteStore, type Invitations, type Store } from '../node/index.ts';
-import { WatchedFile } from '../donor/index.ts';
+import { WatchedFile } from '../worker/index.ts';
 import { fingerprint, isKeyId, sha256Hex, utf8, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { calledIn, FileInvitations, parseAdmitted, type AdmittedFile } from './admitted.ts';
@@ -34,14 +34,15 @@ import { handedIn } from './handed.ts';
 import { installFiles, installLine, installScript, programHere } from './install.ts';
 import { frontPage, pageServer, tokenIn, writeAccess, type NodeAddress, type PageParts } from './node-page.ts';
 import { Lately, logEvents, nodeLines, nodeOverview } from './node-view.ts';
+import { takeUpAdmitted } from './old-names.ts';
 import { openLive } from './screen.ts';
 import { ticketsHere } from './service.ts';
 
 export interface NodeCommand {
   host: string;
   port: number;
-  projects: KeyId[];
-  donors: KeyId[];
+  queens: KeyId[];
+  workers: KeyId[];
   names?: Record<KeyId, string>;
   /** Asked on a period for the keys the operator changed it to, or null. */
   newAdmitted?: () => Admitted | null;
@@ -53,7 +54,7 @@ export interface NodeCommand {
   invitations?: Invitations;
   invitedOnly?: boolean;
   inContainer?: boolean;
-  /** Most bytes of inputs and results kept for all the projects together. */
+  /** Most bytes of inputs and results kept for all the queens together. */
   maxNodeBytes?: number;
   /** Called with the store before the node acts on it, to watch what it does. */
   onStore?: (store: Store) => void;
@@ -93,7 +94,7 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
     node,
     clock: systemClock,
     random: systemRandom,
-    admitted: { projects: options.projects, donors: options.donors, ...(options.names === undefined ? {} : { names: options.names }) },
+    admitted: { queens: options.queens, workers: options.workers, ...(options.names === undefined ? {} : { names: options.names }) },
     ...(options.tls === undefined ? {} : { tls: options.tls }),
     ...(options.publicUrls === undefined ? {} : { publicUrls: options.publicUrls }),
     ...(options.invitations === undefined ? {} : { invitations: options.invitations }),
@@ -134,10 +135,10 @@ export async function startNode(options: NodeCommand): Promise<StartedNode> {
 
 export const OPTIONS = {
   listen: { type: 'string', default: '127.0.0.1:7070', value: '<host:port>', help: 'address to listen on (default 127.0.0.1:7070)' },
-  project: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a queen, a machine that sends work, to let in, by her key, repeatable' },
-  donor: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a worker, a machine that runs jobs, to let in, repeatable' },
+  queen: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a queen, a machine that sends work, to let in, by her key, repeatable' },
+  worker: { type: 'string', multiple: true, default: [], value: '<key id>', help: 'a worker, a machine that runs jobs, to let in, repeatable' },
   store: { type: 'string', default: 'nectary-node.db', value: '<file>', help: 'SQLite file of the jobs, or :memory: to keep nothing (default nectary-node.db)' },
-  admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --project and --worker' },
+  admitted: { type: 'string', value: '<file>', help: 'JSON file of the keys let in, read again while running; replaces --queen and --worker' },
   'admitted-every-ms': { type: 'string', value: '<ms>', help: `how often the --admitted file is read again (default ${DEFAULT_ADMITTED_EVERY_MS})` },
   'invited-only': { type: 'boolean', default: false, help: 'refuse a key that comes with no invitation, and do not show it as waiting' },
   'in-container': { type: 'boolean', default: false, help: 'it runs in a container: who reaches it is up to what publishes its ports' },
@@ -157,11 +158,11 @@ export async function main(argv: string[]): Promise<void> {
   const values = flags(argv, OPTIONS, 'node src/cli/node.ts');
   const match = /^(.+):(\d+)$/.exec(values.listen);
   if (match === null) fail('--listen takes host:port');
-  const keys = [...values.project, ...values.donor];
+  const keys = [...values.queen, ...values.worker];
   const bad = keys.find((key) => !isKeyId(key));
   if (bad !== undefined) fail(`not a key id: ${bad}`);
   // Both would leave a key in that its file no longer names.
-  if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --project and --worker: give the keys in one place');
+  if (values.admitted !== undefined && keys.length > 0) fail('--admitted takes the place of --queen and --worker: give the keys in one place');
   const { 'tls-cert': cert, 'tls-key': certKey } = values;
   if ((cert === undefined) !== (certKey === undefined)) fail('--tls-cert and --tls-key go together');
   const inContainer = values['in-container'];
@@ -196,6 +197,7 @@ export async function main(argv: string[]): Promise<void> {
   const path = values.admitted;
   if (path !== undefined) {
     try {
+      takeUpAdmitted(path);
       file = new WatchedFile({
         name: path,
         what: 'list of keys',
@@ -207,7 +209,7 @@ export async function main(argv: string[]): Promise<void> {
       fail(`${path}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const admitted = (): AdmittedFile => file?.current ?? { projects: values.project, donors: values.donor, invitations: [], names: {} };
+  const admitted = (): AdmittedFile => file?.current ?? { queens: values.queen, workers: values.worker, invitations: [], names: {} };
   const nameOf = (key: KeyId): string => calledIn(admitted(), key);
   const say = (line: string): void => live.log.add(systemClock.nowMs(), line);
   // The node is started with them, and they have it take up what they change.
@@ -241,8 +243,8 @@ export async function main(argv: string[]): Promise<void> {
   const { url, node, store, takeUp, answersAt, stop } = await startNode({
     host: match[1]!,
     port: Number(match[2]),
-    projects: admitted().projects,
-    donors: admitted().donors,
+    queens: admitted().queens,
+    workers: admitted().workers,
     names: admitted().names,
     ...(file === null ? {} : { newAdmitted: () => file.poll() }),
     ...(values['admitted-every-ms'] === undefined ? {} : { admittedEveryMs: Number(values['admitted-every-ms']) }),
@@ -309,9 +311,9 @@ export async function main(argv: string[]): Promise<void> {
       say(`${door === null ? 'no page' : 'nectary node show and the like do not reach it'}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (page !== null && admitted().projects.length === 0) process.stdout.write('nobody sends work through it yet: nectary invite queen prints the line for a machine that does\n');
+  if (page !== null && admitted().queens.length === 0) process.stdout.write('nobody sends work through it yet: nectary invite queen prints the line for a machine that does\n');
   live.show(({ height }) =>
-    nodeLines({ url: address.now() ?? carrying(url), door: doorWords(), overview: nodeOverview(node, store, admitted().donors), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS, nameOf }, height),
+    nodeLines({ url: address.now() ?? carrying(url), door: doorWords(), overview: nodeOverview(node, store, admitted().workers), log: live.log, now_ms: systemClock.nowMs(), online_ms: DEFAULT_LEASE_MS, nameOf }, height),
   );
 }
 

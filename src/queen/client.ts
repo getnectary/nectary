@@ -34,8 +34,8 @@ function exactly(path: string, body: Body): Body {
 const MAX_TRIES = 4;
 
 export interface QueenClientOptions {
-  /** The folder of the project. */
-  project: string;
+  /** The folder of the queen. */
+  queen: string;
   /** The socket of a service that runs this code: one is started if there is none. */
   reach: () => Promise<string>;
   random: Random;
@@ -50,9 +50,9 @@ export class QueenClient implements BridgeCalls {
     this.options = options;
   }
 
-  /** Which project it is, and what of it is never passed to a job. */
-  project(): Promise<{ id: KeyId; own: string[] }> {
-    return this.ask({ call: 'project' });
+  /** Which queen it is, and what of it is never passed to a job. */
+  queen(): Promise<{ id: KeyId; own: string[] }> {
+    return this.ask({ call: 'queen' });
   }
 
   start({ files = [], ...spec }: StartSpec): Promise<StartAnswer> {
@@ -125,7 +125,7 @@ export class QueenClient implements BridgeCalls {
     return this.ask({ call: 'workers' });
   }
 
-  asking(): Promise<Array<{ donor: KeyId; key: string; online: boolean; accept: string }>> {
+  asking(): Promise<Array<{ worker: KeyId; key: string; online: boolean; accept: string }>> {
     return this.ask({ call: 'asking' });
   }
 
@@ -159,7 +159,7 @@ export class QueenClient implements BridgeCalls {
 
   private async once<T>(call: Call, bodies: Body[] = []): Promise<{ value: T; rest: AsyncIterable<Uint8Array> }> {
     const socket = await this.options.reach();
-    const { line, rest } = await exchange(socket, '/call', { ...call, project: this.options.project }, bodies);
+    const { line, rest } = await exchange(socket, '/call', { ...call, queen: this.options.queen }, bodies);
     const { said } = line as Partial<Answered<T>>;
     for (const one of Array.isArray(said) ? said : []) this.options.say(one);
     return { value: answered<Answered<T>>(line).value, rest };

@@ -28,7 +28,7 @@ function junk(random: SeededRandom, depth = 0): unknown {
     case 0: return null;
     case 1: return random.int(1000) - 500;
     case 2: return random.float() < 0.5;
-    case 3: return mutateText('nectary/job.v2', random);
+    case 3: return mutateText('nectary/job.v3', random);
     case 4: return '';
     case 5: return undefined;
     case 6: return Array.from({ length: random.int(4) }, () => junk(random, depth + 1));
@@ -41,15 +41,15 @@ function junk(random: SeededRandom, depth = 0): unknown {
 
 describe.each(SEEDS)('fuzz, seed %i', (seed) => {
   const random = new SeededRandom(seed);
-  const project = newKeyPair(random);
-  const donor = newKeyPair(random);
-  const sealed = sealerFor(donor);
-  const command = commandJob(project, random);
+  const queen = newKeyPair(random);
+  const worker = newKeyPair(random);
+  const sealed = sealerFor(worker);
+  const command = commandJob(queen, random);
   const originals: Envelope[] = [
-    sealed('job', agentJob(project, random), project),
-    sealed('job', command, project),
-    seal('cancel', { job_id: 'c'.repeat(32), project: project.id, reason: 'no longer needed' }, project),
-    sealed('result', doneResult(donor, { job_id: command.job_id, sha256: 'd'.repeat(64) }), donor),
+    sealed('job', agentJob(queen, random), queen),
+    sealed('job', command, queen),
+    seal('cancel', { job_id: 'c'.repeat(32), queen: queen.id, reason: 'no longer needed' }, queen),
+    sealed('result', doneResult(worker, { job_id: command.job_id, sha256: 'd'.repeat(64) }), worker),
   ];
 
   it('a damaged envelope is never accepted and never crashes', () => {
@@ -75,14 +75,14 @@ describe.each(SEEDS)('fuzz, seed %i', (seed) => {
   });
 
   it('a correctly signed but malformed payload never crashes', () => {
-    const valid = JSON.stringify(open(sealed('job', agentJob(project, random), project)).payload);
+    const valid = JSON.stringify(open(sealed('job', agentJob(queen, random), queen)).payload);
     for (let round = 0; round < ROUNDS; round++) {
       const body = random.float() < 0.5 ? mutateText(valid, random) : JSON.stringify(junk(random) ?? null);
       try {
-        const opened = open(signBytes('nectary/job.v2', utf8(body), project));
+        const opened = open(signBytes('nectary/job.v3', utf8(body), queen));
         // A mutation can leave the job valid (a changed letter in the sealed part). Then it must
-        // still be a job signed by this project.
-        expect(opened.key).toBe(project.id);
+        // still be a job signed by this queen.
+        expect(opened.key).toBe(queen.id);
       } catch (error) {
         expect(error, body).toBeInstanceOf(NectaryError);
       }

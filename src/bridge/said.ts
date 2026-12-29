@@ -1,12 +1,12 @@
 // What others wrote, kept apart from what the bridge says. The queen is an agent that acts on text:
-// a line a donor or the node chose, read as the bridge's own, is an order given by a stranger. So
-// such text goes in fields named for who said it (`donor_said`, `node_said`), cleaned and cut, and
+// a line a worker or the node chose, read as the bridge's own, is an order given by a stranger. So
+// such text goes in fields named for who said it (`worker_said`, `node_said`), cleaned and cut, and
 // a reply of the node is checked against its shape before any of it is used.
 
 import { z } from 'zod';
 import { ARCHS, isKeyId, JOB_EVENTS, JOB_STATES, NectaryError, SYSTEMS, type Envelope, type KeyId } from '../protocol/index.ts';
 import { ProgressSchema, type Arriving, type Body, type FollowupAnswer, type JobStatus, type NodeEvent, type StateAnswer, type SubmitAnswer, type WorkerInfo } from '../node/index.ts';
-import type { ProjectLink } from './link.ts';
+import type { QueenLink } from './link.ts';
 import { printable } from './words.ts';
 
 /** Most characters of another's text one field carries. */
@@ -108,7 +108,7 @@ const models = z.array(model).max(1024);
 
 const WAIT_REASONS = [
   'denied_by_job',
-  'project_not_accepted',
+  'queen_not_accepted',
   'kind_not_offered',
   'no_such_adapter',
   'sandbox_not_offered',
@@ -139,10 +139,10 @@ const StatusReply = z.object({
   waiting: z
     .object({
       runnable_by: count,
-      donors: z
+      workers: z
         .array(
           z.object({
-            donor: keyId,
+            worker: keyId,
             reason: z.enum(WAIT_REASONS),
             missing: z.array(z.string().max(256)).max(64).optional(),
             over: z.array(z.object({ need: z.enum(['max_wall_s', 'max_out_bytes']), asked: count, most: count })).max(8).optional(),
@@ -152,12 +152,12 @@ const StatusReply = z.object({
           }),
         )
         .max(MAX_LIST),
-      kept_for: z.object({ donor: keyId, until_ms: ms }).optional(),
+      kept_for: z.object({ worker: keyId, until_ms: ms }).optional(),
     })
     .optional(),
   worker: z
     .object({
-      donor: keyId,
+      worker: keyId,
       last_beat_ms: ms.nullable(),
       progress: ProgressSchema.nullable(),
       stalled: z.boolean(),
@@ -165,7 +165,7 @@ const StatusReply = z.object({
       hold_until_ms: ms.nullable(),
     })
     .optional(),
-  kept: z.object({ donor: keyId, until_ms: ms.nullable() }).nullable().optional(),
+  kept: z.object({ worker: keyId, until_ms: ms.nullable() }).nullable().optional(),
 });
 
 // Each is checked by its signature where it is used: here only that it is an envelope.
@@ -177,8 +177,8 @@ const EventsReply = z
     z.discriminatedUnion('kind', [
       z.object({ ...eventBase, kind: z.literal('submitted') }),
       z.object({ ...eventBase, kind: z.literal('state'), event: z.enum(JOB_EVENTS), from: state, to: state }),
-      z.object({ ...eventBase, kind: z.literal('stalled'), donor: keyId, quiet_ms: ms }),
-      z.object({ ...eventBase, kind: z.literal('resumed'), donor: keyId, quiet_ms: ms }),
+      z.object({ ...eventBase, kind: z.literal('stalled'), worker: keyId, quiet_ms: ms }),
+      z.object({ ...eventBase, kind: z.literal('resumed'), worker: keyId, quiet_ms: ms }),
     ]),
   )
   .max(MAX_LIST);
@@ -186,7 +186,7 @@ const EventsReply = z
 const WorkersReply = z
   .array(
     z.object({
-      donor: keyId,
+      worker: keyId,
       online: z.boolean(),
       last_seen_ms: ms,
       free_slots: count,
@@ -241,7 +241,7 @@ export function isMisshapen(error: NectaryError): boolean {
  * `link`, with every error it answers marked as the node's own words, and every reply checked
  * against its shape and cut to the fields the bridge knows.
  */
-export function checkedLink(link: ProjectLink): ProjectLink {
+export function checkedLink(link: QueenLink): QueenLink {
   const from = async <T>(call: Promise<T>): Promise<T> => {
     try {
       return await call;

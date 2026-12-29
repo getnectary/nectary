@@ -1,4 +1,4 @@
-// How the commands of a machine speak to the donor that runs there: a word to its socket, JSON back. The socket is in a
+// How the commands of a machine speak to the worker that runs there: a word to its socket, JSON back. The socket is in a
 // folder of its user alone, so whoever can ask is who could as well end the process.
 
 import { rmSync, chmodSync } from 'node:fs';

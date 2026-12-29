@@ -24,7 +24,7 @@ const SHARED = {
     pages_here: { en: 'Pages of this machine', es: 'Páginas de esta máquina' },
     place_queen: { en: 'Queen', es: 'Queen' },
     place_node: { en: 'Node', es: 'Nodo' },
-    place_donor: { en: 'Worker', es: 'Worker' },
+    place_worker: { en: 'Worker', es: 'Worker' },
     jobs: { en: 'Jobs', es: 'Jobs' },
 
     copy: { en: 'Copy', es: 'Copiar' },
@@ -377,7 +377,7 @@ function doorway({ command, silent, refresh, more = () => ({}), drawn = () => un
 
 // ---- from one page to another ----
 
-const PLACES = ['queen', 'node', 'donor'];
+const PLACES = ['queen', 'node', 'worker'];
 const AROUND_MS = 30000;
 let lookAgain = 0;
 

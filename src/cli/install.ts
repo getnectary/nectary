@@ -6,7 +6,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { isLoopback, type PageAnswer } from '../node/index.ts';
-import { readAddress } from '../donor/index.ts';
+import { readAddress } from '../worker/index.ts';
 import { NectaryError, sha256Hex, utf8 } from '../protocol/index.ts';
 import { packageHere, type Package } from './package.ts';
 

@@ -4,28 +4,28 @@ import { NectaryError, seal } from '../../src/protocol/index.ts';
 import { agentJob, commandJob, doneResult, newKeyPair, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(733);
-const project = newKeyPair(keys);
-const donor = newKeyPair(keys);
-const sealed = sealerFor(donor);
+const queen = newKeyPair(keys);
+const worker = newKeyPair(keys);
+const sealed = sealerFor(worker);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const OFFER: Offer = { kinds: ['agent', 'command'], adapters: ['fake'], sandboxes: ['docker'], images: [], resources: {}, projects: [project.id], free_slots: 1 };
+const OFFER: Offer = { kinds: ['agent', 'command'], adapters: ['fake'], sandboxes: ['docker'], images: [], resources: {}, queens: [queen.id], free_slots: 1 };
 
 function world(store: Store) {
   const clock = new VirtualClock(T0);
   const node = new Node(store, clock, new SeededRandom(3));
   const submit = () => {
-    const draft = commandJob(project, keys, { expires_at_ms: T0 + 30 * 24 * HOUR });
-    node.jobs.submit(sealed('job', draft, project));
+    const draft = commandJob(queen, keys, { expires_at_ms: T0 + 30 * 24 * HOUR });
+    node.jobs.submit(sealed('job', draft, queen));
     return draft.job_id;
   };
   const closeNow = (jobId: string) => {
-    node.jobs.cancel(seal('cancel', { job_id: jobId, project: project.id, reason: '' }, project));
-    node.jobs.close(project.id, jobId);
+    node.jobs.cancel(seal('cancel', { job_id: jobId, queen: queen.id, reason: '' }, queen));
+    node.jobs.close(queen.id, jobId);
   };
   const exists = (jobId: string) => {
     try {
-      node.jobs.status(project.id, jobId);
+      node.jobs.status(queen.id, jobId);
       return true;
     } catch (error) {
       if (error instanceof NectaryError && error.code === 'not_found') return false;
@@ -60,11 +60,11 @@ describe.each([
     const w = world(make());
     const old = w.submit();
     w.closeNow(old);
-    const last = w.store.listEvents(project.id, 0).at(-1)!.cursor;
+    const last = w.store.listEvents(queen.id, 0).at(-1)!.cursor;
     w.clock.advance(DEFAULT_RETENTION_MS);
     w.node.prune();
     w.submit();
-    expect(w.store.listEvents(project.id, 0).map((event) => event.cursor)).toEqual([last, last + 1]);
+    expect(w.store.listEvents(queen.id, 0).map((event) => event.cursor)).toEqual([last, last + 1]);
   });
 
   it('runs a pass every hour once started, and stops when told', () => {
@@ -86,25 +86,25 @@ describe.each([
   ['MemoryStore', () => new MemoryStore()],
   ['SqliteStore', () => new SqliteStore(':memory:')],
 ] as const)('node closing finished jobs nobody closed, on %s', (_name, make) => {
-  /** An agent job taken by the donor and answered done, its lease kept idle for a follow-up. */
+  /** An agent job taken by the worker and answered done, its lease kept idle for a follow-up. */
   function doneJob(w: ReturnType<typeof world>) {
-    const draft = agentJob(project, keys, { expires_at_ms: T0 + 90 * DAY });
-    const { sha256 } = w.node.jobs.submit(sealed('job', draft, project));
-    const { lease_id } = w.node.leases.claim(donor.id, `claim-${draft.job_id}`, OFFER).lease!;
-    const answer = w.node.leases.result(lease_id, sealed('result', doneResult(donor, { job_id: draft.job_id, sha256 }, { files: [] }), donor));
+    const draft = agentJob(queen, keys, { expires_at_ms: T0 + 90 * DAY });
+    const { sha256 } = w.node.jobs.submit(sealed('job', draft, queen));
+    const { lease_id } = w.node.leases.claim(worker.id, `claim-${draft.job_id}`, OFFER).lease!;
+    const answer = w.node.leases.result(lease_id, sealed('result', doneResult(worker, { job_id: draft.job_id, sha256 }, { files: [] }), worker));
     return { job_id: draft.job_id, sha256, lease_id, last: answer.sha256 };
   }
 
   it('closes a done job left untouched for 30 days, drops its results, and prunes it a week later', () => {
     const w = world(make());
-    uploadNotes(w.store, project.id);
+    uploadNotes(w.store, queen.id);
     const job = doneJob(w);
     w.clock.advance(DEFAULT_IDLE_CLOSE_MS - HOUR);
     expect(w.node.closeIdle()).toEqual([]);
     w.clock.advance(HOUR);
     expect(w.node.closeIdle()).toEqual([job.job_id]);
-    expect(w.node.jobs.status(project.id, job.job_id).state).toBe('closed');
-    expect(w.store.listResults(project.id, job.job_id)).toEqual([]);
+    expect(w.node.jobs.status(queen.id, job.job_id).state).toBe('closed');
+    expect(w.store.listResults(queen.id, job.job_id)).toEqual([]);
     expect(w.node.closeIdle()).toEqual([]);
     w.clock.advance(DEFAULT_RETENTION_MS);
     w.node.prune();
@@ -113,14 +113,14 @@ describe.each([
 
   it('a follow-up in between starts the 30 days again', () => {
     const w = world(make());
-    uploadNotes(w.store, project.id);
+    uploadNotes(w.store, queen.id);
     const job = doneJob(w);
-    // While the donor still keeps the workspace, within its lease period.
+    // While the worker still keeps the workspace, within its lease period.
     w.clock.advance(10_000);
-    w.node.leases.heartbeat(donor.id, job.lease_id, { counter: 1, progress: { phase: 'idle' } });
-    const followup = { job_id: job.job_id, project: project.id, seq: 1, prev_result: job.last, instructions: 'shorter', expires_at_ms: T0 + 60 * DAY };
-    w.node.jobs.followup(sealed('followup', followup, project));
-    w.node.leases.result(job.lease_id, sealed('result', doneResult(donor, job, { seq: 1, files: [] }), donor));
+    w.node.leases.heartbeat(worker.id, job.lease_id, { counter: 1, progress: { phase: 'idle' } });
+    const followup = { job_id: job.job_id, queen: queen.id, seq: 1, prev_result: job.last, instructions: 'shorter', expires_at_ms: T0 + 60 * DAY };
+    w.node.jobs.followup(sealed('followup', followup, queen));
+    w.node.leases.result(job.lease_id, sealed('result', doneResult(worker, job, { seq: 1, files: [] }), worker));
     w.clock.advance(DEFAULT_IDLE_CLOSE_MS - 30_000);
     expect(w.node.closeIdle()).toEqual([]);
     w.clock.advance(60_000);
@@ -129,11 +129,11 @@ describe.each([
 
   it('leaves a queued job alone however long it waits', () => {
     const w = world(make());
-    const draft = commandJob(project, keys, { expires_at_ms: T0 + 90 * DAY });
-    w.node.jobs.submit(sealed('job', draft, project));
+    const draft = commandJob(queen, keys, { expires_at_ms: T0 + 90 * DAY });
+    w.node.jobs.submit(sealed('job', draft, queen));
     const queued = draft.job_id;
     w.clock.advance(DEFAULT_IDLE_CLOSE_MS + DAY);
     w.node.prune();
-    expect(w.node.jobs.status(project.id, queued).state).toBe('queued');
+    expect(w.node.jobs.status(queen.id, queued).state).toBe('queued');
   });
 });

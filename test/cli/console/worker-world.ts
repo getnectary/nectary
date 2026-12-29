@@ -9,11 +9,11 @@ import { bare } from '../../../src/cli/console/lines.ts';
 import type { Key } from '../../../src/cli/console/screen.ts';
 import { WorkerConsole } from '../../../src/cli/console/worker-console.ts';
 import { WorkerReader, type Found, type WorkerSource } from '../../../src/cli/console/worker-state.ts';
-import { DonorView } from '../../../src/cli/donor-page.ts';
-import type { NodeContact } from '../../../src/cli/donor-view.ts';
+import { WorkerPageView } from '../../../src/cli/worker-page.ts';
+import type { NodeContact } from '../../../src/cli/worker-view.ts';
 import type { Depth } from '../../../src/cli/look.ts';
 import { EventLog } from '../../../src/cli/screen.ts';
-import { modelsOf, parsePolicy, type DonorSnapshot } from '../../../src/donor/index.ts';
+import { modelsOf, parsePolicy, type WorkerSnapshot } from '../../../src/worker/index.ts';
 import { fingerprint } from '../../../src/protocol/index.ts';
 import { newKeyPair, SeededRandom, T0, VirtualClock } from '../../../src/testkit/index.ts';
 
@@ -23,8 +23,8 @@ export const laptop = newKeyPair(keys);
 export const other = newKeyPair(keys);
 export const JOBS = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(32)) as [string, string, string, string];
 
-export const HOSTS: Ask = { job_id: JOBS[2], project: laptop.id, hosts: ['repo.example', 'files.example'] };
-export const SETUP: Ask = { job_id: JOBS[3], project: other.id, hosts: [], image: `gcc@sha256:${'c'.repeat(64)}`, setup: 'apt-get update\n  apt-get install -y ninja\n# \u202eend\u001b[2K\rrm -rf /' };
+export const HOSTS: Ask = { job_id: JOBS[2], queen: laptop.id, hosts: ['repo.example', 'files.example'] };
+export const SETUP: Ask = { job_id: JOBS[3], queen: other.id, hosts: [], image: `gcc@sha256:${'c'.repeat(64)}`, setup: 'apt-get update\n  apt-get install -y ninja\n# \u202eend\u001b[2K\rrm -rf /' };
 
 const dirs: string[] = [];
 export function cleanUp(): void {
@@ -36,7 +36,7 @@ export function workerWorld() {
   const clock = new VirtualClock(T0);
   const log = new EventLog(null);
   const written = {
-    projects: { [laptop.id]: { kinds: ['command', 'agent'], sandboxes: ['docker', 'host'], egress: ['example.org'] }, [other.id]: { kinds: ['command'], sandboxes: ['docker'] } },
+    queens: { [laptop.id]: { kinds: ['command', 'agent'], sandboxes: ['docker', 'host'], egress: ['example.org'] }, [other.id]: { kinds: ['command'], sandboxes: ['docker'] } },
     adapters: ['claude', 'codex'],
     models: { claude: ['opus', 'sonnet'] },
     images: [`gcc@sha256:${'c'.repeat(64)}`],
@@ -56,9 +56,9 @@ export function workerWorld() {
   const asks: Ask[] = [];
   let changes = 0;
   const approvals = new Approvals({ policyFile, asked: async () => structuredClone(asks), clock, onAsk: () => undefined, onChange: () => void (changes += 1) });
-  const snapshot: DonorSnapshot = { policy, free_slots: 3, paused: [], jobs: [] };
+  const snapshot: WorkerSnapshot = { policy, free_slots: 3, paused: [], jobs: [] };
   const contact: NodeContact = { answers: true, since_ms: T0 };
-  const view = new DonorView({ machine: 'box', approvals, key: worker.id, node: 'https://node.example:7443/#pin', policyFile, clock, log, names: async () => [{ key: laptop.id, name: 'laptop' }] });
+  const view = new WorkerPageView({ machine: 'box', approvals, key: worker.id, node: 'https://node.example:7443/#pin', policyFile, clock, log, names: async () => [{ key: laptop.id, name: 'laptop' }] });
   const sent: Array<{ job_id: string; how: string }> = [];
   const source: WorkerSource & { stopped: boolean; down: Error | null; hello: Partial<Found['hello']>; hold: Promise<void> | null } = {
     stopped: false,
@@ -93,7 +93,7 @@ export function workerWorld() {
     changes: () => changes,
     begin: () => view.begin({ snapshot: () => snapshot, contact: () => contact }),
     reader: () => new WorkerReader(source, clock),
-    policy: () => JSON.parse(readFileSync(policyFile, 'utf8')) as { projects: Record<string, { egress?: string[]; setups?: string[]; images?: string }>; grants?: Record<string, { egress?: string[] }> },
+    policy: () => JSON.parse(readFileSync(policyFile, 'utf8')) as { queens: Record<string, { egress?: string[]; setups?: string[]; images?: string }>; grants?: Record<string, { egress?: string[] }> },
   };
 }
 
@@ -105,8 +105,8 @@ export async function busy(): Promise<World> {
   w.begin();
   const base = { kind: 'command' as const, phase: 'running' as const, since_ms: T0 };
   w.snapshot.jobs.push(
-    { ...base, job_id: JOBS[0], project: laptop.id, seq: 0, output_at_ms: T0 + 60_000, tail: 'compiling\n\x1b]0;mine now\x07\x1b[2J\x1b[31mtests\x1b[0m 10%\rtests \x9b5A20%\u202e\n' },
-    { ...base, job_id: JOBS[1], project: other.id, seq: 1, kind: 'agent', output_at_ms: null, tail: '' },
+    { ...base, job_id: JOBS[0], queen: laptop.id, seq: 0, output_at_ms: T0 + 60_000, tail: 'compiling\n\x1b]0;mine now\x07\x1b[2J\x1b[31mtests\x1b[0m 10%\rtests \x9b5A20%\u202e\n' },
+    { ...base, job_id: JOBS[1], queen: other.id, seq: 1, kind: 'agent', output_at_ms: null, tail: '' },
   );
   w.snapshot.free_slots = 1;
   w.snapshot.paused.push({ adapter: 'codex', why: 'rate_limited', until_ms: T0 + 365_000 });

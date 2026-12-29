@@ -56,7 +56,7 @@ function expectClean(outcome: ScenarioOutcome): void {
 describe('plain scenarios over a faulty network', () => {
   it.each(SEEDS)('an agent job ends done, with its file, and every invariant holds (seed %i)', async (seed) => {
     const seen: Seen = {};
-    const outcome = await runScenario({ seed, donors: 2, script: SUMMARY, queen: plainQueen(SUMMARISE, 'summary.md', seen) });
+    const outcome = await runScenario({ seed, workers: 2, script: SUMMARY, queen: plainQueen(SUMMARISE, 'summary.md', seen) });
     expectClean(outcome);
     expect(seen).toEqual({ status: 'done', message: 'Summary written.', file: 'the summary\n' });
     // The network did misbehave: the run proves something.
@@ -65,7 +65,7 @@ describe('plain scenarios over a faulty network', () => {
 
   it.each(SEEDS)('a command job ends done, with its file, and every invariant holds (seed %i)', async (seed) => {
     const seen: Seen = {};
-    const outcome = await runScenario({ seed, donors: 2, script: SHADERS, queen: plainQueen(BUILD, 'shaders.pak', seen, []) });
+    const outcome = await runScenario({ seed, workers: 2, script: SHADERS, queen: plainQueen(BUILD, 'shaders.pak', seen, []) });
     expectClean(outcome);
     expect(seen).toEqual({ status: 'done', message: 'built 2 shaders', file: 'packed shaders' });
     expect(outcome.world.transport.log.some((crossing) => crossing.faults.length > 0)).toBe(true);

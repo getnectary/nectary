@@ -1,4 +1,4 @@
-// A runner module for `src/cli/donor.ts --runner`: the scripted fake, on the real clock. Builds
+// A runner module for `src/cli/worker.ts --runner`: the scripted fake, on the real clock. Builds
 // shaders.pak in 150 ms, printing as it goes.
 
 import type { Clock } from '../../src/ports.ts';

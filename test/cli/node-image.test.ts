@@ -33,7 +33,7 @@ function run(name: string, port: number, ...flags: string[]): void {
   docker('run', '--detach', '--name', name, '--volume', `${name}:/data`, '--publish', `127.0.0.1:${port}:7443`, ...shut, NAME, ...flags);
 }
 
-/** A node in a container, with a project and a donor of its own on this machine, set up as the docs say. */
+/** A node in a container, with a queen and a worker of its own on this machine, set up as the docs say. */
 async function group(letter: string) {
   const name = `${NAME}-${letter}`;
   const port = await freePort();
@@ -46,15 +46,15 @@ async function group(letter: string) {
   const code = /sets the password: (\S+)/.exec(docker('logs', name))![1]!;
   const first = await browser.fetch(`${url}/first`, { method: 'POST', body: JSON.stringify({ code, password: `the password of ${letter}`, address: url }) });
   expect(first.status, await first.text()).toBe(200);
-  const [queen, worker] = [folder(), folder()];
-  const connected = nectary(queen, ['join', codeIn(docker('exec', name, 'nectary', 'invite', 'queen', `queen-${letter}`))]);
+  const [queenHome, workerHome] = [folder(), folder()];
+  const connected = nectary(queenHome, ['join', codeIn(docker('exec', name, 'nectary', 'invite', 'queen', `queen-${letter}`))]);
   expect(connected.code, connected.err).toBe(0);
-  const project = keyIn(connected.out);
-  const joined = nectary(worker, ['join', codeIn(nectary(queen, ['invite', 'donor']).out), '--host', '--no-start']);
+  const queen = keyIn(connected.out);
+  const joined = nectary(workerHome, ['join', codeIn(nectary(queenHome, ['invite', 'worker']).out), '--host', '--no-start']);
   expect(joined.out, joined.err).toContain('the node lets it in');
-  const donor = keyIn(joined.out);
-  await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/);
-  const jobs = (...args: string[]) => nectary(queen, ['jobs', ...args]);
+  const worker = keyIn(joined.out);
+  await up(workerHome, ['worker', '--claim-every-ms', '100', '--plain'], /connected to the node/);
+  const jobs = (...args: string[]) => nectary(queenHome, ['jobs', ...args]);
   // Told of the worker before a job goes to it.
   expect(jobs('workers').err).toContain('new: worker');
   const job = (...words: string[]): string => {
@@ -62,7 +62,7 @@ async function group(letter: string) {
     expect(started.code, started.err).toBe(0);
     return started.out.trim();
   };
-  return { name, port, url, node, queen, project, donor, jobs, job, shown: () => JSON.parse(node('show', '--json')) as Record<string, any> };
+  return { name, port, url, node, queenHome, queen, worker, jobs, job, shown: () => JSON.parse(node('show', '--json')) as Record<string, any> };
 }
 
 describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
@@ -88,10 +88,10 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
       expect(one.jobs('wait', id, '--max-s', '20').code).toBe(0);
       expect(one.jobs('result', id).out).toContain(says);
     }
-    expect(a.shown()).toMatchObject({ projects: [{ key: a.project }], donors: [{ key: a.donor }], jobs: { settled: { done: 1 } }, room: { max_bytes: 5 * 1024 ** 3 } });
-    expect(b.shown()).toMatchObject({ projects: [{ key: b.project }], donors: [{ key: b.donor }], jobs: { settled: { done: 1 } } });
+    expect(a.shown()).toMatchObject({ queens: [{ key: a.queen }], workers: [{ key: a.worker }], jobs: { settled: { done: 1 } }, room: { max_bytes: 5 * 1024 ** 3 } });
+    expect(b.shown()).toMatchObject({ queens: [{ key: b.queen }], workers: [{ key: b.worker }], jobs: { settled: { done: 1 } } });
     expect(b.jobs('status', ofA).code).not.toBe(0);
-    // What the image hands to a machine that joins is the whole program, the recipe of a donor's image included.
+    // What the image hands to a machine that joins is the whole program, the recipe of a worker's image included.
     // By the sums that its line and its script name them by.
     const script = await (await pastTheWarning(`${a.url}/install/${/\/install\/([0-9a-f]{64})/.exec(String(a.shown().install))![1]!}`, {})).text();
     const handed = Buffer.from(await (await pastTheWarning(`${a.url}/install/${/^PACKAGE='([0-9a-f]{64})'$/m.exec(script)![1]!}`, {})).arrayBuffer());
@@ -110,11 +110,11 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     await expect.poll(() => docker('logs', a.name), { timeout: 20_000 }).toContain(`its page is on ${a.url}`);
     const back = await pastTheWarning(`${a.url}/enter`, { method: 'POST', body: JSON.stringify({ password: 'the password of a' }) });
     expect(back.status).toBe(200);
-    expect(a.shown()).toMatchObject({ url: expect.stringMatching(new RegExp(`^${a.url}#`)), projects: [{ key: a.project }], donors: [{ key: a.donor }] });
+    expect(a.shown()).toMatchObject({ url: expect.stringMatching(new RegExp(`^${a.url}#`)), queens: [{ key: a.queen }], workers: [{ key: a.worker }] });
     expect(a.jobs('result', ofA).out).toContain('from a');
     const after = a.job('echo', 'again');
     expect(a.jobs('wait', after, '--max-s', '40').code).toBe(0);
-    expect(json(join(a.queen, 'project', 'bridge.json')).donors).toEqual([a.donor]);
+    expect(json(join(a.queenHome, 'queen-key', 'bridge.json')).workers).toEqual([a.worker]);
   });
 
   it('with `try`, all of it in one container: a job done, on the pages that are published, and nothing left after', async () => {
@@ -126,8 +126,8 @@ describe.skipIf(!HERE)('the image of the node', { timeout: 120_000 }, () => {
     const at = (port: number, published: number): string => new RegExp(`http://127\\.0\\.0\\.1:${port}/#\\S+`).exec(said)![0].replace(String(port), String(published));
     const jobs = await openPage(pageHtml('queen-page.html'), at(7077, ports[0]));
     expect(jobs.at('detail').textContent).toContain('Hello from Linux');
-    expect((await openPage(pageHtml('donor-page.html'), at(7078, ports[1]))).at('works').textContent).toContain('you');
-    expect((await openPage(pageHtml('node-page.html'), at(7079, ports[2]))).at('donors').textContent).toContain('helper');
+    expect((await openPage(pageHtml('worker-page.html'), at(7078, ports[1]))).at('works').textContent).toContain('you');
+    expect((await openPage(pageHtml('node-page.html'), at(7079, ports[2]))).at('workers').textContent).toContain('helper');
     const another = docker('exec', name, 'nectary', 'jobs', 'start', '--', 'echo', 'another').trim();
     expect(docker('exec', name, 'nectary', 'jobs', 'wait', another, '--max-s', '20')).toBeDefined();
     docker('stop', '--time', '5', name);

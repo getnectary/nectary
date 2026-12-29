@@ -90,7 +90,7 @@ On that machine, `nectary worker status`.
 - It died when you logged out of that Linux machine: `nectary worker start` says once what keeps it up, `loginctl enable-linger`.
 
 **"the worker did not start".**
-What it said is the next line, and all of it is in `~/.nectary/donor/donor.log`. Most often: Docker does not answer, or the policy
+What it said is the next line, and all of it is in `~/.nectary/worker/worker.log`. Most often: Docker does not answer, or the policy
 has a field that is not good. The message names the field.
 
 **"policy.json: ...; still using the previous policy".**
@@ -118,7 +118,7 @@ and then ends `expired`.
 | "... does not run this kind of job" | An agent job for a worker that lends commands only, or the other way round. |
 | "... has none of the agent CLIs the job asks for" | `--agent` names a CLI that the worker does not lend. `workers` says which it has. |
 | "... has the agent CLI, or the model, the job asks for paused for now" | The CLI on the worker was rate limited or is not logged in. `workers` says until when. Log in there, or wait. |
-| "... does not work for this queen" | The worker's policy does not name this queen. It has to join by a line of hers, or its owner adds her key under `projects`. |
+| "... does not work for this queen" | The worker's policy does not name this queen. It has to join by a line of hers, or its owner adds her key under `queens`. |
 | "... is not one the job may go to" | It lacks the model the job asked for, or the job left it out. |
 | "... already refused this job" | It took the job and its policy said no. Why is in the result, once every worker has refused. |
 | "... had it and went silent, and may still hold the work: the job is kept for it for another ..." | Its worker stopped answering in the middle. The node waits before handing the job to another, so that it does not run twice. Nothing to do. |
@@ -165,7 +165,7 @@ elsewhere is still on its worker for a while, as `status` says: [`send`](sending
 | `provider_rate_limited` | The model's provider limited the worker. `workers` says until when that CLI is out. |
 | `secret_in_output` | What the job produced held a secret of the worker, so nothing was sent. The job, or the agent, has to keep away from it. |
 | `cancelled` | It was stopped while it ran. |
-| `donor_error` | The worker failed on its side: its disk, its Docker. Its owner finds why in `~/.nectary/donor/donor.log`. Start the job again. |
+| `worker_error` | The worker failed on its side: its disk, its Docker. Its owner finds why in `~/.nectary/worker/worker.log`. Start the job again. |
 | `policy_...` | "Refused by every worker that tried": the worker's policy said no, to the queen, the kind, the agent CLI or model, the image or setup, the sandbox, the hosts, the hardware, or the limits of time and output. `workers` shows what each worker gives. |
 | `sealed_unreadable` | The worker was handed a job that it has no key to open. Start the job again: a new job is sealed for the workers accepted now. |
 
@@ -210,6 +210,7 @@ Keep the node, the queens and the workers of one node on the same version. Signs
 
 - "is no node, or one of a version that knows no codes", from `nectary join`;
 - "no worker of this queen says that its agents get the context a job brings", from `start`;
+- "older ... and must be updated", from anything that calls the node, or from `nectary join` with a line made before;
 - an error with the code `unsupported_version`, or `internal` with "unknown error code from peer".
 
 What to do: [A newer version](install.md#a-newer-version).
@@ -222,14 +223,14 @@ Every error that a command or a tool answers has one code of this list, and a se
 | --- | --- |
 | `bad_request` | What was asked is not well formed: a flag, a field, a path. The sentence names it. |
 | `bad_signature` | A message does not carry a good signature. |
-| `unsupported_version` | A message of a kind this program does not know: the other side is newer. |
+| `unsupported_version` | A message of a kind this program does not know: the other side is of another version. When it is the older one, the sentence says so. |
 | `expired` | A message is past its time. Most often the clocks of two machines differ by more than a minute: set them. |
 | `unauthenticated` | A session with the node ended. The programs open a new one by themselves. |
 | `forbidden` | The node does not let this key in, or a path may not be written. |
 | `not_found` | No such job, file or invitation. |
 | `state_conflict` | The job is not in a state that allows it: `send` to a job that has not ended, that was refused, or that is a command; a file that is already there. |
 | `lease_expired` | A worker reported on a job it no longer holds. |
-| `donor_lost` | The job's worker went silent. |
+| `worker_lost` | The job's worker went silent. |
 | `hash_mismatch` | Bytes did not arrive whole. Sending again can succeed. |
 | `missing_blobs` | A job names files the node does not have yet. The bridge uploads them and sends again. |
 | `too_large` | Over a limit: a file over 2 GiB, a folder with too much in it, a message too long. |

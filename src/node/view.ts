@@ -5,23 +5,23 @@ import { NectaryError, open, type KeyId, type Opened, type ResultStatus, type Se
 
 export interface JobView {
   job_id: string;
-  project: KeyId;
+  queen: KeyId;
   expires_at_ms: number;
   run: { kind: 'agent'; adapters: string[] } | { kind: 'command' };
   needs: SealedJob['needs'];
-  donors: SealedJob['donors'];
+  workers: SealedJob['workers'];
   attempts: number;
   /** Hashes of the blobs the job's inputs are in, as the node stores them. */
   blobs: string[];
   /** Of those together, by the sizes the job says. */
   blob_bytes: number;
-  /** The donors the job is sealed for: no other can open it. */
+  /** The workers the job is sealed for: no other can open it. */
   sealed_for: KeyId[];
 }
 
 export interface FollowupView {
   job_id: string;
-  project: KeyId;
+  queen: KeyId;
   seq: number;
   prev_result: string;
   expires_at_ms: number;
@@ -34,7 +34,7 @@ export interface ResultView {
   status: ResultStatus;
   /** Why it did not end `done`. */
   reason?: SealedReason;
-  /** The work itself began, by the time the donor says it ran: a job refused, or that failed before that, left nothing. */
+  /** The work itself began, by the time the worker says it ran: a job refused, or that failed before that, left nothing. */
   ran: boolean;
   /** Hashes of the blobs the result's files are in, as the node stores them. */
   blobs: string[];
@@ -54,18 +54,18 @@ const sizeOf = (blobs: ReadonlyArray<{ size: number }>): number => blobs.reduce(
 export function readJob(raw: unknown): Read<JobView> {
   const opened = open(raw);
   if (opened.kind !== 'sealed_job') throw wrongKind('job', opened);
-  const { job_id, project, expires_at_ms, run, needs, donors, attempts, blobs, keys } = opened.payload;
+  const { job_id, queen, expires_at_ms, run, needs, workers, attempts, blobs, keys } = opened.payload;
   const view: JobView = {
     job_id,
-    project,
+    queen,
     expires_at_ms,
     run,
     needs,
-    donors,
+    workers,
     attempts,
     blobs: blobs.map((blob) => blob.sha256),
     blob_bytes: sizeOf(blobs),
-    sealed_for: keys.map((wrap) => wrap.donor),
+    sealed_for: keys.map((wrap) => wrap.worker),
   };
   return { view, sha256: opened.sha256, key: opened.key };
 }
@@ -73,8 +73,8 @@ export function readJob(raw: unknown): Read<JobView> {
 export function readFollowup(raw: unknown): Read<FollowupView> {
   const opened = open(raw);
   if (opened.kind !== 'sealed_followup') throw wrongKind('followup', opened);
-  const { job_id, project, seq, prev_result, expires_at_ms } = opened.payload;
-  return { view: { job_id, project, seq, prev_result, expires_at_ms }, sha256: opened.sha256, key: opened.key };
+  const { job_id, queen, seq, prev_result, expires_at_ms } = opened.payload;
+  return { view: { job_id, queen, seq, prev_result, expires_at_ms }, sha256: opened.sha256, key: opened.key };
 }
 
 export function readResult(raw: unknown): Read<ResultView> {
@@ -87,7 +87,7 @@ export function readResult(raw: unknown): Read<ResultView> {
 /**
  * Whether an agent job that ended so leaves a folder worth going on in. An error alone never costs what the agent had
  * written: only work that never began has nothing there, and a follow-up always has what the turns before it left.
- * `cancelled`: the donor stopped working for the project, and dropped the folder itself.
+ * `cancelled`: the worker stopped working for the queen, and dropped the folder itself.
  */
 export function leavesFolder({ status, reason, seq, ran }: Pick<ResultView, 'status' | 'seq' | 'ran'> & { reason?: string | undefined }): boolean {
   if (reason === 'cancelled') return false;

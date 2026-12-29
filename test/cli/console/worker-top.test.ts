@@ -179,7 +179,7 @@ describe('the screen of the worker', () => {
 
   it('shows one that is kept with how it ended and until when, after those that run', async () => {
     const w = await busy();
-    w.snapshot.jobs.unshift({ job_id: 'e'.repeat(32), project: laptop.id, kind: 'agent', phase: 'idle', seq: 0, since_ms: T0, output_at_ms: null, tail: 'old words', ended: 'failed', kept_until_ms: T0 + 1_865_000 });
+    w.snapshot.jobs.unshift({ job_id: 'e'.repeat(32), queen: laptop.id, kind: 'agent', phase: 'idle', seq: 0, since_ms: T0, output_at_ms: null, tail: 'old words', ended: 'failed', kept_until_ms: T0 + 1_865_000 });
     const s = await sitting(w, WIDE);
     expect(s.text()).toMatch(/● running bbbbbbbb[\s\S]*✕ failed, kept for a follow-up eeeeeeee {2}agent of laptop[\s\S]*dropped in 30m at most/);
     expect(s.text()).not.toContain('old words');
@@ -257,8 +257,8 @@ describe('a yes from the screen', () => {
     expect(w.sent).toEqual([{ job_id: JOBS[2], how: 'once' }]);
     expect(s.said()).toBe('job cccccccc may reach repo.example, files.example: that job alone');
     expect(s.text()).not.toContain('waits cccccccc');
-    expect(w.policy().grants).toEqual({ [JOBS[2]]: { project: laptop.id, egress: HOSTS.hosts } });
-    expect(w.policy().projects[laptop.id]!.egress).toEqual(['example.org']);
+    expect(w.policy().grants).toEqual({ [JOBS[2]]: { queen: laptop.id, egress: HOSTS.hosts } });
+    expect(w.policy().queens[laptop.id]!.egress).toEqual(['example.org']);
 
     // Told to the worker twice all the same, as after an answer that was lost.
     await w.source.allow({ job_id: JOBS[2], mark: markOf(HOSTS), how: 'once' });
@@ -281,7 +281,7 @@ describe('a yes from the screen', () => {
     for (const key of ['a', 'y', 'a', 'y']) s.screen.key(key);
     await s.settle();
     expect(w.sent).toEqual([{ job_id: JOBS[3], how: 'always' }]);
-    expect(w.policy().projects[other.id]).toMatchObject({ images: 'any', setups: [setupId(SETUP.setup!)] });
+    expect(w.policy().queens[other.id]).toMatchObject({ images: 'any', setups: [setupId(SETUP.setup!)] });
     expect(w.policy().grants).toBeUndefined();
     expect(s.said()).toMatch(/^every job of 50cc2b700ffe may run in any public image/);
 

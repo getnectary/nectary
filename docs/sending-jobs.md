@@ -20,7 +20,7 @@ prints. A job can be stopped from there and a worker invited. `nectary queen` op
 ## Which queen
 
 A command works as the queen of the folder it is run in: its own `.nectary`, if that folder was set up with `--here`, else the one
-of the machine, in `~/.nectary/project`. With neither, it says that there is no queen there yet: `nectary join <code>`.
+of the machine, in `~/.nectary/queen-key`. With neither, it says that there is no queen there yet: `nectary join <code>`.
 
 Flags that every command takes:
 

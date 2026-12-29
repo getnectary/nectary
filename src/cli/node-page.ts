@@ -1,17 +1,15 @@
 // The page to run a node from, and the same for a terminal: what the jobs of all do, who is here and who asks to be, how
 // each has behaved. What it can change is who may connect to the node, and nothing else:
-// which donors a project uses and which projects a donor works for are said on their machines. So it invites
-// projects only: a donor is invited by the project it is to work for, or a node that was broken into could
-// give a project donors of its own.
+// which workers a queen uses and which queens a worker works for are said on their machines. So it invites
+// queens only: a worker is invited by the queen it is to work for, or a node that was broken into could
+// give a queen workers of its own.
 //
-// To a person, a project is a queen: whoever sends work.
-//
-// Metadata only, as the node's own screen. What donors say of themselves is text from others.
+// Metadata only, as the node's own screen. What workers say of themselves is text from others.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { duration, printable } from '../bridge/index.ts';
-import { answerNodeCall, DEFAULT_LEASE_MS, FrontPage, httpsOrigin, invitationId, PageServer, Tickets, type Door, type DonorRecord, type InvitationChange, type KeyChange, type Node, type NodeCalls, type PageAnswer, type ProjectUsage, type Store, type TurnedAway, type Waiting, type WaitReason } from '../node/index.ts';
+import { answerNodeCall, DEFAULT_LEASE_MS, FrontPage, httpsOrigin, invitationId, PageServer, Tickets, type Door, type WorkerRecord, type InvitationChange, type KeyChange, type Node, type NodeCalls, type PageAnswer, type QueenUsage, type Store, type TurnedAway, type Waiting, type WaitReason } from '../node/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import { fingerprint, NectaryError, toBase64Url, type JobState, type KeyId } from '../protocol/index.ts';
 import { calledIn, changeAdmitted, stateOf, type AdmittedFile, type FileInvitations, type GivenState } from './admitted.ts';
@@ -34,7 +32,7 @@ export interface Deed {
 
 /** `name` and `of` are what a key is called at this node: the name it was invited by, or its fingerprint. */
 export interface NodeState {
-  /** Where donors and bridges reach the node, with its key when it made its own certificate. Null until somebody says it. */
+  /** Where workers and bridges reach the node, with its key when it made its own certificate. Null until somebody says it. */
   url: string | null;
   /** Null when that address can be changed from here; else why not. */
   address_fixed: string | null;
@@ -48,13 +46,13 @@ export interface NodeState {
   /** Null when keys can be changed from here; else why not. */
   fixed: string | null;
   strangers: { minute: number; hour: number; total: number };
-  /** Inputs and results of all the projects; `max_bytes` null when the node was given no limit. */
+  /** Inputs and results of all the queens; `max_bytes` null when the node was given no limit. */
   room: { bytes: number; max_bytes: number | null };
   waiting: Array<TurnedAway & { name: string }>;
-  donors: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
+  workers: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; offer: Offered | null; jobs: string[]; deeds: Deed[] }>;
   /** `seen_ms`: its last call, null for none since `since_ms`. One with nothing to ask is silent, and no worse for it. */
-  projects: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; usage: ProjectUsage; deeds: Deed[] }>;
-  /** The latest first. `of`: the project whose donor it lets in; missing for one that lets a project in. `name`: whom it is for. */
+  queens: Array<{ key: KeyId; name: string; seen_ms: number | null; online: boolean; usage: QueenUsage; deeds: Deed[] }>;
+  /** The latest first. `of`: the queen whose worker it lets in; missing for one that lets a queen in. `name`: whom it is for. */
   invitations: Array<{ id: string; of?: string; name?: string; state: GivenState; given_ms: number; until_ms: number; used_by?: KeyId; used_ms?: number }>;
   /** Keys that come with no invitation are refused, and not shown as waiting. */
   invited_only: boolean;
@@ -83,7 +81,7 @@ interface Waits {
   /** Each reason with the workers it is so of. None: no worker of its queen has come yet. */
   each: Array<{ reason: WaitReason; names: string[] }>;
 }
-type Offered = Pick<DonorRecord['offer'], 'free_slots' | 'kinds' | 'sandboxes' | 'adapters' | 'models' | 'paused' | 'resources' | 'image_notes'> & { projects: string[] };
+type Offered = Pick<WorkerRecord['offer'], 'free_slots' | 'kinds' | 'sandboxes' | 'adapters' | 'models' | 'paused' | 'resources' | 'image_notes'> & { queens: string[] };
 
 const DEEDS: Record<string, { text: string; odd?: true }> = {
   rate_limited: { text: 'calls over the limit', odd: true },
@@ -116,7 +114,7 @@ const WAITS: Record<WaitReason, string> = {
   adapter_paused: 'its agent paused for now',
   refused_before: 'refused it already',
   denied_by_job: 'not one it may go to',
-  project_not_accepted: 'does not work for its queen',
+  queen_not_accepted: 'does not work for its queen',
   kind_not_offered: 'does not run this kind of job',
   no_such_adapter: 'has not the agent it asks for',
   sandbox_not_offered: 'has not the sandbox it needs',
@@ -128,11 +126,11 @@ const WAITS: Record<WaitReason, string> = {
   host_not_allowed: 'does not let it reach the hosts it needs',
 };
 
-function waitsOf({ donors, runnable_by, kept_for }: Waiting, now: number, nameOf: (key: KeyId) => string): Waits {
+function waitsOf({ workers, runnable_by, kept_for }: Waiting, now: number, nameOf: (key: KeyId) => string): Waits {
   const by = new Map<WaitReason, string[]>();
-  for (const { donor, reason } of donors) by.set(reason, [...(by.get(reason) ?? []), nameOf(donor)]);
+  for (const { worker, reason } of workers) by.set(reason, [...(by.get(reason) ?? []), nameOf(worker)]);
   return {
-    ...(kept_for === undefined ? {} : { kept_for: { name: nameOf(kept_for.donor), left: duration(Math.max(0, kept_for.until_ms - now)) } }),
+    ...(kept_for === undefined ? {} : { kept_for: { name: nameOf(kept_for.worker), left: duration(Math.max(0, kept_for.until_ms - now)) } }),
     runnable: runnable_by > 0,
     each: [...by].map(([reason, names]) => ({ reason, names })),
   };
@@ -148,15 +146,15 @@ function whyWaiting({ kept_for, runnable, each }: Waits): string {
 const upper = (text: string): string => `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
 
 function shownJob(node: Node, job: NodeOverview['open'][number], now: number, nameOf: (key: KeyId) => string): ShownJob {
-  const { waiting, worker } = node.jobs.status(job.project, job.job_id);
-  const { donor, sent_bytes, back_bytes, reason } = node.jobs.outline(job.project, job.job_id);
+  const { waiting, worker: holder } = node.jobs.status(job.queen, job.job_id);
+  const { worker, sent_bytes, back_bytes, reason } = node.jobs.outline(job.queen, job.job_id);
   const waits = waiting === undefined ? undefined : waitsOf(waiting, now, nameOf);
   const why = waits !== undefined ? whyWaiting(waits) : job.state === 'failed' ? reason?.replaceAll('_', ' ') : undefined;
   return {
     ...job,
-    of: nameOf(job.project),
-    ...(donor === undefined || waiting !== undefined ? {} : { worker: nameOf(donor) }),
-    ...(job.state !== 'running' || worker?.quiet_ms === undefined ? {} : { quiet_ms: worker.quiet_ms }),
+    of: nameOf(job.queen),
+    ...(worker === undefined || waiting !== undefined ? {} : { worker: nameOf(worker) }),
+    ...(job.state !== 'running' || holder?.quiet_ms === undefined ? {} : { quiet_ms: holder.quiet_ms }),
     ...(why === undefined ? {} : { why }),
     ...(waits === undefined ? {} : { waits }),
     sent_bytes,
@@ -164,9 +162,9 @@ function shownJob(node: Node, job: NodeOverview['open'][number], now: number, na
   };
 }
 
-function offered(offer: DonorRecord['offer'], nameOf: (key: KeyId) => string): Offered {
-  const { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects } = offer;
-  return { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, projects: projects.map(nameOf) };
+function offered(offer: WorkerRecord['offer'], nameOf: (key: KeyId) => string): Offered {
+  const { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, queens } = offer;
+  return { free_slots, kinds, sandboxes, adapters, models, paused, resources, image_notes, queens: queens.map(nameOf) };
 }
 
 /** Where other machines reach the node. */
@@ -202,10 +200,10 @@ export interface PageParts {
 
 export function nodeState({ node, store, clock, address, lately, admitted, file, invitedOnly }: PageParts): NodeState {
   const keys = admitted();
-  const { projects, donors, invitations } = keys;
+  const { queens, workers, invitations } = keys;
   const nameOf = (key: KeyId): string => calledIn(keys, key);
   const now = clock.nowMs();
-  const overview = nodeOverview(node, store, donors);
+  const overview = nodeOverview(node, store, workers);
   const open = [...overview.open].sort((a, b) => (FIRST[a.state] ?? 2) - (FIRST[b.state] ?? 2) || a.since_ms - b.since_ms);
   const url = address.now();
   const install = address.install?.();
@@ -222,23 +220,23 @@ export function nodeState({ node, store, clock, address, lately, admitted, file,
     strangers: node.conduct.strangers(),
     room: node.jobs.room(),
     waiting: node.conduct.waiting().map((one) => ({ ...one, name: nameOf(one.key) })),
-    donors: overview.donors.map(({ donor, seen_ms, offer, jobs }) => ({
-      key: donor,
-      name: nameOf(donor),
+    workers: overview.workers.map(({ worker, seen_ms, offer, jobs }) => ({
+      key: worker,
+      name: nameOf(worker),
       seen_ms,
       online: online(seen_ms),
       offer: offer === null ? null : offered(offer, nameOf),
       jobs,
-      deeds: deedsOf(node, donor),
+      deeds: deedsOf(node, worker),
     })),
-    projects: projects.map((key) => {
-      const seen_ms = node.conduct.heardAt(key, 'project');
+    queens: queens.map((key) => {
+      const seen_ms = node.conduct.heardAt(key, 'queen');
       return { key, name: nameOf(key), seen_ms, online: online(seen_ms), usage: node.jobs.usage(key), deeds: deedsOf(node, key) };
     }),
     invitations: invitations
       .map((one) => ({
         id: one.id,
-        ...(one.project === undefined ? {} : { of: nameOf(one.project) }),
+        ...(one.queen === undefined ? {} : { of: nameOf(one.queen) }),
         ...(one.name === undefined ? {} : { name: one.name }),
         state: stateOf(one, now),
         given_ms: one.given_ms,
@@ -261,7 +259,7 @@ function changeKey({ file, admitted, takeUp, say }: PageParts, { action, role, k
   }
   // Even when the file said so already: the node may not have looked at it since.
   takeUp();
-  if (changed) say(`${action === 'let_in' ? 'let in' : 'blocked'} from the page: ${WORD[role]} ${calledIn(admitted(), key)} ${key}`);
+  if (changed) say(`${action === 'let_in' ? 'let in' : 'blocked'} from the page: ${role} ${calledIn(admitted(), key)} ${key}`);
   return changed;
 }
 
@@ -361,16 +359,13 @@ export async function callPage({ url, token }: PageAccess, path = '/state', chan
   return body;
 }
 
-/** Has a node that runs let a project in, and gives the token for it: made here, so that the node knows its hash only. */
+/** Has a node that runs let a queen in, and gives the token for it: made here, so that the node knows its hash only. */
 export async function askInvitation(access: PageAccess, random: Random, forMs: number, name?: string): Promise<{ id: string; token: string }> {
   const token = toBase64Url(random.bytes(32));
   const id = invitationId(token);
   await callPage(access, '/invitations', { action: 'give', id, for_ms: forMs, ...(name === undefined ? {} : { name }) });
   return { id, token };
 }
-
-/** What a role is called to a person. */
-export const WORD = { project: 'queen', donor: 'worker' } as const;
 
 export function stateLines(state: NodeState): string[] {
   const since = (ms: number): string => `${ago(state.now_ms - ms)} ago`;
@@ -386,20 +381,20 @@ export function stateLines(state: NodeState): string[] {
     'Waiting to be let in',
     ...(state.waiting.length > 0 ? [] : [state.invited_only ? '  nobody: a key that comes with no invitation is refused' : '  nobody']),
     ...state.waiting.map(
-      (one) => `  ${WORD[one.role]} ${one.called === undefined ? '' : `${one.called}, `}${fingerprint(one.key)}${one.for === undefined ? '' : `, to work for ${one.for}`}  ${named(one.key, one.name)}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
+      (one) => `  ${one.role} ${one.called === undefined ? '' : `${one.called}, `}${fingerprint(one.key)}${one.for === undefined ? '' : `, to work for ${one.for}`}  ${named(one.key, one.name)}  asked ${one.times} times, last ${since(one.last_ms)}${one.taken_out_ms === undefined ? '' : `; blocked ${since(one.taken_out_ms)}`}`,
     ),
     '',
     'Workers',
-    ...(state.donors.length === 0 ? ['  none let in'] : []),
-    ...state.donors.flatMap(({ key, name, seen_ms, online, offer, jobs, deeds: did }) => [
+    ...(state.workers.length === 0 ? ['  none let in'] : []),
+    ...state.workers.flatMap(({ key, name, seen_ms, online, offer, jobs, deeds: did }) => [
       `  ${named(key, name)}  ${seen_ms === null ? 'never seen' : online ? 'online' : `offline, last seen ${since(seen_ms)}`}`,
       ...(offer === null ? [] : [`    ${offer.free_slots} free slot(s); runs ${[...offer.kinds, ...offer.adapters].join(', ') || 'nothing'}; ${jobs.length === 0 ? 'no job' : `on ${jobs.map(short).join(', ')}`}`]),
       ...deeds(did),
     ]),
     '',
     'Queens',
-    ...(state.projects.length === 0 ? ['  none yet: nectary invite queen'] : []),
-    ...state.projects.flatMap(({ key, name, usage, deeds: did }) => [
+    ...(state.queens.length === 0 ? ['  none yet: nectary invite queen'] : []),
+    ...state.queens.flatMap(({ key, name, usage, deeds: did }) => [
       `  ${named(key, name)}  ${usage.open_jobs} of ${usage.max_open_jobs} open jobs, ${megabytes(usage.bytes)} of ${megabytes(usage.max_bytes)}`,
       ...deeds(did),
     ]),
@@ -417,7 +412,7 @@ export function stateLines(state: NodeState): string[] {
     ...(state.jobs.open > state.jobs.shown.length ? [`  … ${state.jobs.open - state.jobs.shown.length} more`] : []),
     `  ended: ${Object.entries(state.jobs.settled).map(([name, count]) => `${count} ${name}`).join(', ') || 'none'}`,
   ];
-  // What donors wrote could otherwise move the cursor.
+  // What workers wrote could otherwise move the cursor.
   return lines.map((line) => printable(line));
 }
 

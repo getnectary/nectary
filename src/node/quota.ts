@@ -1,4 +1,4 @@
-// What one project may take of the node: without it, one admitted key could fill the disk for all.
+// What one queen may take of the node: without it, one admitted key could fill the disk for all.
 
 import { createHash, type Hash } from 'node:crypto';
 import { NectaryError, type KeyId } from '../protocol/index.ts';
@@ -6,39 +6,39 @@ import { piecesOf, type Body } from './blob.ts';
 import type { BlobWriter, Store } from './store.ts';
 
 export interface QuotaOptions {
-  /** Jobs of one project waiting or running at once. */
+  /** Jobs of one queen waiting or running at once. */
   maxOpenJobs: number;
-  /** Bytes of inputs and results kept for one project. */
-  maxProjectBytes: number;
+  /** Bytes of inputs and results kept for one queen. */
+  maxQueenBytes: number;
   /**
-   * Jobs of one project the node keeps, finished and closed ones too, until it deletes them. A job is up to
+   * Jobs of one queen the node keeps, finished and closed ones too, until it deletes them. A job is up to
    * 256 KiB that no other limit counts: without this, one sent and cancelled over and over fills the disk.
    */
   maxKeptJobs: number;
-  /** Bytes of inputs and results kept for all the projects together: the disk the node was given. */
+  /** Bytes of inputs and results kept for all the queens together: the disk the node was given. */
   maxNodeBytes: number;
 }
 
 export const DEFAULT_MAX_OPEN_JOBS = 1_000;
 export const DEFAULT_MAX_KEPT_JOBS = 10_000;
-export const DEFAULT_MAX_PROJECT_BYTES = 10 * 1024 ** 3;
+export const DEFAULT_MAX_QUEEN_BYTES = 10 * 1024 ** 3;
 
 /** Of the node's room, what inputs leave free: a job whose result finds none was run for nothing. */
 const FOR_RESULTS = 1 / 4;
 
-/** Bytes of uploads still coming, by project and by who sends them: several at once must not pass a limit together. */
+/** Bytes of uploads still coming, by queen and by who sends them: several at once must not pass a limit together. */
 const coming = new WeakMap<Store, Map<KeyId, Map<string, number>>>();
 
-/** Who sends an upload, for the count: the project itself, or one of its donors. */
-const ITSELF = 'project';
+/** Who sends an upload, for the count: the queen itself, or one of its workers. */
+const ITSELF = 'queen';
 
-/** What else is on its way for the same project while an upload is checked. */
+/** What else is on its way for the same queen while an upload is checked. */
 export interface Others {
   /** From the same sender. */
   own: number;
-  /** From the project and all its donors. */
+  /** From the queen and all its workers. */
   all: number;
-  /** For any project of the node. */
+  /** For any queen of the node. */
   node: number;
 }
 
@@ -51,10 +51,10 @@ export interface Others {
  */
 export class BlobIntake {
   private readonly store: Store;
-  private readonly project: KeyId;
+  private readonly queen: KeyId;
   private readonly sender: string;
   private readonly sha256: string;
-  /** Throws when the project may not keep this many bytes more. */
+  /** Throws when the queen may not keep this many bytes more. */
   private readonly mustFit: (bytes: number, others: Others) => void;
   private readonly stored: () => void;
   /** Null for a blob that was there when this upload began: it is only checked. */
@@ -63,21 +63,21 @@ export class BlobIntake {
   private size = 0;
   private over = false;
 
-  constructor(store: Store, project: KeyId, sender: string, sha256: string, mustFit: (bytes: number, others: Others) => void, stored: () => void) {
+  constructor(store: Store, queen: KeyId, sender: string, sha256: string, mustFit: (bytes: number, others: Others) => void, stored: () => void) {
     this.store = store;
-    this.project = project;
+    this.queen = queen;
     this.sender = sender;
     this.sha256 = sha256;
     this.mustFit = mustFit;
     this.stored = stored;
-    const there = store.openBlob(project, sha256) !== null;
-    this.writer = there ? null : store.newBlob(project);
+    const there = store.openBlob(queen, sha256) !== null;
+    this.writer = there ? null : store.newBlob(queen);
     this.check = there ? createHash('sha256') : null;
   }
 
   write(bytes: Uint8Array): void {
     // Also for one stored while this came: from then on it is a repeat, and a repeat is never longer.
-    const there = this.store.openBlob(this.project, this.sha256);
+    const there = this.store.openBlob(this.queen, this.sha256);
     if (there !== null && this.size + bytes.length > there.size) throw this.mismatch();
     if (this.writer === null) {
       this.size += bytes.length;
@@ -97,7 +97,7 @@ export class BlobIntake {
       this.store.transaction(() => {
         if (this.writer === null) {
           // Deleted while it was checked (its job was closed): the sender believes it is here, and must send it again.
-          if (this.store.openBlob(this.project, this.sha256) === null) {
+          if (this.store.openBlob(this.queen, this.sha256) === null) {
             throw new NectaryError('unavailable', 'the blob was removed while it was sent: send it again', { details: { sha256: this.sha256 } });
           }
         }
@@ -124,26 +124,26 @@ export class BlobIntake {
     return new NectaryError('hash_mismatch', 'blob bytes do not match their SHA-256', { details: { sha256: this.sha256 } });
   }
 
-  /** What is on its way for the project beside this upload. */
+  /** What is on its way for the queen beside this upload. */
   private others(): Others {
-    const senders = coming.get(this.store)?.get(this.project);
+    const senders = coming.get(this.store)?.get(this.queen);
     let all = 0;
     for (const bytes of senders?.values() ?? []) all += bytes;
     let node = 0;
-    for (const project of coming.get(this.store)?.values() ?? []) for (const bytes of project.values()) node += bytes;
+    for (const queen of coming.get(this.store)?.values() ?? []) for (const bytes of queen.values()) node += bytes;
     const mine = this.writer === null ? 0 : this.size;
     return { own: (senders?.get(this.sender) ?? 0) - mine, all: all - mine, node: node - mine };
   }
 
   private count(more: number): void {
-    const projects = coming.get(this.store) ?? new Map<KeyId, Map<string, number>>();
-    coming.set(this.store, projects);
-    const senders = projects.get(this.project) ?? new Map<string, number>();
-    projects.set(this.project, senders);
+    const queens = coming.get(this.store) ?? new Map<KeyId, Map<string, number>>();
+    coming.set(this.store, queens);
+    const senders = queens.get(this.queen) ?? new Map<string, number>();
+    queens.set(this.queen, senders);
     const now = (senders.get(this.sender) ?? 0) + more;
     if (now > 0) senders.set(this.sender, now);
     else senders.delete(this.sender);
-    if (senders.size === 0) projects.delete(this.project);
+    if (senders.size === 0) queens.delete(this.queen);
   }
 }
 
@@ -156,55 +156,55 @@ export function takeIn(intake: BlobIntake, body: Body): void {
   }
 }
 
-/** What a project keeps on the node, as its limit counts it: without what donors sent and no result names yet. */
-export function projectBytes(store: Store, project: KeyId): number {
-  return store.blobBytes(project) - sum(store.listUploads(project));
+/** What a queen keeps on the node, as its limit counts it: without what workers sent and no result names yet. */
+export function queenBytes(store: Store, queen: KeyId): number {
+  return store.blobBytes(queen) - sum(store.listUploads(queen));
 }
 
-/** Says nothing of how much the other projects keep: that is between them and the node. */
+/** Says nothing of how much the other queens keep: that is between them and the node. */
 function mustFitNode(store: Store, limit: number, bytes: number): void {
   if (limit === Infinity || store.allBlobBytes() + bytes <= limit) return;
   throw new NectaryError('quota_exceeded', 'this node has no room left: close jobs that are done with, or ask whoever runs it for more');
 }
 
 /**
- * A project's own upload. What donors stored and no result names yet does not count against it, and
- * neither does what they are sending: a donor must not be able to keep a project from its own space.
+ * A queen's own upload. What workers stored and no result names yet does not count against it, and
+ * neither does what they are sending: a worker must not be able to keep a queen from its own space.
  */
-export function projectIntake(store: Store, limit: number, nodeLimit: number, project: KeyId, sha256: string): BlobIntake {
+export function queenIntake(store: Store, limit: number, nodeLimit: number, queen: KeyId, sha256: string): BlobIntake {
   const mustFit = (bytes: number, others: Others): void => {
-    const uploads = store.listUploads(project);
-    const there = store.openBlob(project, sha256) !== null;
+    const uploads = store.listUploads(queen);
+    const there = store.openBlob(queen, sha256) !== null;
     if (!there) mustFitNode(store, nodeLimit * (1 - FOR_RESULTS), others.node + bytes);
     const fresh = !there || uploads.some((upload) => upload.sha256 === sha256);
-    const used = store.blobBytes(project) - sum(uploads);
+    const used = store.blobBytes(queen) - sum(uploads);
     if (!fresh || used + others.own + bytes <= limit) return;
     throw new NectaryError('quota_exceeded', `the queen keeps ${used} bytes on this node and may keep ${limit}: close jobs that are done with`, {
       details: { limit, used },
     });
   };
-  return new BlobIntake(store, project, ITSELF, sha256, mustFit, () => store.settleBlobs(project, [sha256]));
+  return new BlobIntake(store, queen, ITSELF, sha256, mustFit, () => store.settleBlobs(queen, [sha256]));
 }
 
 /**
- * A donor's upload, ahead of the result that names it. `allowance`: what the jobs it is working on may
- * bring back together, counting what it is sending at this moment. `ceiling`: the most the project may
+ * A worker's upload, ahead of the result that names it. `allowance`: what the jobs it is working on may
+ * bring back together, counting what it is sending at this moment. `ceiling`: the most the queen may
  * take of the node, results included.
  */
-export function donorIntake(store: Store, allowance: number, ceiling: number, nodeLimit: number, project: KeyId, donor: KeyId, sha256: string): BlobIntake {
+export function workerIntake(store: Store, allowance: number, ceiling: number, nodeLimit: number, queen: KeyId, worker: KeyId, sha256: string): BlobIntake {
   // Already there: only checked, and whoever it counts against stays.
-  const known = (): boolean => store.openBlob(project, sha256) !== null;
+  const known = (): boolean => store.openBlob(queen, sha256) !== null;
   let counts = true;
   const mustFit = (bytes: number, others: Others): void => {
     counts = !known();
     if (!counts) return;
-    const waiting = sum(store.listUploads(project, donor));
+    const waiting = sum(store.listUploads(queen, worker));
     if (waiting + others.own + bytes > allowance) {
       throw new NectaryError('quota_exceeded', `this worker has ${waiting} bytes here that no result names, and its jobs may bring back ${allowance}`, {
         details: { limit: allowance, used: waiting },
       });
     }
-    const used = store.blobBytes(project);
+    const used = store.blobBytes(queen);
     if (used + others.all + bytes > ceiling) {
       throw new NectaryError('quota_exceeded', `the queen's files and results take ${used} bytes on this node, of ${ceiling} at most`, {
         details: { limit: ceiling, used },
@@ -212,8 +212,8 @@ export function donorIntake(store: Store, allowance: number, ceiling: number, no
     }
     mustFitNode(store, nodeLimit, others.node + bytes);
   };
-  return new BlobIntake(store, project, donor, sha256, mustFit, () => {
-    if (counts) store.putUpload(project, sha256, donor);
+  return new BlobIntake(store, queen, worker, sha256, mustFit, () => {
+    if (counts) store.putUpload(queen, sha256, worker);
   });
 }
 

@@ -1,5 +1,5 @@
 // A folder larger than the memory it may take goes from the queen's disk to a job, and a file as large
-// comes back: over real HTTP, with the node, the donor and the bridge in this one process.
+// comes back: over real HTTP, with the node, the worker and the bridge in this one process.
 // NECTARY_LARGE_MB makes it larger, to try by hand.
 
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs';
@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { Bridge, DirJournal, HttpProjectLink, tools } from '../../src/bridge/index.ts';
-import { DiskLedger, DiskWorkspaces, Donor, HostRunner, HttpNodeLink, SealedInputs, type Policy } from '../../src/donor/index.ts';
+import { Bridge, DirJournal, HttpQueenLink, tools } from '../../src/bridge/index.ts';
+import { DiskLedger, DiskWorkspaces, Worker, HostRunner, HttpNodeLink, SealedInputs, type Policy } from '../../src/worker/index.ts';
 import { fileBody, hashBody, Node, NodeServer, SqliteStore } from '../../src/node/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
@@ -29,7 +29,7 @@ describe('a job with a large folder and a large result', () => {
   it('carries both whole, with memory that does not grow with their size', { timeout: 90_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nectary-large-'));
     const keys = new SeededRandom(600);
-    const [project, donorKey] = [newKeyPair(keys), newKeyPair(keys)];
+    const [queen, workerKey] = [newKeyPair(keys), newKeyPair(keys)];
     mkdirSync(join(dir, 'repo', 'data'), { recursive: true });
     const fd = openSync(join(dir, 'repo', 'data', 'big.bin'), 'w');
     for (let at = 0; at < SIZE_MB; at += 1) writeSync(fd, keys.bytes(4096)), writeSync(fd, new Uint8Array(MB - 4096).fill(at));
@@ -38,13 +38,13 @@ describe('a job with a large folder and a large result', () => {
 
     const store = new SqliteStore(join(dir, 'node.db'));
     const node = new Node(store, systemClock, systemRandom);
-    const server = new NodeServer({ node, clock: systemClock, random: systemRandom, admitted: { projects: [project.id], donors: [donorKey.id] } });
+    const server = new NodeServer({ node, clock: systemClock, random: systemRandom, admitted: { queens: [queen.id], workers: [workerKey.id] } });
     const url = await server.listen();
-    const link = new HttpNodeLink({ url, key: donorKey });
+    const link = new HttpNodeLink({ url, key: workerKey });
     const inputs = new SealedInputs();
     const max_out_bytes = (SIZE_MB + 1) * MB;
     const policy: Policy = {
-      projects: { [project.id]: { kinds: ['command'], sandboxes: ['host'] } },
+      queens: { [queen.id]: { kinds: ['command'], sandboxes: ['host'] } },
       adapters: [],
       images: [],
       resources: { cpu: 1, memory_mb: 1024 },
@@ -54,14 +54,14 @@ describe('a job with a large folder and a large result', () => {
       slots: 1,
       keep_idle_ms: 60_000,
     };
-    const donor = new Donor({
-      key: donorKey,
-      box: donorKey.box,
+    const worker = new Worker({
+      key: workerKey,
+      box: workerKey.box,
       inputs,
       link,
       runner: new HostRunner({ clock: systemClock }),
-      workspaces: new DiskWorkspaces({ root: join(dir, 'donor'), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom }),
-      ledger: new DiskLedger(join(dir, 'donor', 'ledger')),
+      workspaces: new DiskWorkspaces({ root: join(dir, 'worker'), blobs: inputs.source((p, sha) => link.getBlob(p, sha)), random: systemRandom }),
+      ledger: new DiskLedger(join(dir, 'worker', 'ledger')),
       policy,
       clock: systemClock,
       random: systemRandom,
@@ -69,10 +69,10 @@ describe('a job with a large folder and a large result', () => {
       beatEveryMs: 500,
     });
     const bridge = new Bridge({
-      key: project,
-      secrets: project.secrets,
-      link: new HttpProjectLink({ url, key: project }),
-      donors: [donorKey.id],
+      key: queen,
+      secrets: queen.secrets,
+      link: new HttpQueenLink({ url, key: queen }),
+      workers: [workerKey.id],
       clock: systemClock,
       random: systemRandom,
       journal: new DirJournal(join(dir, 'journal')),
@@ -83,7 +83,7 @@ describe('a job with a large folder and a large result', () => {
     const before = held();
     let peak = 0;
     const watch = setInterval(() => (peak = Math.max(peak, held() - before)), 50);
-    donor.start();
+    worker.start();
     try {
       const started = await call('start', {
         run: { kind: 'command', argv: ['cp', 'repo/data/big.bin', 'out/back.bin'] },
@@ -103,7 +103,7 @@ describe('a job with a large folder and a large result', () => {
       expect(peak / MB).toBeLessThan(MEMORY_MB);
     } finally {
       clearInterval(watch);
-      donor.stop();
+      worker.stop();
       await server.close();
       store.close();
       rmSync(dir, { recursive: true, force: true });

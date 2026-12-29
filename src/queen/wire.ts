@@ -1,7 +1,7 @@
 // What a command and the service of its machine say to each other, over a socket only their user can open. A call
 // is one line of JSON and, after it, the bytes that go with it; so is its answer. The files a job takes and the
 // ones it brings are read and written by the command, as its user, where it was started: the service gets bytes and
-// gives bytes, and opens no path a call names but the folder of a project.
+// gives bytes, and opens no path a call names but the folder of a queen.
 //
 // `/hello` and `/retire` are how one version of this code finds out that another one runs and takes its place:
 // they stay as they are.
@@ -22,7 +22,7 @@ const id = z.string().min(1).max(256);
 const FileSchema = z.object({ path: z.string(), size: z.number().int().min(0), archive: z.boolean().optional() });
 
 export const CallSchema = z.discriminatedUnion('call', [
-  z.object({ call: z.literal('project') }),
+  z.object({ call: z.literal('queen') }),
   // The rest of the spec is checked by the bridge, as it is when nothing stands in between.
   z.object({ call: z.literal('start'), spec: z.object({ requestId: z.string().min(1) }).passthrough(), files: z.array(FileSchema) }),
   z.object({ call: z.literal('status'), id }),
@@ -42,8 +42,8 @@ export const CallSchema = z.discriminatedUnion('call', [
 ]);
 export type Call = z.infer<typeof CallSchema>;
 
-/** Every call names its project by the folder that has its key. */
-export const ProjectSchema = z.object({ project: z.string().min(1).max(4096) });
+/** Every call names its queen by the folder that has its key. */
+export const QueenSchema = z.object({ queen: z.string().min(1).max(4096) });
 
 export interface Hello {
   /** Of the code it runs: another one takes its place. */
@@ -51,7 +51,7 @@ export interface Hello {
   pid: number;
   since_ms: number;
   page: { url: string } | { problem: string };
-  projects: Array<{ dir: string; id?: KeyId; node?: string; error?: string }>;
+  queens: Array<{ dir: string; id?: KeyId; node?: string; error?: string }>;
 }
 
 /** What an answer has beside its value, or beside its error: the lines the bridge said meanwhile, which were for whoever called. */
@@ -146,7 +146,9 @@ const reasonOf = (thrown: unknown): string => (thrown as NodeJS.ErrnoException).
 /** What runs behind `socket`, or null when nothing does. */
 export async function hello(socket: string): Promise<Hello | null> {
   try {
-    return answered<Hello>((await exchange(socket, '/hello', {}, [], HELLO_MS)).line);
+    const said = answered<Hello>((await exchange(socket, '/hello', {}, [], HELLO_MS)).line);
+    // Another version may name them otherwise, and is asked only to find out that it is another.
+    return { ...said, queens: said.queens ?? [] };
   } catch (thrown) {
     if (!isGone(thrown)) throw thrown;
     // Nothing there, or nobody behind it any more. Anything else is one that runs and does not answer.

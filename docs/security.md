@@ -18,8 +18,8 @@ To report a hole: [at the end](#report-a-vulnerability).
 
 | who | holds | what it is for |
 | --- | --- | --- |
-| A queen | `project.key`, in `~/.nectary/project` or in a folder's `.nectary` | Signs every job, and seals it. Opens the results. |
-| A worker | `donor.key`, in `~/.nectary/donor` | Opens the jobs sealed for it. Signs every result. |
+| A queen | `queen.key`, in `~/.nectary/queen-key` or in a folder's `.nectary` | Signs every job, and seals it. Opens the results. |
+| A worker | `worker.key`, in `~/.nectary/worker` | Opens the jobs sealed for it. Signs every result. |
 | The node | The key of its own certificate, `tls.key`; the hash of its page's password; the list of keys it lets in | Being known for the same node; letting its operator in. |
 
 The node holds nobody's private key. Keys are made on the machine that uses them and never leave it. Each is a file that only its
@@ -82,10 +82,10 @@ Two things to take from it:
 - Cannot: read a job that was not sealed for it; sign a result as another worker; write on the queen's machine. A file of a result is
   written only where the queen says, never through a link, and never into the folder of her key.
 - Its signature says who did the work, not that the work is good. **Look at a result before you use it.** What a worker wrote is
-  shown apart from what the bridge says (`donor_said`, the message, file names, logs), cleaned of control characters, and marked
+  shown apart from what the bridge says (`worker_said`, the message, file names, logs), cleaned of control characters, and marked
   for an agent as data. An agent that reads it may follow it all the same.
 
-**Somebody with a queen's key** (`project.key`).
+**Somebody with a queen's key** (`queen.key`).
 
 - Can: run, on every worker that names that queen, whatever their policies allow. In Docker, a job within the limits below. On
   `host`, anything the worker's user can do, and the same on a worker that gives her jobs a Docker of their own, or that is on

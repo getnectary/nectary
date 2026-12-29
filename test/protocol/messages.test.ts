@@ -12,8 +12,8 @@ import {
 import { SeededRandom, agentJob, commandJob } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(1);
-const project = keyPairFromSeed(random.bytes(32));
-const donor = keyPairFromSeed(random.bytes(32));
+const queen = keyPairFromSeed(random.bytes(32));
+const worker = keyPairFromSeed(random.bytes(32));
 
 describe('safe relative paths', () => {
   it.each(['a', 'a/b.txt', 'dir.with.dots/file', 'ünïcode/ñ', '...', 'a/..b'])('accepts %j', (path) => {
@@ -30,10 +30,10 @@ describe('safe relative paths', () => {
 
 describe('job', () => {
   it('fills in defaults', () => {
-    const job = JobSchema.parse(commandJob(project, random));
+    const job = JobSchema.parse(commandJob(queen, random));
     expect(job.inputs).toEqual([]);
     expect(job.attempts).toBe(1);
-    expect(job.donors).toEqual({ allow: [], deny: [] });
+    expect(job.workers).toEqual({ allow: [], deny: [] });
     expect(job.needs).toEqual({
       sandbox: 'docker',
       resources: {},
@@ -46,8 +46,8 @@ describe('job', () => {
   });
 
   it('accepts both kinds of work', () => {
-    expect(JobSchema.parse(agentJob(project, random)).run.kind).toBe('agent');
-    expect(JobSchema.parse(commandJob(project, random)).run.kind).toBe('command');
+    expect(JobSchema.parse(agentJob(queen, random)).run.kind).toBe('agent');
+    expect(JobSchema.parse(commandJob(queen, random)).run.kind).toBe('command');
   });
 
   it('takes as context files and folders the job itself carries', () => {
@@ -57,11 +57,11 @@ describe('job', () => {
     ];
     const context = inputs.map((input) => input.path);
     const run = { kind: 'agent', instructions: 'x', adapters: ['fake'], context };
-    expect(JobSchema.parse({ ...agentJob(project, random), run, inputs }).run).toEqual(run);
+    expect(JobSchema.parse({ ...agentJob(queen, random), run, inputs }).run).toEqual(run);
   });
 
   it('ignores fields it does not know', () => {
-    const job = JobSchema.parse({ ...commandJob(project, random), from_the_future: 1 });
+    const job = JobSchema.parse({ ...commandJob(queen, random), from_the_future: 1 });
     expect(job).not.toHaveProperty('from_the_future');
   });
 
@@ -76,7 +76,7 @@ describe('job', () => {
     ['a command run without argv', (job) => ({ ...job, run: { kind: 'command', argv: [] } })],
     ['an expiry before creation', (job) => ({ ...job, expires_at_ms: job.created_at_ms })],
     ['a job id that is not 32 hex chars', (job) => ({ ...job, job_id: 'abc' })],
-    ['a project that is not a key', (job) => ({ ...job, project: 'me' })],
+    ['a queen that is not a key', (job) => ({ ...job, queen: 'me' })],
     ['an input that escapes the workspace', (job) => ({ ...job, inputs: [{ kind: 'blob', sha256: 'a'.repeat(64), size: 1, path: '../x' }] })],
     ['an input written into out/', (job) => ({ ...job, inputs: [{ kind: 'blob', sha256: 'a'.repeat(64), size: 1, path: 'out/x' }] })],
     ['two inputs at the same path', (job) => ({ ...job, inputs: [1, 2].map(() => ({ kind: 'blob', sha256: 'a'.repeat(64), size: 1, path: 'x' })) })],
@@ -91,23 +91,23 @@ describe('job', () => {
     ['a cache path with ..', (job) => ({ ...job, needs: { caches: [{ name: 'gradle', path: '/a/../b' }] } })],
     ['two caches with one name', (job) => ({ ...job, needs: { caches: [{ name: 'c', path: '/a' }, { name: 'c', path: '/b' }] } })],
     ['zero attempts', (job) => ({ ...job, attempts: 0 })],
-    ['a donor filter with a non-key', (job) => ({ ...job, donors: { allow: ['bob'] } })],
+    ['a worker filter with a non-key', (job) => ({ ...job, workers: { allow: ['bob'] } })],
   ];
 
   it.each(invalid)('rejects %s', (_name, change) => {
-    expect(JobSchema.safeParse(change(agentJob(project, random))).success).toBe(false);
+    expect(JobSchema.safeParse(change(agentJob(queen, random))).success).toBe(false);
   });
 
   it('takes the hardware a job asks for, and refuses an architecture or system it does not know', () => {
     const resources = { arch: 'amd64', os: 'linux', gpus: [{ model: 'Big', memory_mb: 16_000 }, {}] };
-    const asks = (asked: unknown) => JobSchema.safeParse({ ...commandJob(project, random), needs: { resources: asked } });
+    const asks = (asked: unknown) => JobSchema.safeParse({ ...commandJob(queen, random), needs: { resources: asked } });
     expect(asks(resources).data?.needs.resources).toEqual(resources);
     for (const wrong of [{ arch: 'x86' }, { os: 'mac' }, { gpus: [{ memory_mb: 0 }] }, { gpus: {} }]) expect(asks(wrong).success).toBe(false);
   });
 
   it('takes a folder as an archive input, with a hash, a size and a safe path as a blob has', () => {
     const archive = { kind: 'archive', sha256: 'a'.repeat(64), size: 10, path: 'repo' };
-    const asks = (input: unknown) => JobSchema.safeParse({ ...commandJob(project, random), inputs: [input] });
+    const asks = (input: unknown) => JobSchema.safeParse({ ...commandJob(queen, random), inputs: [input] });
     expect(asks(archive).data?.inputs).toEqual([archive]);
     for (const wrong of [{ ...archive, path: '../repo' }, { ...archive, path: 'out' }, { ...archive, sha256: 'a' }, { ...archive, size: -1 }, { kind: 'archive', path: 'repo' }]) {
       expect(asks(wrong).success).toBe(false);
@@ -116,7 +116,7 @@ describe('job', () => {
 
   it('accepts a pinned image, host sandbox, caches and resources', () => {
     const job = JobSchema.parse(
-      commandJob(project, random, {
+      commandJob(queen, random, {
         needs: {
           image: `docker.io/library/node@sha256:${'e'.repeat(64)}`,
           sandbox: 'host',
@@ -131,15 +131,15 @@ describe('job', () => {
 
   it('takes a setup, and keeps it in the clear part of a sealed job', () => {
     const setup = 'apt-get update && apt-get install -y vlc';
-    expect(JobSchema.parse(commandJob(project, random, { needs: { setup } })).needs.setup).toBe(setup);
-    expect(JobSchema.parse(commandJob(project, random)).needs.setup).toBeUndefined();
+    expect(JobSchema.parse(commandJob(queen, random, { needs: { setup } })).needs.setup).toBe(setup);
+    expect(JobSchema.parse(commandJob(queen, random)).needs.setup).toBeUndefined();
   });
 
   it('takes the need of a Docker of its own, true or false and nothing else, and says nothing of it when the job does not', () => {
-    expect(JobSchema.parse(commandJob(project, random, { needs: { docker: true } })).needs.docker).toBe(true);
-    expect(JobSchema.parse(commandJob(project, random, { needs: { docker: false } })).needs.docker).toBe(false);
-    expect(JobSchema.parse(commandJob(project, random)).needs).not.toHaveProperty('docker');
-    expect(JobSchema.safeParse({ ...commandJob(project, random), needs: { docker: 'yes' } }).success).toBe(false);
+    expect(JobSchema.parse(commandJob(queen, random, { needs: { docker: true } })).needs.docker).toBe(true);
+    expect(JobSchema.parse(commandJob(queen, random, { needs: { docker: false } })).needs.docker).toBe(false);
+    expect(JobSchema.parse(commandJob(queen, random)).needs).not.toHaveProperty('docker');
+    expect(JobSchema.safeParse({ ...commandJob(queen, random), needs: { docker: 'yes' } }).success).toBe(false);
   });
 });
 
@@ -149,7 +149,7 @@ describe('result', () => {
     expect(new Set(ALL_REASONS).size).toBe(ALL_REASONS.length);
   });
 
-  const clear = { job_id: 'c'.repeat(32), job_sha256: 'd'.repeat(64), seq: 0, donor: donor.id, started_at_ms: 1, finished_at_ms: 2 };
+  const clear = { job_id: 'c'.repeat(32), job_sha256: 'd'.repeat(64), seq: 0, worker: worker.id, started_at_ms: 1, finished_at_ms: 2 };
 
   it('accepts each reason only under its own status', () => {
     for (const status of RESULT_STATUSES) {

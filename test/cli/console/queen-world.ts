@@ -8,7 +8,7 @@ import type { Key } from '../../../src/cli/console/screen.ts';
 import type { Depth } from '../../../src/cli/look.ts';
 import type { FakeScript } from '../../../src/testkit/index.ts';
 import { SeededRandom, T0 } from '../../../src/testkit/index.ts';
-import { donorA, donorB, SUMMARISE, world } from '../../bridge/world.ts';
+import { workerA, workerB, SUMMARISE, world } from '../../bridge/world.ts';
 
 /** Prints what a job must not get to do to a terminal, between two lines it may. */
 export const WILD: FakeScript = {
@@ -21,7 +21,7 @@ export const WILD: FakeScript = {
 
 export const lineFor = (request: string, overrides: Partial<LendLine> = {}): LendLine => ({
   id: 'ab'.repeat(32),
-  code: `nectary1.${request.replace(/\W/g, '').repeat(6)}`,
+  code: `nectary2.${request.replace(/\W/g, '').repeat(6)}`,
   install: null,
   until_ms: T0 + 3_600_000,
   alone: false,
@@ -53,10 +53,10 @@ export function queenWorld(options: Parameters<typeof world>[0] = { script: WILD
       return lineFor(request);
     },
   };
-  const source: QueenSource & { list: Awaited<ReturnType<QueenSource['projects']>>; down: Error | null } = {
+  const source: QueenSource & { list: Awaited<ReturnType<QueenSource['queens']>>; down: Error | null } = {
     list: [held],
     down: null,
-    projects: async () => {
+    queens: async () => {
       if (source.down !== null) throw source.down;
       return source.list;
     },
@@ -68,8 +68,8 @@ export function queenWorld(options: Parameters<typeof world>[0] = { script: WILD
 /** Two workers and three jobs: two run, and the third waits for a slot. */
 export async function busy() {
   const q = queenWorld();
-  q.donor(donorA);
-  q.donor(donorB);
+  q.worker(workerA);
+  q.worker(workerB);
   const ids: string[] = [];
   const send = async (run: Parameters<typeof q.bridge.start>[0]['run']): Promise<void> => void ids.push((await q.during(q.bridge.start({ run }), 16_000)).job_id);
   await send(SUMMARISE);

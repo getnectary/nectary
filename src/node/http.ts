@@ -2,7 +2,7 @@
 // calls and checks who makes them; what a call means lives in the classes behind it.
 //
 // Sessions: a client asks for a challenge, signs it with its key, and gets a bearer token with a
-// role. The token only lets it call; anything a donor acts on is still a signed envelope. Tokens
+// role. The token only lets it call; anything a worker acts on is still a signed envelope. Tokens
 // live in memory: a restarted node forgets them, and clients get a new one by themselves.
 //
 // Safe to expose: whoever reads the wire would get the token and the files, so plain HTTP is served
@@ -52,7 +52,7 @@ export const MAX_AUTH_BYTES = 4 * 1024;
 /** Sessions one key may have open: past it the oldest goes, and its client opens another by itself. */
 export const MAX_SESSIONS_PER_KEY = 256;
 export const DEFAULT_MAX_CONNECTIONS = 2_000;
-/** Calls one key may make in a minute: far over a donor uploading a full result, under what hurts. */
+/** Calls one key may make in a minute: far over a worker uploading a full result, under what hurts. */
 export const DEFAULT_MAX_CALLS_PER_MINUTE = 6_000;
 /**
  * Calls of one key under way at once: an upload or a long poll is one for as long as it lasts. Without
@@ -75,7 +75,7 @@ const BODY_MS = 60_000;
 /** The same fault is said to the operator once in this long, however many calls meet it. */
 const SAME_FAULT_MS = 60_000;
 const MAX_FAULTS_KEPT = 100;
-/** What an honest donor or bridge is seldom or never answered: counted for the operator, by key. */
+/** What an honest worker or bridge is seldom or never answered: counted for the operator, by key. */
 const TELLING: readonly ErrorCode[] = ['rate_limited', 'too_large', 'quota_exceeded', 'hash_mismatch', 'bad_request', 'bad_signature', 'forbidden'];
 
 /**
@@ -86,6 +86,15 @@ const TELLING: readonly ErrorCode[] = ['rate_limited', 'too_large', 'quota_excee
  */
 export function sessionInput(role: Role, nonce: string, origin: string): Uint8Array {
   return utf8(`nectary/session.v2\n${role}\n${origin}\n${nonce}`);
+}
+
+/** Roles that only a Nectary too old for this node asks for: its next call would mean nothing here either. */
+const OLDER_ROLES: readonly unknown[] = ['project', 'donor'];
+
+/** Says so to one that is too old, where the shape of what it sent would only tell it that a field is wrong. */
+function mustSpeakThis(raw: unknown): void {
+  if (typeof raw !== 'object' || raw === null || !OLDER_ROLES.includes((raw as { role?: unknown }).role)) return;
+  throw new NectaryError('unsupported_version', 'the Nectary that calls is older than this node and must be updated');
 }
 
 export interface NodeServerOptions {
@@ -136,7 +145,7 @@ interface Session {
 }
 
 
-const RoleSchema = z.enum(['project', 'donor']);
+const RoleSchema = z.enum(['queen', 'worker']);
 /** `name`, `for`: what one that is not let in yet tells whoever runs the node, to be known by. */
 const ChallengeBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), role: RoleSchema, name: z.string().regex(NAME).optional(), for: z.string().regex(NAME).optional() });
 const SessionBody = ChallengeBody.extend({ nonce: z.string().min(1).max(128), sig: z.string().min(1).max(256) });
@@ -144,7 +153,7 @@ const SessionBody = ChallengeBody.extend({ nonce: z.string().min(1).max(128), si
 const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const JoinBody = z.object({ key: z.custom<KeyId>(isKeyId, 'not a key id'), token: secret, sig: z.string().min(1).max(256), proof: secret.optional() });
 const InvitationBody = z.object({ id: z.string().regex(/^[0-9a-f]{64}$/), for_ms: z.number().int().min(1).max(MAX_INVITATION_MS), name: z.string().regex(NAME).optional() });
-/** `wait_s`: how long the claim may be held when there is nothing for it. A donor of before sends none, and is answered at once. */
+/** `wait_s`: how long the claim may be held when there is nothing for it. A worker of before sends none, and is answered at once. */
 const ClaimBody = z.object({ claim_id: z.unknown(), offer: z.unknown(), wait_s: z.number().min(0).max(86_400).default(0) });
 const SHA256 = /^[0-9a-f]{64}$/;
 
@@ -175,8 +184,8 @@ export class NodeServer {
   private readonly node: Node;
   private readonly clock: Clock;
   private readonly random: Random;
-  private projects: Set<KeyId>;
-  private donors: Set<KeyId>;
+  private queens: Set<KeyId>;
+  private workers: Set<KeyId>;
   private names: Record<KeyId, string>;
   private readonly sessionMs: number;
   private readonly maxBlobBytes: number;
@@ -224,8 +233,8 @@ export class NodeServer {
     this.node = options.node;
     this.clock = options.clock;
     this.random = options.random;
-    this.projects = new Set(options.admitted.projects);
-    this.donors = new Set(options.admitted.donors);
+    this.queens = new Set(options.admitted.queens);
+    this.workers = new Set(options.admitted.workers);
     this.names = { ...options.admitted.names };
     this.sessionMs = options.sessionMs ?? DEFAULT_SESSION_MS;
     this.maxBlobBytes = options.maxBlobBytes ?? DEFAULT_MAX_BLOB_BYTES;
@@ -247,8 +256,8 @@ export class NodeServer {
 
   /** The keys admitted from now on. The sessions of one left out end at once. */
   admit(admitted: Admitted): void {
-    this.projects = new Set(admitted.projects);
-    this.donors = new Set(admitted.donors);
+    this.queens = new Set(admitted.queens);
+    this.workers = new Set(admitted.workers);
     this.names = { ...admitted.names };
     for (const [token, { key, role }] of this.sessions) if (!this.isAdmitted(key, role)) this.sessions.delete(token);
   }
@@ -402,6 +411,7 @@ export class NodeServer {
   // ---- sessions ----------------------------------------------------------------------------------
 
   private challenge(raw: unknown): { nonce: string; expires_at_ms: number } {
+    mustSpeakThis(raw);
     const { key, role, name, for: whom } = parseWire(ChallengeBody, 'challenge', raw);
     this.mustBeLetIn(key, role, { name, for: whom });
     const until_ms = this.clock.nowMs() + CHALLENGE_MS;
@@ -410,6 +420,7 @@ export class NodeServer {
   }
 
   private session(raw: unknown): { token: string; expires_at_ms: number } {
+    mustSpeakThis(raw);
     const { key, role, nonce, sig } = parseWire(SessionBody, 'session', raw);
     this.mustBeLetIn(key, role);
     this.forgetOld();
@@ -509,7 +520,7 @@ export class NodeServer {
   }
 
   private isAdmitted(key: KeyId, role: Role): boolean {
-    return (role === 'project' ? this.projects : this.donors).has(key);
+    return (role === 'queen' ? this.queens : this.workers).has(key);
   }
 
   private forgetOld(): void {
@@ -541,43 +552,43 @@ export class NodeServer {
       {
         method: 'POST',
         path: /^\/v1\/jobs$/,
-        role: 'project',
+        role: 'queen',
         handle: async ({ session, body }) => ({ json: jobs().submit(ownEnvelope(session, await body())) }),
       },
       {
         method: 'POST',
         path: new RegExp(`^/v1/jobs/${id}/followups$`),
-        role: 'project',
+        role: 'queen',
         handle: async ({ session, params, body }) => ({ json: jobs().followup(ownEnvelope(session, await body(), params[0])) }),
       },
       {
         method: 'POST',
         path: new RegExp(`^/v1/jobs/${id}/cancel$`),
-        role: 'project',
+        role: 'queen',
         handle: async ({ session, params, body }) => ({ json: jobs().cancel(ownEnvelope(session, await body(), params[0])) }),
       },
       {
         method: 'POST',
         path: new RegExp(`^/v1/jobs/${id}/close$`),
-        role: 'project',
+        role: 'queen',
         handle: ({ session, params }) => ({ json: jobs().close(session.key, params[0]!) }),
       },
       {
         method: 'GET',
         path: new RegExp(`^/v1/jobs/${id}$`),
-        role: 'project',
+        role: 'queen',
         handle: ({ session, params }) => ({ json: jobs().status(session.key, params[0]!) }),
       },
       {
         method: 'GET',
         path: new RegExp(`^/v1/jobs/${id}/results$`),
-        role: 'project',
+        role: 'queen',
         handle: ({ session, params }) => ({ json: jobs().results(session.key, params[0]!) }),
       },
       {
         method: 'GET',
         path: /^\/v1\/events$/,
-        role: 'project',
+        role: 'queen',
         handle: async ({ session, query }) => {
           const cursor = wholeNumber(query.get('cursor') ?? '0', 'cursor');
           const waitMs = Math.round(seconds(query.get('wait_s') ?? '0') * 1000);
@@ -590,23 +601,23 @@ export class NodeServer {
       {
         method: 'GET',
         path: /^\/v1\/workers$/,
-        role: 'project',
+        role: 'queen',
         handle: ({ session }) => ({ json: jobs().workers(session.key) }),
       },
       {
         method: 'GET',
         path: /^\/v1\/joined$/,
-        role: 'project',
+        role: 'queen',
         handle: ({ session }) => ({ json: this.invitations?.joined(session.key) ?? [] }),
       },
       {
         method: 'POST',
         path: /^\/v1\/invitations$/,
-        role: 'project',
+        role: 'queen',
         handle: async ({ session, body }) => {
           const { name, ...asked } = parseWire(InvitationBody, 'invitation', await body());
           if (this.invitations === null) throw new NectaryError('forbidden', 'this node gives no invitations');
-          this.invitations.give({ ...asked, project: session.key, ...(name === undefined ? {} : { name }) });
+          this.invitations.give({ ...asked, queen: session.key, ...(name === undefined ? {} : { name }) });
           return { json: { given: true } };
         },
       },
@@ -614,7 +625,7 @@ export class NodeServer {
         // For whoever sends work to write the line of a machine that is to lend itself.
         method: 'GET',
         path: /^\/v1\/install$/,
-        role: 'project',
+        role: 'queen',
         handle: () => {
           if (this.install === null) throw new NectaryError('not_found', 'this node hands out no program');
           return { json: { pins: this.install.pins, keeps: this.install.keep !== undefined } };
@@ -625,7 +636,7 @@ export class NodeServer {
         // so the node hands on what she gave or nothing.
         method: 'PUT',
         path: new RegExp(`^/v1/install/${id}$`),
-        role: 'project',
+        role: 'queen',
         handle: async ({ params, bytes }) => {
           const sha256 = blobHash(params[0]!);
           if (this.install?.keep === undefined) throw new NectaryError('not_found', 'this node hands out no program but its own');
@@ -636,18 +647,18 @@ export class NodeServer {
         },
       },
       {
-        // For a donor to find whom its owner said it is to work for. The names are the node's word: the donor's owner checks the key.
+        // For a worker to find whom its owner said it is to work for. The names are the node's word: the worker's owner checks the key.
         method: 'GET',
         path: /^\/v1\/queens$/,
-        role: 'donor',
-        handle: () => ({ json: [...this.projects].map((key) => ({ key, ...(this.names[key] === undefined ? {} : { name: this.names[key] }) })) }),
+        role: 'worker',
+        handle: () => ({ json: [...this.queens].map((key) => ({ key, ...(this.names[key] === undefined ? {} : { name: this.names[key] }) })) }),
       },
       {
-        // For the owner of a donor: the jobs that wait for hosts or an image it does not give, and whose they are.
+        // For the owner of a worker: the jobs that wait for hosts or an image it does not give, and whose they are.
         method: 'GET',
         path: /^\/v1\/asks$/,
-        role: 'donor',
-        handle: ({ session }) => ({ json: leases().asks(session.key).map((ask) => ({ ...ask, ...(this.names[ask.project] === undefined ? {} : { queen: this.names[ask.project] }) })) }),
+        role: 'worker',
+        handle: ({ session }) => ({ json: leases().asks(session.key).map((ask) => ({ ...ask, ...(this.names[ask.queen] === undefined ? {} : { queen_name: this.names[ask.queen] }) })) }),
       },
       {
         method: 'PUT',
@@ -655,7 +666,7 @@ export class NodeServer {
         role: 'any',
         handle: async ({ session, params, query, into }) => {
           const sha256 = blobHash(params[0]!);
-          await into(session.role === 'project' ? jobs().receiveBlob(session.key, sha256) : leases().receiveBlob(session.key, projectOf(query), sha256));
+          await into(session.role === 'queen' ? jobs().receiveBlob(session.key, sha256) : leases().receiveBlob(session.key, queenOf(query), sha256));
           return { none: true };
         },
       },
@@ -665,13 +676,13 @@ export class NodeServer {
         role: 'any',
         handle: ({ session, params, query }) => {
           const sha256 = blobHash(params[0]!);
-          return { blob: session.role === 'project' ? jobs().openBlob(session.key, sha256) : leases().openBlob(session.key, projectOf(query), sha256) };
+          return { blob: session.role === 'queen' ? jobs().openBlob(session.key, sha256) : leases().openBlob(session.key, queenOf(query), sha256) };
         },
       },
       {
         method: 'POST',
         path: /^\/v1\/claims$/,
-        role: 'donor',
+        role: 'worker',
         handle: async ({ session, body, gone }) => {
           const { claim_id, offer, wait_s } = parseWire(ClaimBody, 'claim', await body());
           const reply = await this.park(this.node.claims.claim(session.key, claim_id as string, offer as never, Math.round(wait_s * 1000), gone));
@@ -682,13 +693,13 @@ export class NodeServer {
       {
         method: 'POST',
         path: new RegExp(`^/v1/leases/${id}/heartbeat$`),
-        role: 'donor',
+        role: 'worker',
         handle: async ({ session, params, body }) => ({ json: leases().heartbeat(session.key, params[0]!, (await body()) as never) }),
       },
       {
         method: 'POST',
         path: new RegExp(`^/v1/leases/${id}/result$`),
-        role: 'donor',
+        role: 'worker',
         handle: async ({ params, body }) => ({ json: leases().result(params[0]!, await body()) }),
       },
     ];
@@ -712,7 +723,7 @@ export class NodeServer {
 }
 
 /**
- * The envelope a project sends must be its own: signed by the session's key and, for a call on a
+ * The envelope a queen sends must be its own: signed by the session's key and, for a call on a
  * job, about that job. Everything else is checked by the node behind.
  */
 function ownEnvelope(session: Session, raw: unknown, jobId?: string): unknown {
@@ -724,10 +735,10 @@ function ownEnvelope(session: Session, raw: unknown, jobId?: string): unknown {
   return raw;
 }
 
-function projectOf(query: URLSearchParams): KeyId {
-  const project = query.get('project');
-  if (!isKeyId(project)) throw new NectaryError('bad_request', 'a worker names the queen a blob is of: ?project=<key id>');
-  return project;
+function queenOf(query: URLSearchParams): KeyId {
+  const queen = query.get('queen');
+  if (!isKeyId(queen)) throw new NectaryError('bad_request', 'a worker names the queen a blob is of: ?queen=<key id>');
+  return queen;
 }
 
 function blobHash(value: string): string {

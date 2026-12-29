@@ -1,24 +1,24 @@
 // Setting up with no file edited or copied by hand, for people who trust each other. One line for each machine:
 //
-//   nectary connect <node> [name]                 whoever sends work, a project: it asks, and a person at the node lets it in
+//   nectary connect <node> [name]                 whoever sends work, a queen: it asks, and a person at the node lets it in
 //   nectary connect <node> [name] --for <queen>   a machine that lends itself to that one: let in the same way
-//   nectary accept <key>                          where work is sent from: that donor gets its jobs
+//   nectary accept <key>                          where work is sent from: that worker gets its jobs
 //
 // And with nobody at the node to say yes, a code that does it by itself:
 //
-//   nectary invite queen [name]  where the node runs: the line for one machine that is to send work, a project
-//   nectary invite donor [name]  on that one: the line for one machine that is to work for this project
+//   nectary invite queen [name]  where the node runs: the line for one machine that is to send work, a queen
+//   nectary invite worker [name]  on that one: the line for one machine that is to work for this queen
 //   nectary join <code>          on the machine invited, with either line: the code says which it is. For a queen,
-//                                a key and in to the node; for a donor, its key and its policy, and in to the node
+//                                a key and in to the node; for a worker, its key and its policy, and in to the node
 //
-// `nectary init` makes a queen with no code, for a project on the machine of the node.
+// `nectary init` makes a queen with no code, on the machine of the node.
 //
 // Two things that are not one. The node gives access, by the token of a code or because a person said so: that is
-// all it can give. Who works for whom is between the project and the donor, and goes in the code from one to the
-// other: the donor learns from it whom to obey, and the project knows who held it by a proof the node cannot make
-// up. So a node that was broken into has no donor to put in, and no job to give.
+// all it can give. Who works for whom is between the queen and the worker, and goes in the code from one to the
+// other: the worker learns from it whom to obey, and the queen knows who held it by a proof the node cannot make
+// up. So a node that was broken into has no worker to put in, and no job to give.
 //
-// A running node, donor or bridge takes the edited files up by itself.
+// A running node, worker or bridge takes the edited files up by itself.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -26,23 +26,25 @@ import { arch, availableParallelism, platform, totalmem } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { duration, HttpProjectLink, printable } from '../bridge/index.ts';
-import { ANY_COMMAND, dockerProblem, HttpNodeLink, type HttpSession, parsePolicy, readAddress, shownAt } from '../donor/index.ts';
+import { duration, HttpQueenLink, printable } from '../bridge/index.ts';
+import { ANY_COMMAND, dockerProblem, HttpNodeLink, type HttpSession, parsePolicy, readAddress, shownAt } from '../worker/index.ts';
 import { isLoopback, MAX_INVITATION_MS, NAME, type Role } from '../node/index.ts';
 import { fingerprint, isKeyId, NectaryError, toBase64Url, type KeyId } from '../protocol/index.ts';
 import { systemClock, systemRandom } from '../runtime/index.ts';
 import { changeAdmitted } from './admitted.ts';
-import { OPEN_PAGE } from './donor-door.ts';
+import { OPEN_PAGE } from './worker-door.ts';
 import { asksIn, letWords, readable, wants, withLeave, type Ask } from './approvals.ts';
 import { fail, loadKey, writeJson } from './common.ts';
-import { HOST_ADAPTERS } from './donor.ts';
+import { HOST_ADAPTERS } from './worker.ts';
 import { claudeDir, putSkills, skillsLine } from './skills.ts';
 import { DEFAULT_VALID_MS, proofOf, readCode, urlProblem, validMs, writeCode, type Invitation } from './invitation.ts';
-import { nameDonor, newcomers, newDonorWords, take, takeBack } from './joined.ts';
+import { nameWorker, newcomers, newWorkerWords, take, takeBack } from './joined.ts';
 import { lendLine } from './lend-line.ts';
 import { aside, done, next, tell as say } from './look.ts';
 import { accessOf } from './node-page.ts';
-import { CONFIG, DEFAULT_DIR, prepareDir, readConfig, saveConfig } from './project-dir.ts';
+import { olderWords } from './worker-service.ts';
+import { olderWorker, QUEEN_FOLDER, takeUpAdmitted, takeUpPolicy, takeUpQueen } from './old-names.ts';
+import { CONFIG, DEFAULT_DIR, prepareDir, readConfig, saveConfig } from './queen-dir.ts';
 
 const DEFAULT_NODE = 'http://127.0.0.1:7070';
 
@@ -66,20 +68,25 @@ function parse<T extends NonNullable<ParseArgsConfig['options']>>(args: string[]
   }
 }
 
-/** The project every folder with none of its own works as. */
-export const sharedProject = (home: string): string => join(home, 'project');
+/** The queen every folder with none of its own works as. */
+export const sharedQueen = (home: string): string => join(home, QUEEN_FOLDER);
 
-/** For `bridge` and `jobs`: this folder's own project if it has one, else the shared one if there is one. */
-export function projectDirFor(home: string, cwd: string): string {
+/** For `bridge` and `jobs`: this folder's own queen if it has one, else the shared one if there is one. */
+export function queenDirFor(home: string, cwd: string): string {
   const own = join(cwd, DEFAULT_DIR);
+  takeUpQueen(own);
   if (existsSync(join(own, CONFIG))) return own;
-  const shared = sharedProject(home);
+  const shared = sharedQueen(home);
   return existsSync(join(shared, CONFIG)) ? shared : own;
 }
 
-const projectOf = (home: string, here: boolean | undefined): string => (here === true ? resolve(DEFAULT_DIR) : sharedProject(home));
+function queenOf(home: string, here: boolean | undefined): string {
+  const dir = here === true ? resolve(DEFAULT_DIR) : sharedQueen(home);
+  takeUpQueen(dir);
+  return dir;
+}
 
-function configOf(dir: string): { node: string; donors: string[] } {
+function configOf(dir: string): { node: string; workers: string[] } {
   return readConfig(dir) ?? fail(`${dir} has no queen yet: nectary join <code>, with the line of nectary invite queen, or nectary init on the machine of the node${dir === resolve(DEFAULT_DIR) ? '; with --here' : ''}`);
 }
 
@@ -123,7 +130,7 @@ export function isNodeHere(home: string, address: string): boolean {
 }
 
 /**
- * The address of a project's node for other machines. The project may reach one on its own machine by an address nobody
+ * The address of a queen's node for other machines. The queen may reach one on its own machine by an address nobody
  * else can use.
  */
 export const forOthers = (home: string, node: string): string => (isNodeHere(home, node) ? publicUrl(home) : undefined) ?? node;
@@ -135,6 +142,7 @@ function admit(home: string, role: Role, key: KeyId, name?: string): void {
   const named = nodeSettings(home).admitted;
   const file = typeof named === 'string' ? named : join(dir, 'admitted.json');
   try {
+    takeUpAdmitted(file);
     changeAdmitted(file, role, key, true, name);
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
@@ -159,16 +167,16 @@ const KEPT = (dir: string, here: boolean | undefined): string => `kept in ${dir}
 export function init(args: string[], home: string, by: Program): void {
   const { values, positionals } = parse(args, { node: { type: 'string' }, here: { type: 'boolean' } });
   if (positionals.length > 0) fail('nectary init takes no words, only --node <url> and --here; with a code: nectary join <code>');
-  const dir = projectOf(home, values.here);
+  const dir = queenOf(home, values.here);
   const before = readConfig(dir);
   const node = values.node ?? before?.node ?? localUrl(home) ?? DEFAULT_NODE;
   const problem = urlProblem(node);
   if (problem !== null) fail(`--node: ${problem}`);
   prepareDir(dir);
-  const { id } = loadKey(join(dir, 'project.key'), systemRandom);
-  saveConfig(dir, node, before?.donors ?? []);
+  const { id } = loadKey(join(dir, 'queen.key'), systemRandom);
+  saveConfig(dir, node, before?.workers ?? []);
   const local = isNodeHere(home, node);
-  if (local) admit(home, 'project', id);
+  if (local) admit(home, 'queen', id);
   say(
     `queen ${id}`,
     `${KEPT(dir, values.here)}; its node: ${node}`,
@@ -184,14 +192,14 @@ export function init(args: string[], home: string, by: Program): void {
 export async function joinNode(args: string[], home: string, by: Program): Promise<void> {
   const { values, positionals } = parse(args, { here: { type: 'boolean' }, 'no-claude': { type: 'boolean' } });
   if (positionals.length !== 1) fail('nectary join <code>: the one that nectary invite printed');
-  const { node, project, token } = codeOf(positionals[0]!);
-  if (project !== undefined || token === undefined) fail('this code is not one of nectary invite queen');
-  const dir = projectOf(home, values.here);
+  const { node, queen, token } = codeOf(positionals[0]!);
+  if (queen !== undefined || token === undefined) fail('this code is not one of nectary invite queen');
+  const dir = queenOf(home, values.here);
   const before = readConfig(dir);
   prepareDir(dir);
-  const key = loadKey(join(dir, 'project.key'), systemRandom);
-  if (!(await comeIn(new HttpProjectLink({ url: node, key }).session, token, undefined, 'nectary join'))) fail(`${readAddress(node).url} is no node, or one of a version that knows no codes`);
-  saveConfig(dir, node, before?.donors ?? []);
+  const key = loadKey(join(dir, 'queen.key'), systemRandom);
+  if (!(await comeIn(new HttpQueenLink({ url: node, key }).session, token, undefined, 'nectary join'))) fail(`${readAddress(node).url} is no node, or one of a version that knows no codes`);
+  saveConfig(dir, node, before?.workers ?? []);
   say(
     done(`connected to ${readAddress(node).url}`),
     `  as ${key.id}, ${KEPT(dir, values.here)}`,
@@ -268,8 +276,8 @@ async function letIn(ask: () => Promise<void>, as: string, print: string, waitMs
 const CONNECT = 'nectary connect <node> [name]: the address of the node, such as 192.168.1.5; with --for <queen>, this machine works for that queen';
 
 /**
- * This machine on a node, with no code: as whoever sends work, or with --for as a donor of one that does. It asks, and
- * a person at the node lets it in. A donor then says whom it works for, and that queen accepts it on her machine: the
+ * This machine on a node, with no code: as whoever sends work, or with --for as a worker of one that does. It asks, and
+ * a person at the node lets it in. A worker then says whom it works for, and that queen accepts it on her machine: the
  * node carries the word of each and decides for neither.
  */
 export async function connect(args: string[], home: string, by: Program): Promise<{ fresh: boolean; start: boolean } | null> {
@@ -288,16 +296,16 @@ export async function connect(args: string[], home: string, by: Program): Promis
   const node = await met(where, values.yes);
   const asks = name === undefined ? {} : { name };
   if (whom === undefined) {
-    const dir = projectOf(home, values.here);
+    const dir = queenOf(home, values.here);
     const before = readConfig(dir);
     prepareDir(dir);
-    const key = loadKey(join(dir, 'project.key'), systemRandom);
+    const key = loadKey(join(dir, 'queen.key'), systemRandom);
     const print = fingerprint(key.id);
     // Whoever writes the files of the node here runs it: there is nobody else to ask.
-    if (isNodeHere(home, node)) admit(home, 'project', key.id, name);
-    const link = new HttpProjectLink({ url: node, key, asks });
+    if (isNodeHere(home, node)) admit(home, 'queen', key.id, name);
+    const link = new HttpQueenLink({ url: node, key, asks });
     await letIn(async () => void (await link.workers()), `a queen${name === undefined ? '' : ` called ${name}`}`, print, waitMs);
-    saveConfig(dir, node, before?.donors ?? []);
+    saveConfig(dir, node, before?.workers ?? []);
     say(
       done(`connected to ${readAddress(node).url}`),
       `  as queen ${name === undefined ? '' : `${name}, `}${print}, ${KEPT(dir, values.here)}`,
@@ -310,9 +318,9 @@ export async function connect(args: string[], home: string, by: Program): Promis
     return null;
   }
 
-  const key = loadKey(donorFiles(home).keyFile, systemRandom);
+  const key = loadKey(workerFiles(home).keyFile, systemRandom);
   const print = fingerprint(key.id);
-  if (isNodeHere(home, node)) admit(home, 'donor', key.id, name);
+  if (isNodeHere(home, node)) admit(home, 'worker', key.id, name);
   const link = new HttpNodeLink({ url: node, key, asks: { ...asks, for: isKeyId(whom) ? fingerprint(whom) : whom } });
   let queens: Array<{ key: KeyId; name?: string }> = [];
   await letIn(
@@ -324,8 +332,8 @@ export async function connect(args: string[], home: string, by: Program): Promis
     print,
     waitMs,
   );
-  const project = isKeyId(whom) ? whom : queenIn(queens, whom, values.yes);
-  const { fresh } = lendTo(home, node, await project, values);
+  const queen = isKeyId(whom) ? whom : queenIn(queens, whom, values.yes);
+  const { fresh } = lendTo(home, node, await queen, values);
   say(done('the node lets it in'), '', `On the machine of ${isKeyId(whom) ? 'that queen' : whom}, for her to send work here:`, next(`  nectary accept ${print}${name === undefined ? '' : ` --name ${name}`}`), '');
   return { fresh, start: values['no-start'] !== true };
 }
@@ -349,7 +357,7 @@ function toolsWords(home: string, { program, usual, command }: Program): { name:
 
 const toolsLine = (home: string, by: Program): string => ['claude', ...toolsWords(home, by).words].map(quoted).join(' ');
 
-/** Has Claude Code start the bridge, and gives it the skills that go with it. What it had under that name stays: it may be another project's. */
+/** Has Claude Code start the bridge, and gives it the skills that go with it. What it had under that name stays: it may be another queen's. */
 function addTools(home: string, by: Program): string {
   const tools = addServer(home, by);
   if (tools.startsWith('no Claude Code here')) return tools;
@@ -391,13 +399,13 @@ export function nameIn(positionals: string[], command: string): string | undefin
 
 export async function invite(args: string[], home: string): Promise<void> {
   const { values, positionals } = parse(args, { node: { type: 'string' }, here: { type: 'boolean' }, valid: { type: 'string' }, 'take-back': { type: 'string' } });
-  const dir = projectOf(home, values.here);
+  const dir = queenOf(home, values.here);
   const config = configOf(dir);
   if (values['take-back'] !== undefined) {
     if (positionals.length > 0 || !/^[0-9a-f]{4,64}$/.test(values['take-back'])) fail('nectary invite worker --take-back <id>: the one that nectary invite worker printed with the line');
     const back = takeBack(dir, values['take-back']) ?? fail(`no one invitation of this queen begins with ${values['take-back']}`);
     return say(
-      back.changed ? `invitation ${back.id.slice(0, 8)} taken back: whoever uses it gets no job of yours` : `invitation ${back.id.slice(0, 8)} was used or taken back before: a machine that came by it and is not wanted is taken out of "donors" in ${join(dir, CONFIG)}`,
+      back.changed ? `invitation ${back.id.slice(0, 8)} taken back: whoever uses it gets no job of yours` : `invitation ${back.id.slice(0, 8)} was used or taken back before: a machine that came by it and is not wanted is taken out of "workers" in ${join(dir, CONFIG)}`,
       ...(back.changed ? [`until its time is over it still lets one machine connect to ${readAddress(config.node).url}: whoever runs that node can end that, with nectary node take-back ${back.id.slice(0, 8)}`] : []),
     );
   }
@@ -406,7 +414,7 @@ export async function invite(args: string[], home: string): Promise<void> {
   const node = values.node ?? forOthers(home, config.node);
   const problem = urlProblem(node);
   if (problem !== null) fail(`--node: ${problem}`);
-  const key = loadKey(join(dir, 'project.key'), systemRandom);
+  const key = loadKey(join(dir, 'queen.key'), systemRandom);
   if (isLoopback(new URL(node).hostname)) {
     process.stderr.write(`${node} is this machine only: for another one, start the node with --listen <address of this machine>:7443, or give --node here\n`);
   }
@@ -416,7 +424,7 @@ export async function invite(args: string[], home: string): Promise<void> {
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     process.stderr.write(`with no token for the node (${printable(why)}): whoever runs it has to let in the key that nectary join prints\n`);
-    return say(`nectary join ${writeCode({ node, project: key.id })}`);
+    return say(`nectary join ${writeCode({ node, queen: key.id })}`);
   }
   process.stderr.write(`${secretNote(forMs)}; to take it back: nectary invite worker${values.here === true ? ' --here' : ''} --take-back ${line.id.slice(0, 8)}\n`);
   if (line.install !== null) process.stderr.write(`where Nectary is not installed, this does it too: ${line.install} ${line.code}\n`);
@@ -424,13 +432,13 @@ export async function invite(args: string[], home: string): Promise<void> {
 }
 
 /**
- * On a donor's machine: what the jobs that wait ask of it beyond its policy, and the owner's leave for one of them.
+ * On a worker's machine: what the jobs that wait ask of it beyond its policy, and the owner's leave for one of them.
  * `--once` is for that job alone and widens nothing after it; `--always` is for every job of that queen from then on.
  * Which of the two is the decision, so neither is the default.
  */
 export async function allow(args: string[], home: string): Promise<void> {
   const { values, positionals } = parse(args, { once: { type: 'boolean' }, always: { type: 'boolean' }, 'any-setup': { type: 'boolean' } });
-  const { settings, policyFile, keyFile } = donorFiles(home);
+  const { settings, policyFile, keyFile } = workerFiles(home);
   if (typeof settings.node !== 'string' || !existsSync(policyFile)) fail('this machine works for nobody yet: nectary connect <node> --for <queen>');
   const [word, ...more] = positionals;
   if (more.length > 0 || (word !== undefined && !/^[0-9a-f]{6,32}$/.test(word))) fail('nectary allow [<job>] --once|--always [--any-setup]: one job, by its id or the start of it, as nectary allow alone lists them');
@@ -438,14 +446,14 @@ export async function allow(args: string[], home: string): Promise<void> {
   const had = word === undefined ? [] : Object.keys((policy.grants ?? {}) as Json).filter((id) => id.startsWith(word));
   if (values.once === true && values.always !== true && had.length === 1) return say(`job ${had[0]!.slice(0, 8)} has that already, and it alone`);
 
-  const projects = (policy.projects ?? {}) as Json;
+  const queens = (policy.queens ?? {}) as Json;
   let asked: Ask[];
   try {
-    asked = asksIn(await new HttpNodeLink({ url: settings.node, key: loadKey(keyFile, systemRandom) }).session.call({ method: 'GET', path: '/v1/asks' })).filter(({ project }) => projects[project] !== undefined);
+    asked = asksIn(await new HttpNodeLink({ url: settings.node, key: loadKey(keyFile, systemRandom) }).session.call({ method: 'GET', path: '/v1/asks' })).filter(({ queen }) => queens[queen] !== undefined);
   } catch (error) {
     fail(`${readAddress(settings.node).url}: ${printable(error instanceof Error ? error.message : String(error))}`);
   }
-  const whose = (ask: Ask): string => `the queen ${ask.queen === undefined ? '' : `${ask.queen}, `}${fingerprint(ask.project)}`;
+  const whose = (ask: Ask): string => `the queen ${ask.queen_name === undefined ? '' : `${ask.queen_name}, `}${fingerprint(ask.queen)}`;
   if (word === undefined) {
     if (asked.length === 0) return say('no job waits for more than this machine gives');
     return say(
@@ -471,7 +479,7 @@ export async function allow(args: string[], home: string): Promise<void> {
 }
 
 /**
- * By hand, what goes by itself for a donor that came by a code of this project: for one that came by a code with
+ * By hand, what goes by itself for a worker that came by a code of this queen: for one that came by a code with
  * no token, by its key id, or to look now.
  */
 export async function accept(args: string[], home: string): Promise<void> {
@@ -479,32 +487,32 @@ export async function accept(args: string[], home: string): Promise<void> {
   const bad = words.find((key) => !isKeyId(key) && !/^[0-9a-f]{6,12}$/.test(key));
   if (bad !== undefined) fail(`not a key id, nor the key in short that nectary connect printed on that machine: ${bad}`);
   if (values.name !== undefined && (words.length !== 1 || !NAME.test(values.name))) fail('--name: for one worker, of letters, digits, ".", "_" and "-", 40 at most');
-  const dir = projectOf(home, values.here);
+  const dir = queenOf(home, values.here);
   const config = configOf(dir);
-  const key = loadKey(join(dir, 'project.key'), systemRandom);
+  const key = loadKey(join(dir, 'queen.key'), systemRandom);
   if (words.length > 0) {
-    // In short, it is one of those that say at the node that they work for this project: their word and the node's,
+    // In short, it is one of those that say at the node that they work for this queen: their word and the node's,
     // and the person who types it has seen that key on the machine itself.
     let offered: KeyId[] = [];
     if (words.some((word) => !isKeyId(word))) {
       try {
-        offered = (await new HttpProjectLink({ url: config.node, key }).workers()).map(({ donor }) => donor).filter((donor) => isKeyId(donor));
+        offered = (await new HttpQueenLink({ url: config.node, key }).workers()).map(({ worker }) => worker).filter((worker) => isKeyId(worker));
       } catch (error) {
         fail(`${readAddress(config.node).url}: ${printable(error instanceof Error ? error.message : String(error))}`);
       }
     }
     const positionals = words.map((word) => {
       if (isKeyId(word)) return word;
-      const found = offered.filter((donor) => fingerprint(donor).startsWith(word));
+      const found = offered.filter((worker) => fingerprint(worker).startsWith(word));
       if (found.length === 1) return found[0]!;
       return fail(found.length > 1 ? `${word} is the start of more than one key: give more of it` : `no worker with the key ${word} says at the node that it works for you. There: nectary connect <node> --for ${fingerprint(key.id)}, and it has to run`);
     });
     if (positionals.includes(key.id)) fail(`${key.id} is this queen's own key, not a worker's`);
     const local = isNodeHere(home, config.node);
-    for (const donor of positionals) if (local) admit(home, 'donor', donor);
-    saveConfig(dir, config.node, [...new Set([...config.donors, ...positionals])]);
-    if (values.name !== undefined) nameDonor(dir, positionals[0]!, values.name);
-    for (const donor of positionals) say(done(`accepted ${values.name === undefined ? '' : `${values.name}, `}worker ${fingerprint(donor)}: it gets your jobs from now on`));
+    for (const worker of positionals) if (local) admit(home, 'worker', worker);
+    saveConfig(dir, config.node, [...new Set([...config.workers, ...positionals])]);
+    if (values.name !== undefined) nameWorker(dir, positionals[0]!, values.name);
+    for (const worker of positionals) say(done(`accepted ${values.name === undefined ? '' : `${values.name}, `}worker ${fingerprint(worker)}: it gets your jobs from now on`));
     if (!local && words.some((word) => isKeyId(word))) say(`whoever runs ${readAddress(config.node).url} has to let it in too`);
     return say('nectary jobs workers shows it once it runs');
   }
@@ -514,20 +522,20 @@ export async function accept(args: string[], home: string): Promise<void> {
   } catch (error) {
     fail(`${config.node}: ${printable(error instanceof Error ? error.message : String(error))}`);
   }
-  for (const { donor } of came.filter((one) => !one.proven && !config.donors.includes(one.donor))) {
-    say(`${printable(String(donor))} joined with a code this queen did not make herself; if you know that machine: nectary accept ${printable(String(donor))}`);
+  for (const { worker } of came.filter((one) => !one.proven && !config.workers.includes(one.worker))) {
+    say(`${printable(String(worker))} joined with a code this queen did not make herself; if you know that machine: nectary accept ${printable(String(worker))}`);
   }
   const fresh = take(dir, came.filter(({ proven }) => proven));
   if (fresh.length === 0) return say('no new machine has joined with an invitation of this queen');
-  say(...fresh.map((one) => done(`accepted ${newDonorWords(one)}`)), 'nectary jobs workers shows it once it runs');
+  say(...fresh.map((one) => done(`accepted ${newWorkerWords(one)}`)), 'nectary jobs workers shows it once it runs');
 }
 
-/** A policy that lets nobody in: which projects this machine works for is its owner's to say. Half the machine for a job. */
+/** A policy that lets nobody in: which queens this machine works for is its owner's to say. Half the machine for a job. */
 export function firstPolicy(): Json {
   const os = ({ linux: 'linux', darwin: 'macos', win32: 'windows' } as Record<string, string>)[platform()];
   const cpu = ({ x64: 'amd64', arm64: 'arm64' } as Record<string, string>)[arch()];
   return {
-    projects: {},
+    queens: {},
     adapters: [],
     images: [],
     resources: {
@@ -570,42 +578,46 @@ interface Lending {
   'open-page'?: boolean | undefined;
 }
 
-/** Where a donor of this home keeps its files, as it was last told. */
-function donorFiles(home: string): { settingsFile: string; settings: Json; policyFile: string; keyFile: string } {
-  const dir = join(home, 'donor');
+/** Where a worker of this home keeps its files, as it was last told. */
+function workerFiles(home: string): { settingsFile: string; settings: Json; policyFile: string; keyFile: string } {
+  const older = olderWorker(home);
+  if (older !== null) fail(olderWords(older));
+  const dir = join(home, 'worker');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const settingsFile = join(dir, 'donor.json');
+  const settingsFile = join(dir, 'worker.json');
   const settings = existsSync(settingsFile) ? readJson(settingsFile) : {};
+  const policyFile = typeof settings.policy === 'string' ? settings.policy : join(dir, 'policy.json');
+  takeUpPolicy(policyFile);
   return {
     settingsFile,
     settings,
-    policyFile: typeof settings.policy === 'string' ? settings.policy : join(dir, 'policy.json'),
-    keyFile: typeof settings.key === 'string' ? settings.key : join(dir, 'donor.key'),
+    policyFile,
+    keyFile: typeof settings.key === 'string' ? settings.key : join(dir, 'worker.key'),
   };
 }
 
 /**
- * Writes the donor's files: it works for that project, through that node, and for the others it worked for before.
+ * Writes the worker's files: it works for that queen, through that node, and for the others it worked for before.
  * `fresh`: it is new here, so that nothing runs yet that would take them up.
  */
-function lendTo(home: string, node: string, project: KeyId, values: Lending): { fresh: boolean; key: ReturnType<typeof loadKey> } {
+function lendTo(home: string, node: string, queen: KeyId, values: Lending): { fresh: boolean; key: ReturnType<typeof loadKey> } {
   const agents = values.agent ?? [];
   const unknown = agents.find((name) => !HOST_ADAPTERS.includes(name));
   if (unknown !== undefined) fail(`--agent: ${HOST_ADAPTERS.join(', ')}, not ${unknown}`);
 
-  const { settingsFile, settings, policyFile, keyFile } = donorFiles(home);
+  const { settingsFile, settings, policyFile, keyFile } = workerFiles(home);
   const fresh = !existsSync(policyFile);
   const policy = fresh ? firstPolicy() : readJson(policyFile);
-  const projects = (policy.projects ?? {}) as Record<string, Lent>;
-  const before = projects[project];
+  const queens = (policy.queens ?? {}) as Record<string, Lent>;
+  const before = queens[queen];
 
-  // The same project again with nothing said, a new address of the node: what it was lent stays.
+  // The same queen again with nothing said, a new address of the node: what it was lent stays.
   const again = before !== undefined && values.host === undefined && agents.length === 0 && values['any-command'] === undefined;
   const lent = again ? before : lend(policy, before, { host: values.host === true, agents, anyCommand: values['any-command'] === true, auto: values.auto === true || policy.auto === true });
   const egress = values.egress ?? [];
   const next: Json = {
     ...policy,
-    projects: { ...projects, [project]: lent },
+    queens: { ...queens, [queen]: lent },
     adapters: [...new Set([...((policy.adapters as string[] | undefined) ?? []), ...agents])],
     ...(values.auto === true ? { auto: true } : {}),
     ...(egress.length === 0 || policy.egress === 'any' ? {} : { egress: egress.includes('any') ? 'any' : [...new Set([...((policy.egress as string[] | undefined) ?? []), ...egress])] }),
@@ -622,7 +634,7 @@ function lendTo(home: string, node: string, project: KeyId, values: Lending): { 
 
   say(
     aside(`worker ${key.id}`),
-    done(`this machine works for the queen ${project}`),
+    done(`this machine works for the queen ${queen}`),
     `  jobs: ${lent.kinds.join(' and ')}; run ${lent.sandboxes.map((name) => (name === 'host' ? 'directly on this machine, as you' : 'in Docker')).join(' or ')}`,
     ...(lent.kinds.includes('agent') ? [`  agents: ${(next.adapters as string[]).join(', ')}, ${lent.agent_tools?.includes(ANY_COMMAND) === true ? 'with any command' : 'with no command but those in agent_tools'}`] : []),
     ...(next.auto === true ? [`  auto: every queen it works for gets what her jobs ask for, a Docker of its own too: this machine is in their hands`] : []),
@@ -632,13 +644,13 @@ function lendTo(home: string, node: string, project: KeyId, values: Lending): { 
   return { fresh, key };
 }
 
-/** A donor by a code. `start`: its owner did not say to only write the files. */
-export async function joinProject(args: string[], home: string): Promise<{ fresh: boolean; start: boolean }> {
+/** A worker by a code. `start`: its owner did not say to only write the files. */
+export async function joinQueen(args: string[], home: string): Promise<{ fresh: boolean; start: boolean }> {
   const { values, positionals } = parse(args, LENDING);
   if (positionals.length !== 1) fail('nectary join <code>: the one that nectary invite printed');
-  const { node, project, token, secret } = codeOf(positionals[0]!);
-  if (project === undefined) fail('this code is one of nectary invite queen, and takes only --here and --no-claude');
-  const { fresh, key } = lendTo(home, node, project, values);
+  const { node, queen, token, secret } = codeOf(positionals[0]!);
+  if (queen === undefined) fail('this code is one of nectary invite queen, and takes only --here and --no-claude');
+  const { fresh, key } = lendTo(home, node, queen, values);
   const { id } = key;
   const letIn = token === undefined ? false : await comeIn(new HttpNodeLink({ url: node, key }).session, token, secret === undefined ? undefined : proofOf(secret, id), 'nectary join');
   if (letIn && secret !== undefined) say(done('the node lets it in, and whoever invited you sends it work from now on'), '');
@@ -646,11 +658,11 @@ export async function joinProject(args: string[], home: string): Promise<{ fresh
   return { fresh, start: values['no-start'] !== true };
 }
 
-/** True when one of the words is a code that connects whoever sends work: `join` then makes a queen, not a donor. */
+/** True when one of the words is a code that connects whoever sends work: `join` then makes a queen, not a worker. */
 export function isForQueen(words: string[]): boolean {
   return words.some((word) => {
     try {
-      return readCode(word).project === undefined;
+      return readCode(word).queen === undefined;
     } catch {
       return false;
     }

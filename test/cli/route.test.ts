@@ -77,7 +77,7 @@ describe('from nothing to a job that is done', () => {
     expect(readFileSync(join(laptop.kept, 'claude.txt'), 'utf8')).toContain(`${laptop.kept}/bin/nectary bridge`);
     await page.refresh();
     expect(page.at('made').textContent).toContain('laptop is in');
-    expect(page.at('projects').textContent).toContain('laptop');
+    expect(page.at('queens').textContent).toContain('laptop');
 
     // Pasted once more, as whoever did not see it end would: nothing is fetched or made again.
     const before = statSync(join(laptop.kept, 'app')).ino;
@@ -94,14 +94,14 @@ describe('from nothing to a job that is done', () => {
     await mine.at('lend').fire('submit');
     expect(mine.at('notice').textContent).toBe('');
     const lends = mine.at('made').all().find((one) => one.tag === 'code')!.textContent;
-    expect(lends).toMatch(/^sh -c .*\/install\/[0-9a-f]{64} nectary1\.\S+ --host$/);
+    expect(lends).toMatch(/^sh -c .*\/install\/[0-9a-f]{64} nectary2\.\S+ --host$/);
     const linux = machine();
     const lent = linux.paste(lends);
     expect(lent.code, lent.err).toBe(0);
     expect(lent.out).toContain('this machine is a worker from now on');
     // The queen hears of it from the node, a moment later or on a slow machine more: the page looks again by itself.
     await expect.poll(async () => (await mine.refresh(), mine.at('made').textContent), { timeout: 15_000 }).toContain('linux is in');
-    await expect.poll(async () => (await mine.refresh(), mine.at('donors').textContent), { timeout: 15_000 }).toContain('linux✓ ready');
+    await expect.poll(async () => (await mine.refresh(), mine.at('workers').textContent), { timeout: 15_000 }).toContain('linux✓ ready');
 
     const started = laptop.paste('nectary jobs start -- sh -c "echo hello from there"');
     expect(started.code, started.err).toBe(0);
@@ -113,14 +113,14 @@ describe('from nothing to a job that is done', () => {
     await page.refresh();
     expect(page.at('jobs').textContent).toContain(id.slice(0, 8));
     expect(page.at('jobs').textContent).toContain('done');
-    expect(page.at('donors').textContent).toContain('linux');
+    expect(page.at('workers').textContent).toContain('linux');
     expect(await (await browser.fetch(`${address}/state`)).text()).not.toContain('hello from there');
     await mine.refresh();
     expect(mine.at('list').textContent).toContain('done');
     expect(laptop.paste(`nectary jobs result ${id}`).out).toContain('hello from there');
     // And on the machine that did it, whose owner sees what was run on what is theirs.
-    const shown = linux.paste('nectary donor page');
-    const theirs = await openPage(pageHtml('donor-page.html'), shown.out.trim().split('\n').at(-1)!);
+    const shown = linux.paste('nectary worker page');
+    const theirs = await openPage(pageHtml('worker-page.html'), shown.out.trim().split('\n').at(-1)!);
     expect(theirs.at('works').textContent).toContain('laptop');
     expect(theirs.at('lately').textContent).toContain(id.slice(0, 8));
     expect([laptop.paste('nectary queen stop').code, linux.paste('nectary worker stop').code]).toEqual([0, 0]);
@@ -137,9 +137,9 @@ describe('from nothing to a job that is done', () => {
     writeFileSync(join(laptop.home, 'half.sh'), script.slice(0, script.lastIndexOf('main "$@"')));
     writeFileSync(join(laptop.home, 'other.sh'), script.replace(/^PACKAGE=.*$/m, `PACKAGE='${'0'.repeat(64)}'`));
     expect(laptop.paste('sh whole.sh')).toMatchObject({ code: 1, err: expect.stringContaining('the line is not whole') });
-    expect(laptop.paste('sh half.sh nectary1.x')).toMatchObject({ code: 0, out: '' });
+    expect(laptop.paste('sh half.sh nectary2.x')).toMatchObject({ code: 0, out: '' });
     expect(existsSync(join(laptop.kept, 'app'))).toBe(false);
-    expect(laptop.paste('sh other.sh nectary1.x')).toMatchObject({ code: 1, err: expect.stringContaining('did not give the program') });
+    expect(laptop.paste('sh other.sh nectary2.x')).toMatchObject({ code: 1, err: expect.stringContaining('did not give the program') });
     expect([existsSync(join(laptop.kept, 'app')), existsSync(join(laptop.kept, 'bin', 'nectary'))]).toEqual([false, false]);
 
     // The line runs what it names and nothing else. A node that hands out another script under that name is as a file
@@ -151,8 +151,8 @@ describe('from nothing to a job that is done', () => {
     const line = installLine(at, pins, sha256)!;
     const from = (dir: string) => line.replace(`${at}/install/`, `file://${join(laptop.home, dir)}/`);
     expect(laptop.paste(from('true'))).toMatchObject({ code: 1, err: expect.stringContaining('the line is not whole') });
-    expect(laptop.paste(`${from('false')} nectary1.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
-    expect(laptop.paste(`${line.slice(0, -1)}${sha256.endsWith('0') ? '1' : '0'} nectary1.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
+    expect(laptop.paste(`${from('false')} nectary2.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
+    expect(laptop.paste(`${line.slice(0, -1)}${sha256.endsWith('0') ? '1' : '0'} nectary2.x`)).toMatchObject({ code: 1, err: expect.stringContaining('did not give the script this line names') });
     expect([existsSync(join(laptop.home, 'ran')), existsSync(join(laptop.kept, 'app'))]).toEqual([false, false]);
     // Whoever is in between with a certificate of its own is not the node: curl does not take one byte.
     const wrong = laptop.paste(`curl -sSfk --pinnedpubkey 'sha256//${Buffer.alloc(32).toString('base64')}' ${at}/install/${sha256}`);

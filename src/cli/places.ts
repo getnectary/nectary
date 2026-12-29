@@ -5,18 +5,18 @@
 // open to a network hands over nothing: whoever has its password was let in to that one alone.
 
 import { z } from 'zod';
-import { readAddress } from '../donor/index.ts';
+import { readAddress } from '../worker/index.ts';
 import { pageJson, parseWire, type PageAnswer, type PageAsk } from '../node/index.ts';
 import { NectaryError } from '../protocol/index.ts';
 import { hello, ticketFor } from '../queen/index.ts';
 import { systemClock } from '../runtime/index.ts';
 import { askControl } from './control.ts';
-import type { DonorHello } from './donor-desk.ts';
+import type { WorkerHello } from './worker-desk.ts';
 import { accessOf, callPage } from './node-page.ts';
 import { hasSockets, placeIn } from './service.ts';
 import { isNodeHere } from './setup.ts';
 
-export const PLACES = ['queen', 'node', 'donor'] as const;
+export const PLACES = ['queen', 'node', 'worker'] as const;
 export type PlaceName = (typeof PLACES)[number];
 
 /** One that is stuck must not hold the page that asks for it. */
@@ -44,7 +44,7 @@ export type Places = (call: string, ask: PageAsk) => Promise<PageAnswer | undefi
 
 export function placesOf({ home, here, nodes = () => [] }: PlacesOptions): Places {
   const look = async (): Promise<Other[]> => {
-    const found = await Promise.all([here === 'queen' ? [] : soon(queenOf(home)), here === 'node' ? [] : soon(nodesOf(home, nodes())), here === 'donor' ? [] : soon(donorOf(home))]);
+    const found = await Promise.all([here === 'queen' ? [] : soon(queenOf(home)), here === 'node' ? [] : soon(nodesOf(home, nodes())), here === 'worker' ? [] : soon(workerOf(home))]);
     return found.flat();
   };
   return async (call, ask) => {
@@ -66,13 +66,13 @@ async function queenOf(home: string): Promise<Other[]> {
   return [{ name: 'queen', url, way: async () => `${url}/#${(await ticketFor(socket)).ticket}` }];
 }
 
-async function donorOf(home: string): Promise<Other[]> {
+async function workerOf(home: string): Promise<Other[]> {
   if (!hasSockets()) return [];
-  const { socket } = placeIn(home, 'donor');
-  const there = await askControl<DonorHello>(socket, 'hello');
+  const { socket } = placeIn(home, 'worker');
+  const there = await askControl<WorkerHello>(socket, 'hello');
   if (there === null || !('url' in there.page)) return [];
   const { url } = there.page;
-  return [{ name: 'donor', url, way: async () => `${url}/#${(await askControl<{ ticket: string }>(socket, 'ticket'))?.ticket ?? ''}` }];
+  return [{ name: 'worker', url, way: async () => `${url}/#${(await askControl<{ ticket: string }>(socket, 'ticket'))?.ticket ?? ''}` }];
 }
 
 /** That of the node of this machine, let in; and those of the others it works through, which ask for their password. */

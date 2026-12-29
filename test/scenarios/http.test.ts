@@ -57,7 +57,7 @@ function expectClean(outcome: ScenarioOutcome): void {
 describe('plain scenarios over real HTTP on 127.0.0.1, on a faulty network', () => {
   it.each(SEEDS)('an agent job ends done, with its file, and every invariant holds (seed %i)', async (seed) => {
     const seen: Seen = {};
-    const outcome = await runScenario({ seed, http: true, donors: 2, script: SUMMARY, queen: plainQueen(SUMMARISE, 'summary.md', seen) });
+    const outcome = await runScenario({ seed, http: true, workers: 2, script: SUMMARY, queen: plainQueen(SUMMARISE, 'summary.md', seen) });
     expectClean(outcome);
     expect(seen).toEqual({ status: 'done', message: 'Summary written.', file: 'the summary\n' });
     expect(outcome.world.transport.log.some((crossing) => crossing.faults.length > 0)).toBe(true);
@@ -65,7 +65,7 @@ describe('plain scenarios over real HTTP on 127.0.0.1, on a faulty network', () 
 
   it.each(SEEDS)('a command job ends done, with its file, and every invariant holds (seed %i)', async (seed) => {
     const seen: Seen = {};
-    const outcome = await runScenario({ seed, http: true, donors: 2, script: SHADERS, queen: plainQueen(BUILD, 'shaders.pak', seen, []) });
+    const outcome = await runScenario({ seed, http: true, workers: 2, script: SHADERS, queen: plainQueen(BUILD, 'shaders.pak', seen, []) });
     expectClean(outcome);
     expect(seen).toEqual({ status: 'done', message: 'built 2 shaders', file: 'packed shaders' });
   });
@@ -76,7 +76,7 @@ describe('plain scenarios over real HTTP on 127.0.0.1, on a faulty network', () 
     const outcome = await runScenario({
       seed: 1,
       http: true,
-      donors: 1,
+      workers: 1,
       script: LONG,
       queen: async ({ bridge }) => {
         const { job_id } = await bridge.start({ run: BUILD, needs: { max_wall_s: 7_000 } });
@@ -87,7 +87,7 @@ describe('plain scenarios over real HTTP on 127.0.0.1, on a faulty network', () 
     });
     expectClean(outcome);
     expect(message).toBe('built 2 shaders');
-    // One session each for the bridge and the donor would end after an hour: both renewed.
+    // One session each for the bridge and the worker would end after an hour: both renewed.
     expect(outcome.world.server!.opened).toBeGreaterThanOrEqual(4);
   });
 });

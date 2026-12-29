@@ -134,7 +134,7 @@ const LOCK_POLL_MS = 5;
 
 /**
  * A journal in a directory of its own: `state.json`, replaced whole on each write, and `blobs/`,
- * one file per hash. Readable by the owner only: the envelopes say what the project asked for.
+ * one file per hash. Readable by the owner only: the envelopes say what the queen asked for.
  */
 export class DirJournal implements Journal {
   readonly dir: string;

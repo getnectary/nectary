@@ -86,7 +86,7 @@ export interface CommandIo {
   clock: Clock;
   /** Where relative paths start. */
   cwd: string;
-  /** The bridge's directory and the file of the project's key: never passed to a job. */
+  /** The bridge's directory and the file of the queen's key: never passed to a job. */
   own?: string[];
   out(data: string | Uint8Array): void;
   err(text: string): void;
@@ -108,7 +108,7 @@ export interface Face {
   ended(done: boolean, words: string): string;
   /** Why a command was refused, and under it what else the refusal said. */
   refused(words: string): string;
-  /** A donor and all that is known of it. */
+  /** A worker and all that is known of it. */
   worker(worker: WorkerView): string;
   /** A time mark, a size, what another wrote: beside the point of the line. */
   dim(text: string): string;
@@ -190,7 +190,7 @@ export async function runCommand(bridge: BridgeCalls, words: string[], flags: Co
         if (!json) io.err(joinedWords(listed.joined));
         if (!json) io.err((listed.asking ?? []).map((one) => `asks to work for you: worker ${oneLine(one.key)}${one.online ? '' : ', offline now'}. If it is the key that machine printed: ${oneLine(one.accept)}\n`).join(''));
         return show(listed, (value) =>
-          io.face !== undefined ? value.workers.map((worker) => io.face!.worker(worker)).join('\n') : value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.donor_said === undefined ? '' : `  the worker says: ${oneLine(worker.donor_said)}\n`}`).join(''),
+          io.face !== undefined ? value.workers.map((worker) => io.face!.worker(worker)).join('\n') : value.workers.map((worker) => `${oneLine(worker.summary)}\n${worker.worker_said === undefined ? '' : `  the worker says: ${oneLine(worker.worker_said)}\n`}`).join(''),
         );
       }
       case 'open': {
@@ -228,7 +228,7 @@ export async function runCommand(bridge: BridgeCalls, words: string[], flags: Co
  * Follows the job until it ends, printing each change of state and each new line of the work.
  * With `--json` that goes to stderr and stdout gets one answer at the end. A node that does not
  * answer is waited for: the job goes on without it, and so does this. A job carried on by a new
- * one (its donor vanished) is followed there.
+ * one (its worker vanished) is followed there.
  */
 async function follow(bridge: BridgeCalls, first: string, maxMs: number | null, json: boolean, io: CommandIo): Promise<number> {
   const from = io.clock.nowMs();
@@ -268,7 +268,7 @@ async function follow(bridge: BridgeCalls, first: string, maxMs: number | null, 
     away = false;
 
     // Another run prints from the start: its output is not a continuation of the last one's.
-    const run = `${jobId} ${view.attempts_used} ${view.donor ?? ''}`;
+    const run = `${jobId} ${view.attempts_used} ${view.worker ?? ''}`;
     if (run !== holder) output = new OutputLines();
     holder = run;
     // An ended job has printed all it will: what the last look did not have, and a line with no end.
@@ -317,7 +317,7 @@ function exitFor(state: JobState): number {
 }
 
 /**
- * Turns the tails a donor reports (the end of the output, cut at the front) into the lines not
+ * Turns the tails a worker reports (the end of the output, cut at the front) into the lines not
  * seen yet. Two tails are joined at their longest overlap; with none, output was missed between
  * them, and that is said rather than hidden.
  */
@@ -443,11 +443,11 @@ function viewWords(view: JobView, face?: Face): string {
 }
 
 /** What others wrote about the job, each named for who wrote it. */
-function saidWords(view: Pick<JobView, 'donor_said' | 'node_said'>, end: string, face?: Face): string {
+function saidWords(view: Pick<JobView, 'worker_said' | 'node_said'>, end: string, face?: Face): string {
   const dim = (text: string): string => face?.dim(text) ?? text;
-  const donor = view.donor_said === undefined ? '' : `  ${dim(`the worker says: ${oneLine(view.donor_said)}`)}${end}`;
+  const worker = view.worker_said === undefined ? '' : `  ${dim(`the worker says: ${oneLine(view.worker_said)}`)}${end}`;
   const node = view.node_said === undefined ? '' : `  ${dim(`the node says: ${oneLine(view.node_said)}`)}${end}`;
-  return `${donor}${node}`;
+  return `${worker}${node}`;
 }
 
 /** One line per job: which, how it is, and the last thing it printed. */

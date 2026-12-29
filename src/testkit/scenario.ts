@@ -1,4 +1,4 @@
-// The whole loop in one process: a node, N donors with fake runners, one bridge, and the faulty
+// The whole loop in one process: a node, N workers with fake runners, one bridge, and the faulty
 // network between them. A scenario runs a queen's script against the bridge while the virtual
 // clock moves, lets the system go quiet, and then checks the rules that must hold whatever the
 // seed: the invariants below.
@@ -12,12 +12,12 @@ import {
   type Job,
   type JobState,
   type KeyId,
-  type ProjectSecrets,
+  type QueenSecrets,
 } from '../protocol/index.ts';
-import { Bridge, HttpProjectLink, openJob } from '../bridge/index.ts';
-import { Donor, misfitReason, type Policy, type RunHandle, type Workspace, type Workspaces } from '../donor/index.ts';
-import { HttpNodeLink, NoReply, type NodeLink } from '../donor/index.ts';
-import type { ProjectLink } from '../bridge/index.ts';
+import { Bridge, HttpQueenLink, openJob } from '../bridge/index.ts';
+import { Worker, misfitReason, type Policy, type RunHandle, type Workspace, type Workspaces } from '../worker/index.ts';
+import { HttpNodeLink, NoReply, type NodeLink } from '../worker/index.ts';
+import type { QueenLink } from '../bridge/index.ts';
 import {
   MemoryStore,
   NodeServer,
@@ -32,7 +32,7 @@ import {
 } from '../node/index.ts';
 import { NodeHost, ScopedClock, wrapLink } from './hosting.ts';
 import { DirectLink } from './direct-link.ts';
-import { DirectProjectLink } from './project-link.ts';
+import { DirectQueenLink } from './queen-link.ts';
 import { Loopback } from './loopback.ts';
 import { FakeRunner, MemoryWorkspace, type FakeScript } from './fake-runner.ts';
 import { newKeyPair, T0, type TestKey } from './fixtures.ts';
@@ -42,30 +42,30 @@ import { VirtualClock } from './virtual-clock.ts';
 
 export type ScriptFor = FakeScript | ((job: Job, followup?: Followup) => FakeScript);
 
-export interface DonorSpec {
+export interface WorkerSpec {
   script?: ScriptFor;
   policy?: Partial<Policy>;
-  /** False for a donor the project does not accept: the bridge leaves it off every job. */
+  /** False for a worker the queen does not accept: the bridge leaves it off every job. */
   accepted?: boolean;
-  /** The donor's machine comes up this long after the scenario starts. */
+  /** The worker's machine comes up this long after the scenario starts. */
   startAfterMs?: number;
 }
 
 /**
- * The node acting in bad faith, at its edge: what it hands a donor or a bridge. Each hook gets
+ * The node acting in bad faith, at its edge: what it hands a worker or a bridge. Each hook gets
  * the honest answer and returns what is sent instead.
  */
 export interface Tampering {
-  claim?: (donor: number, reply: ClaimReply, world: World) => ClaimReply;
+  claim?: (worker: number, reply: ClaimReply, world: World) => ClaimReply;
   results?: (jobId: string, envelopes: Envelope[], world: World) => Envelope[];
   blob?: (sha256: string, bytes: Uint8Array, world: World) => Uint8Array;
 }
 
 export interface ScenarioSpec {
   seed: number;
-  /** How many donors, all alike, or one spec each. */
-  donors: number | DonorSpec[];
-  /** What a donor's runner does when its own spec says nothing. */
+  /** How many workers, all alike, or one spec each. */
+  workers: number | WorkerSpec[];
+  /** What a worker's runner does when its own spec says nothing. */
   script: ScriptFor;
   faults?: FaultRates;
   node?: Partial<LeaseOptions>;
@@ -76,26 +76,26 @@ export interface ScenarioSpec {
   maxQueenMs?: number;
   /** Virtual time the system may take to go quiet once the queen is done. */
   settleMs?: number;
-  /** Bridge and donors reach the node over real HTTP on 127.0.0.1, sessions and all. */
+  /** Bridge and workers reach the node over real HTTP on 127.0.0.1, sessions and all. */
   http?: boolean;
   /** The node's store: in memory (default), or SQLite in memory, for the same SQL as on disk. */
   store?: 'memory' | 'sqlite';
 }
 
-export interface ScenarioDonor {
+export interface ScenarioWorker {
   index: number;
   key: TestKey;
-  donor: Donor;
+  worker: Worker;
   runner: RecordingRunner;
   workspaces: TrackedWorkspaces;
   policy: Policy;
   /** The machine's clock: killed when it vanishes. */
   scope: ScopedClock;
-  /** While true, the donor's calls get no reply and the node sees nothing. */
+  /** While true, the worker's calls get no reply and the node sees nothing. */
   cut: boolean;
   /** The machine is gone for good: nothing it keeps counts against it. */
   vanished: boolean;
-  /** Every claim answer the node gave this donor, honest, in order. */
+  /** Every claim answer the node gave this worker, honest, in order. */
   leases: ClaimAnswer[];
 }
 
@@ -105,9 +105,9 @@ export interface World {
   store: Recording;
   host: NodeHost;
   transport: Transport;
-  project: TestKey;
+  queen: TestKey;
   bridge: Bridge;
-  donors: ScenarioDonor[];
+  workers: ScenarioWorker[];
   /** Every job the bridge sent to the node, as it signed it. */
   signed: Map<string, Job>;
   /** Keys a hostile party may sign with: in no one's accepted list. */
@@ -129,12 +129,12 @@ export interface ScenarioOutcome {
 const STEP_MS = 5_000;
 const DEFAULT_MAX_QUEEN_MS = 6 * 3_600_000;
 const DEFAULT_SETTLE_MS = 10 * 60_000;
-/** Once the donors stop, what is left (late copies, long polls) has this long to end. */
+/** Once the workers stop, what is left (late copies, long polls) has this long to end. */
 const DRAIN_MS = 2 * 3_600_000;
 
-export function scenarioPolicy(project: KeyId, overrides: Partial<Policy> = {}): Policy {
+export function scenarioPolicy(queen: KeyId, overrides: Partial<Policy> = {}): Policy {
   return {
-    projects: { [project]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
+    queens: { [queen]: { kinds: ['agent', 'command'], sandboxes: ['docker'] } },
     adapters: ['fake'],
     agent_images: { fake: ['fake-agent'] },
     images: [],
@@ -148,7 +148,7 @@ export function scenarioPolicy(project: KeyId, overrides: Partial<Policy> = {}):
   };
 }
 
-/** Builds the world for a spec: nothing runs until `runScenario` starts the donors. */
+/** Builds the world for a spec: nothing runs until `runScenario` starts the workers. */
 export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null): World {
   // Separate streams, so adding a fault draw never changes a key or a job_id.
   const keys = new SeededRandom(spec.seed * 8 + 1);
@@ -156,36 +156,36 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
   const store: Recording = spec.store === 'sqlite' ? new RecordingSqliteStore(':memory:') : new RecordingStore();
   const host = new NodeHost(store, clock, (restart) => new SeededRandom(spec.seed * 8 + 2 + restart * 7_919), spec.node);
   const transport = new Transport(clock, spec.seed * 8 + 3, spec.faults ?? SOME_FAULTS);
-  const project = newKeyPair(keys);
+  const queen = newKeyPair(keys);
   const stranger = newKeyPair(keys);
-  const specs: DonorSpec[] = typeof spec.donors === 'number' ? Array.from({ length: spec.donors }, () => ({})) : spec.donors;
+  const specs: WorkerSpec[] = typeof spec.workers === 'number' ? Array.from({ length: spec.workers }, () => ({})) : spec.workers;
   const tamper = spec.tamper ?? {};
   // Filled in below; the hooks read it only once the scenario runs.
   const world = {} as World;
 
-  const donors = specs.map((donorSpec, index): ScenarioDonor => {
+  const workers = specs.map((workerSpec, index): ScenarioWorker => {
     const key = newKeyPair(keys);
-    const policy = scenarioPolicy(project.id, donorSpec.policy);
+    const policy = scenarioPolicy(queen.id, workerSpec.policy);
     const scope = new ScopedClock(clock);
-    const runner = new RecordingRunner(scope, donorSpec.script ?? spec.script);
+    const runner = new RecordingRunner(scope, workerSpec.script ?? spec.script);
     const workspaces = new TrackedWorkspaces();
     const direct: NodeLink =
       loopback === null ? new DirectLink(host.facade(), store, key.id) : new HttpNodeLink({ url: loopback.url, key, fetch: loopback.fetch });
-    const entry = { index, key, runner, workspaces, policy, scope, cut: false, vanished: false, leases: [] as ClaimAnswer[] } as ScenarioDonor;
+    const entry = { index, key, runner, workspaces, policy, scope, cut: false, vanished: false, leases: [] as ClaimAnswer[] } as ScenarioWorker;
     const nodeSide = wrapLink<NodeLink>(direct, async (method, _args, call) => {
-      if (entry.cut) throw new NoReply('the donor is cut off');
+      if (entry.cut) throw new NoReply('the worker is cut off');
       const reply = await host.call(call);
       // Cut off while the node held the call: what it answered then went nowhere.
-      if (entry.cut) throw new NoReply('the donor is cut off');
+      if (entry.cut) throw new NoReply('the worker is cut off');
       if (method !== 'claim') return reply;
       const honest = reply as ClaimReply;
       if (honest.lease !== null) entry.leases.push(honest.lease);
       return tamper.claim?.(index, honest, world) ?? honest;
     });
-    entry.donor = new Donor({
+    entry.worker = new Worker({
       key,
       box: key.box,
-      link: transport.donor(nodeSide, `donor ${index}`),
+      link: transport.worker(nodeSide, `worker ${index}`),
       runner,
       workspaces,
       policy,
@@ -196,22 +196,22 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
   });
 
   const signed = new Map<string, Job>();
-  const projectLink: ProjectLink =
+  const queenLink: QueenLink =
     loopback === null
-      ? new DirectProjectLink(host.facade(), project.id)
-      : new HttpProjectLink({ url: loopback.url, key: project, fetch: loopback.fetch });
-  const projectSide = wrapLink<ProjectLink>(projectLink, async (method, args, call) => {
-    if (method === 'submit') recordSigned(args[0] as Envelope, signed, project.secrets);
+      ? new DirectQueenLink(host.facade(), queen.id)
+      : new HttpQueenLink({ url: loopback.url, key: queen, fetch: loopback.fetch });
+  const queenSide = wrapLink<QueenLink>(queenLink, async (method, args, call) => {
+    if (method === 'submit') recordSigned(args[0] as Envelope, signed, queen.secrets);
     const reply = await host.call(call);
     if (method === 'results' && tamper.results !== undefined) return tamper.results(args[0] as string, reply as Envelope[], world);
     if (method === 'getBlob' && tamper.blob !== undefined) return tamper.blob(args[0] as string, reply as Uint8Array, world);
     return reply;
   });
   const bridge = new Bridge({
-    key: project,
-    secrets: project.secrets,
-    link: transport.project(projectSide),
-    donors: donors.filter((_, index) => specs[index]!.accepted !== false).map((donor) => donor.key.id),
+    key: queen,
+    secrets: queen.secrets,
+    link: transport.queen(queenSide),
+    workers: workers.filter((_, index) => specs[index]!.accepted !== false).map((worker) => worker.key.id),
     clock,
     random: new SeededRandom(spec.seed * 8 + 5),
   });
@@ -221,9 +221,9 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
     store,
     host,
     transport,
-    project,
+    queen,
     bridge,
-    donors,
+    workers,
     signed,
     stranger,
     random: new SeededRandom(spec.seed * 8 + 6),
@@ -234,7 +234,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
       node: host.facade(),
       clock,
       random: new SeededRandom(spec.seed * 8 + 7),
-      admitted: { projects: [project.id], donors: donors.map((donor) => donor.key.id) },
+      admitted: { queens: [queen.id], workers: workers.map((worker) => worker.key.id) },
     });
     server.answersAt(loopback.url);
     loopback.target = server;
@@ -245,7 +245,7 @@ export function buildWorld(spec: ScenarioSpec, loopback: Loopback | null = null)
 }
 
 /**
- * Runs the queen with the clock moving, then lets the donors finish what they hold, stops them,
+ * Runs the queen with the clock moving, then lets the workers finish what they hold, stops them,
  * lets every timer left run out, and checks the invariants.
  */
 export async function runScenario(spec: ScenarioSpec): Promise<ScenarioOutcome> {
@@ -260,11 +260,11 @@ export async function runScenario(spec: ScenarioSpec): Promise<ScenarioOutcome> 
 
 async function run(spec: ScenarioSpec, world: World): Promise<ScenarioOutcome> {
   const { clock } = world;
-  const specs = typeof spec.donors === 'number' ? [] : spec.donors;
-  for (const entry of world.donors) {
+  const specs = typeof spec.workers === 'number' ? [] : spec.workers;
+  for (const entry of world.workers) {
     const after = specs[entry.index]?.startAfterMs ?? 0;
-    if (after > 0) clock.after(after, () => entry.donor.start());
-    else entry.donor.start();
+    if (after > 0) clock.after(after, () => entry.worker.start());
+    else entry.worker.start();
   }
 
   let queenDone = false;
@@ -286,13 +286,13 @@ async function run(spec: ScenarioSpec, world: World): Promise<ScenarioOutcome> {
 
   const settleUntil = clock.nowMs() + (spec.settleMs ?? DEFAULT_SETTLE_MS);
   const quiet = () =>
-    world.donors.every(({ donor, workspaces, vanished }) => vanished || (donor.holdings().length === 0 && workspaces.live().length === 0));
+    world.workers.every(({ worker, workspaces, vanished }) => vanished || (worker.holdings().length === 0 && workspaces.live().length === 0));
   while (!quiet() && clock.nowMs() < settleUntil) await clock.advanceAsync(STEP_MS);
 
-  // Invariant 7 is read here, while the donors still run: what they keep now they keep for good.
+  // Invariant 7 is read here, while the workers still run: what they keep now they keep for good.
   violations.push(...keptWorkspaces(world));
 
-  for (const { donor } of world.donors) donor.stop();
+  for (const { worker } of world.workers) worker.stop();
   const drainUntil = clock.nowMs() + DRAIN_MS;
   while (clock.pending > 0 && clock.nowMs() < drainUntil) await clock.advanceAsync(STEP_MS);
   if (clock.pending > 0) violations.push(`${clock.pending} timer(s) still pending after the drain`);
@@ -311,8 +311,8 @@ export function checkInvariants(world: World): string[] {
   // 1. Every job is in a settled state.
   for (const job of jobs) if (!isSettled(job.state)) out.push(`1: job ${short(job.job_id)} is left ${job.state}`);
 
-  // 2. No job has two accepted results for the same seq. A refusal is a donor declining, not a
-  // result of the work, so another donor answering after it does not count.
+  // 2. No job has two accepted results for the same seq. A refusal is a worker declining, not a
+  // result of the work, so another worker answering after it does not count.
   const bySeq = new Map<string, ResultRecord[]>();
   for (const result of world.store.accepted) {
     if (result.status === 'refused') continue;
@@ -335,10 +335,10 @@ export function checkInvariants(world: World): string[] {
 
   // 4. Every accepted result verifies and matches its job's sha256.
   for (const result of world.store.accepted) {
-    const job = jobs.find((candidate) => candidate.project === result.project && candidate.job_id === result.job_id);
+    const job = jobs.find((candidate) => candidate.queen === result.queen && candidate.job_id === result.job_id);
     try {
       const opened = readResult(result.envelope);
-      if (opened.key !== result.donor) out.push(`4: a result of ${short(result.job_id)} is signed by another key than its lease holder`);
+      if (opened.key !== result.worker) out.push(`4: a result of ${short(result.job_id)} is signed by another key than its lease holder`);
       if (job === undefined || opened.view.job_id !== job.job_id || opened.view.job_sha256 !== job.sha256) {
         out.push(`4: a result of ${short(result.job_id)} does not match its job`);
       }
@@ -347,20 +347,20 @@ export function checkInvariants(world: World): string[] {
     }
   }
 
-  for (const [index, { runner, policy }] of world.donors.entries()) {
-    // 5. No donor ran a job it should have refused: one its project did not sign as it is, or one
+  for (const [index, { runner, policy }] of world.workers.entries()) {
+    // 5. No worker ran a job it should have refused: one its queen did not sign as it is, or one
     // its own policy does not allow.
     for (const { job } of runner.started) {
       const signed = world.signed.get(job.job_id);
-      if (signed === undefined || !isDeepStrictEqual(signed, job)) out.push(`5: donor ${index} ran ${short(job.job_id)}, which its project did not sign`);
+      if (signed === undefined || !isDeepStrictEqual(signed, job)) out.push(`5: worker ${index} ran ${short(job.job_id)}, which its queen did not sign`);
       const reason = misfitReason(job, policy);
-      if (reason !== null) out.push(`5: donor ${index} ran ${short(job.job_id)} against its policy (${reason})`);
+      if (reason !== null) out.push(`5: worker ${index} ran ${short(job.job_id)} against its policy (${reason})`);
     }
-    // 6. No donor started the same job twice: each (job, seq) runs once.
+    // 6. No worker started the same job twice: each (job, seq) runs once.
     const seen = new Set<string>();
     for (const run of runner.runs) {
       const id = `${run.job_id}/${run.seq}`;
-      if (seen.has(id)) out.push(`6: donor ${index} started ${short(id)} twice`);
+      if (seen.has(id)) out.push(`6: worker ${index} started ${short(id)} twice`);
       seen.add(id);
     }
   }
@@ -370,11 +370,11 @@ export function checkInvariants(world: World): string[] {
 /** Invariant 7: no workspace is kept for a job that is closed, cancelled, or whose lease ended. */
 export function keptWorkspaces(world: World): string[] {
   const out: string[] = [];
-  for (const { index, key, workspaces, vanished } of world.donors) {
+  for (const { index, key, workspaces, vanished } of world.workers) {
     if (vanished) continue;
     for (const jobId of workspaces.live()) {
       const job = allJobs(world).find((candidate) => candidate.job_id === jobId);
-      const leases = job === undefined ? [] : world.store.listLeases(job.project, jobId).filter((lease) => lease.donor === key.id);
+      const leases = job === undefined ? [] : world.store.listLeases(job.queen, jobId).filter((lease) => lease.worker === key.id);
       const why =
         job === undefined
           ? 'unknown to the node'
@@ -383,14 +383,14 @@ export function keptWorkspaces(world: World): string[] {
             : leases.every((lease) => lease.status === 'ended')
               ? 'its lease ended'
               : null;
-      if (why !== null) out.push(`7: donor ${index} keeps the workspace of ${short(jobId)} (${why})`);
+      if (why !== null) out.push(`7: worker ${index} keeps the workspace of ${short(jobId)} (${why})`);
     }
   }
   return out;
 }
 
 function allJobs(world: World): JobRecord[] {
-  return world.store.listProjects().flatMap((project) => world.store.listJobs(project));
+  return world.store.listQueens().flatMap((queen) => world.store.listJobs(queen));
 }
 
 function short(id: string): string {
@@ -429,7 +429,7 @@ function recording<Base extends StoreClass>(base: Base) {
     }
 
     override putResult(result: ResultRecord): ResultRecord {
-      const known = this.listResults(result.project, result.job_id).some(
+      const known = this.listResults(result.queen, result.job_id).some(
         (other) => other.lease_id === result.lease_id && other.seq === result.seq,
       );
       const stored = super.putResult(result);
@@ -476,12 +476,12 @@ export class TrackedWorkspaces implements Workspaces {
 }
 
 /** Keeps each job the bridge signed as it heads for the node. */
-function recordSigned(job: Envelope, signed: Map<string, Job>, secrets: ProjectSecrets): void {
+function recordSigned(job: Envelope, signed: Map<string, Job>, secrets: QueenSecrets): void {
   try {
     const { job: payload } = openJob(job, secrets);
     signed.set(payload.job_id, structuredClone(payload));
   } catch {
-    // Not the bridge's own: the node refuses it, and it is nothing a donor may run.
+    // Not the bridge's own: the node refuses it, and it is nothing a worker may run.
   }
 }
 
@@ -504,27 +504,27 @@ export async function until(world: World, what: string, ready: () => boolean, ma
 
 /** The job as the node stores it: for a script to see what the queen cannot. */
 export function jobRecord(world: World, jobId: string): JobRecord {
-  const job = world.store.getJob(world.project.id, jobId);
+  const job = world.store.getJob(world.queen.id, jobId);
   if (job === null) throw new Error(`the node has no job ${jobId}`);
   return job;
 }
 
-/** The donor with an `active` or `idle` lease on the job, if any. */
-export function holderOf(world: World, jobId: string): ScenarioDonor | null {
-  const lease = world.store.listLeases(world.project.id, jobId).find((candidate) => candidate.status !== 'ended');
-  return lease === undefined ? null : (world.donors.find((entry) => entry.key.id === lease.donor) ?? null);
+/** The worker with an `active` or `idle` lease on the job, if any. */
+export function holderOf(world: World, jobId: string): ScenarioWorker | null {
+  const lease = world.store.listLeases(world.queen.id, jobId).find((candidate) => candidate.status !== 'ended');
+  return lease === undefined ? null : (world.workers.find((entry) => entry.key.id === lease.worker) ?? null);
 }
 
-/** The donor's machine dies: its timers stop, its work with them, and it never calls again. */
-export function vanish(entry: ScenarioDonor): void {
+/** The worker's machine dies: its timers stop, its work with them, and it never calls again. */
+export function vanish(entry: ScenarioWorker): void {
   entry.vanished = true;
   entry.cut = true;
-  entry.donor.stop();
+  entry.worker.stop();
   entry.scope.kill();
 }
 
-/** The donor loses the network for `ms`, then finds it again. Its work goes on meanwhile. */
-export async function cutOff(world: World, entry: ScenarioDonor, ms: number): Promise<void> {
+/** The worker loses the network for `ms`, then finds it again. Its work goes on meanwhile. */
+export async function cutOff(world: World, entry: ScenarioWorker, ms: number): Promise<void> {
   entry.cut = true;
   await sleep(world, ms);
   entry.cut = false;

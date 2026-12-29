@@ -23,7 +23,7 @@ export interface TurnedAway {
   times: number;
   /** When it was taken out, for one that was let in before. */
   taken_out_ms?: number;
-  /** What it says it is called, and for a donor whom it says it is to work for: its own words, as it last said them. */
+  /** What it says it is called, and for a worker whom it says it is to work for: its own words, as it last said them. */
   called?: string;
   for?: string;
 }
@@ -100,7 +100,7 @@ export class Conduct {
       return;
     }
     if (this.turnedAway.size >= MAX_WAITING) {
-      // A donor that waits asks again and again; a flood of made-up keys asks once with each.
+      // A worker that waits asks again and again; a flood of made-up keys asks once with each.
       const [least] = [...this.turnedAway].sort(([, a], [, b]) => a.times - b.times || a.last_ms - b.last_ms);
       this.turnedAway.delete(least![0]);
     }
@@ -121,8 +121,8 @@ export class Conduct {
   }
 
   /** The keys let in from now on. */
-  admitted({ projects, donors }: Admitted): void {
-    const next = new Set([...projects.map((key) => nameOf('project', key)), ...donors.map((key) => nameOf('donor', key))]);
+  admitted({ queens, workers }: Admitted): void {
+    const next = new Set([...queens.map((key) => nameOf('queen', key)), ...workers.map((key) => nameOf('worker', key))]);
     for (const name of this.inside) if (!next.has(name)) this.takenOut.set(name, this.clock.nowMs());
     for (const name of this.calledAt.keys()) if (!next.has(name)) this.calledAt.delete(name);
     for (const name of next) {

@@ -11,5 +11,5 @@ nectary-work/
 .nectary/
 *.key
 
-# Machine-specific: written by scripts/local.ts with this machine's donor key id.
+# Machine-specific: written by scripts/local.ts with this machine's worker key id.
 .mcp.json

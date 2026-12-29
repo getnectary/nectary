@@ -1,8 +1,8 @@
-// What a scenario needs to treat a node or a donor as a machine: a clock that dies with it, a node
+// What a scenario needs to treat a node or a worker as a machine: a clock that dies with it, a node
 // that can go down and come back from its store, and a link that a test can cut or tamper with.
 
 import type { Clock, Random } from '../ports.ts';
-import { NoReply } from '../donor/index.ts';
+import { NoReply } from '../worker/index.ts';
 import { Node, type LeaseOptions, type Store } from '../node/index.ts';
 
 /**

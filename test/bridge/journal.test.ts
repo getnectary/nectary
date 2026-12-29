@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DirJournal, MemoryJournal, sealInput, type SavedState } from '../../src/bridge/index.ts';
 import { NectaryError, utf8 } from '../../src/protocol/index.ts';
-import { donorA, donorB, otherProject, project, SUMMARISE, world } from './world.ts';
+import { workerA, workerB, otherQueen, queen, SUMMARISE, world } from './world.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -19,7 +19,7 @@ function journalDir(): string {
 
 const NOTES = { path: 'notes.md', bytes: utf8('some notes\n') };
 // The journal and the node hold an input as it travels: sealed, under the hash of the sealed bytes.
-const NOTES_SEALED = sealInput(project.secrets, NOTES.bytes);
+const NOTES_SEALED = sealInput(queen.secrets, NOTES.bytes);
 const NOTES_SHA = NOTES_SEALED.ref.stored;
 
 async function codeOf(promise: Promise<unknown> | (() => unknown)): Promise<string> {
@@ -36,15 +36,15 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
   it('reads and checks the result of a job started before, and a repeated start gets the same job', async () => {
     const dir = journalDir();
     const w = world({ journal: new DirJournal(dir) });
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES], requestId: 'summary-1' });
     await w.clock.advanceAsync(120_000);
 
     const again = w.bridgeOver(new DirJournal(dir));
-    expect(await again.result(job_id)).toMatchObject({ status: 'done', message: 'Summary written.', donor: donorA.id });
+    expect(await again.result(job_id)).toMatchObject({ status: 'done', message: 'Summary written.', worker: workerA.id });
     expect((await again.getFile(job_id, 'summary.md')).bytes).toEqual(utf8('the summary\n'));
     expect(await again.start({ run: SUMMARISE, requestId: 'summary-1' })).toEqual({ job_id });
-    expect(w.store.listJobs(project.id)).toHaveLength(1);
+    expect(w.store.listJobs(queen.id)).toHaveLength(1);
   });
 
   it('keeps its state and the inputs it passed readable by the owner only', async () => {
@@ -64,28 +64,28 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     const lost = codeOf(w.bridge.start({ run: SUMMARISE, files: [NOTES], requestId: 'summary-1' }));
     await w.clock.advanceAsync(15 * 60_000);
     expect(await lost).toBe('unavailable');
-    expect(w.store.listJobs(project.id)).toHaveLength(0);
+    expect(w.store.listJobs(queen.id)).toHaveLength(0);
 
     w.link.reachable = true;
     const again = w.bridgeOver(new DirJournal(dir));
     const { job_id } = await again.start({ run: SUMMARISE, requestId: 'summary-1' });
-    expect(w.store.listJobs(project.id).map((job) => job.job_id)).toEqual([job_id]);
+    expect(w.store.listJobs(queen.id).map((job) => job.job_id)).toEqual([job_id]);
     // The inputs came from the journal: the second call named none.
     expect(w.jobOf(job_id).inputs).toEqual([{ kind: 'blob', sha256: NOTES_SEALED.sha256, size: NOTES.bytes.length, path: NOTES.path }]);
-    expect(w.store.getBlob(project.id, NOTES_SHA)).toEqual(NOTES_SEALED.sealed);
+    expect(w.store.getBlob(queen.id, NOTES_SHA)).toEqual(NOTES_SEALED.sealed);
   });
 
-  it('carries on a follow-up sent before the restart whose donor was lost after it', async () => {
+  it('carries on a follow-up sent before the restart whose worker was lost after it', async () => {
     const journal = new MemoryJournal();
     const w = world({ journal });
-    const a = w.donor(donorA);
+    const a = w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE, files: [NOTES] });
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
-    a.donor.stop();
+    a.worker.stop();
     a.link.reachable = false;
     expect(await w.bridge.send(job_id, 'Add a title.')).toEqual({ job_id, seq: 1, restarted: false });
     await w.clock.advanceAsync(120_000);
-    expect(w.store.getJob(project.id, job_id)?.state).toBe('lost');
+    expect(w.store.getJob(queen.id, job_id)?.state).toBe('lost');
 
     const again = w.bridgeOver(journal);
     const view = await again.status(job_id);
@@ -95,10 +95,10 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     // A third bridge knows the restart was made: the same send gets the same new job.
     const third = w.bridgeOver(journal);
     expect(await third.send(job_id, 'Add a title.')).toEqual({ job_id: view.restarted_as, seq: 0, restarted: true });
-    expect(w.store.listJobs(project.id)).toHaveLength(2);
-    w.donor(donorB);
+    expect(w.store.listJobs(queen.id)).toHaveLength(2);
+    w.worker(workerB);
     expect((await w.during(third.wait(view.restarted_as!, 300_000), 300_000)).state).toBe('done');
-    expect((await third.result(view.restarted_as!)).donor).toBe(donorB.id);
+    expect((await third.result(view.restarted_as!)).worker).toBe(workerB.id);
   });
 
   it('close forgets the job and the bytes of inputs no other job uses', async () => {
@@ -120,7 +120,7 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
   it('reads write nothing: only starts, follow-ups, restarts and closes change the journal', async () => {
     const journal = new MemoryJournal();
     const w = world({ journal });
-    w.donor(donorA);
+    w.worker(workerA);
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
     const writes = journal.writes;
     await w.during(w.bridge.wait(job_id, 120_000), 120_000);
@@ -133,11 +133,11 @@ describe('bridge journal: a bridge rebuilt from its directory', () => {
     expect(journal.writes).toBe(writes + 1);
   });
 
-  it('refuses a journal that holds another project\'s jobs, and leaves aside an envelope that no longer verifies', async () => {
+  it('refuses a journal that holds another queen\'s jobs, and leaves aside an envelope that no longer verifies', async () => {
     const journal = new MemoryJournal();
     const w = world({ journal });
     const { job_id } = await w.bridge.start({ run: SUMMARISE });
-    expect(await codeOf(() => w.bridgeOver(journal, otherProject))).toBe('bad_request');
+    expect(await codeOf(() => w.bridgeOver(journal, otherQueen))).toBe('bad_request');
 
     const tampered = journal.read()!;
     const envelope = tampered.jobs[0]!.envelope;
@@ -162,8 +162,8 @@ describe('bridge journal: two bridges on one directory', () => {
   it('keeps the jobs of both through interleaved starts and follow-ups, and each reads the other\'s results', async () => {
     const dir = journalDir();
     const w = world({ journal: new DirJournal(dir) });
-    w.donor(donorA);
-    w.donor(donorB);
+    w.worker(workerA);
+    w.worker(workerB);
     const other = w.bridgeOver(new DirJournal(dir));
     const one = await w.bridge.start({ run: SUMMARISE, files: [NOTES], requestId: 'one' });
     const two = await other.start({ run: SUMMARISE, files: [NOTES], requestId: 'two' });
@@ -182,15 +182,15 @@ describe('bridge journal: two bridges on one directory', () => {
     const third = w.bridgeOver(new DirJournal(dir));
     expect(await third.start({ run: SUMMARISE, requestId: 'two' })).toEqual(two);
     expect(await w.bridge.start({ run: SUMMARISE, requestId: 'three' })).toEqual(three);
-    expect(w.store.listJobs(project.id)).toHaveLength(3);
+    expect(w.store.listJobs(queen.id)).toHaveLength(3);
   });
 
   it('a close by one keeps the input bytes a job of the other still uses', async () => {
     const dir = journalDir();
     const w = world({ journal: new DirJournal(dir) });
     const other = w.bridgeOver(new DirJournal(dir));
-    w.donor(donorA);
-    w.donor(donorB);
+    w.worker(workerA);
+    w.worker(workerB);
     const one = await w.bridge.start({ run: SUMMARISE, files: [NOTES] });
     const two = await other.start({ run: SUMMARISE, files: [NOTES] });
     await w.clock.advanceAsync(120_000);

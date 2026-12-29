@@ -58,8 +58,8 @@ export class QueenConsole implements ConsoleScreen {
     this.size = size;
     const made = this.lineFor === null ? undefined : this.invited.get(this.lineFor);
     const now = this.reader.now();
-    const project = now.projects.find(({ dir }) => dir === this.lineFor)?.name ?? '';
-    return queenLines({ ui: this.ui, now, job: this.job, line: made?.line == null ? null : { ...made.line, project } }, size, this.depth);
+    const queen = now.queens.find(({ dir }) => dir === this.lineFor)?.name ?? '';
+    return queenLines({ ui: this.ui, now, job: this.job, line: made?.line == null ? null : { ...made.line, queen } }, size, this.depth);
   }
 
   key(key: Key): void {

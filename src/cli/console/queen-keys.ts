@@ -21,7 +21,7 @@ export interface Ui {
   asking: JobRef | null;
   /** How many lines from the end, in what a job printed. */
   back: number;
-  /** The project a worker is invited for. */
+  /** The queen a worker is invited for. */
   whom: number;
   said: { text: string; style?: Style } | null;
 }
@@ -32,9 +32,9 @@ export type Act = { do: 'quit' } | { do: 'open'; job: JobRef } | { do: 'stop'; j
 
 export const sameJob = (one: JobRef | null, other: JobRef | null): boolean => one !== null && other !== null && one.dir === other.dir && one.id === other.id;
 
-/** The jobs as they are listed: those that wait or run of every project, and then those that ended. */
-export const rowsOf = ({ projects }: QueenNow): Array<{ ref: JobRef; row: JobRow; project: string }> =>
-  (['open', 'ended'] as const).flatMap((which) => projects.flatMap(({ dir, name, [which]: rows }) => rows.map((row) => ({ ref: { dir, id: row.id }, row, project: name }))));
+/** The jobs as they are listed: those that wait or run of every queen, and then those that ended. */
+export const rowsOf = ({ queens }: QueenNow): Array<{ ref: JobRef; row: JobRow; queen: string }> =>
+  (['open', 'ended'] as const).flatMap((which) => queens.flatMap(({ dir, name, [which]: rows }) => rows.map((row) => ({ ref: { dir, id: row.id }, row, queen: name }))));
 
 /** Where the choice is now: the first, until somebody chose, or when the one chosen is no more. */
 export function pickedAt(ui: Ui, now: QueenNow): number {
@@ -42,7 +42,7 @@ export function pickedAt(ui: Ui, now: QueenNow): number {
   return Math.max(0, at);
 }
 
-export const invitable = ({ projects }: QueenNow): QueenNow['projects'] => projects.filter(({ node }) => node !== undefined);
+export const invitable = ({ queens }: QueenNow): QueenNow['queens'] => queens.filter(({ node }) => node !== undefined);
 
 const PAGE = 10;
 

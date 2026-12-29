@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // `nectary <command>`: every piece of Nectary under one name. `node`, `worker` and `image` keep their
 // files under ~/.nectary and remember the flags they were last started with, so that after the first time the bare
-// command is enough. `bridge` and `jobs` belong to a project and keep theirs in its own `.nectary`.
+// command is enough. `bridge` and `jobs` belong to a queen and keep theirs in its own `.nectary`.
 //
 // It only works out the flags: each command is the one of its own file here, which still runs by
 // itself with nothing remembered.
@@ -12,16 +12,17 @@ import { join, resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { fingerprint, isKeyId, type KeyId } from '../protocol/index.ts';
 import { systemRandom } from '../runtime/index.ts';
-import { asDonor, fail, flagRows, loadKey, orFail, withWorker, writeJson } from './common.ts';
-import { DONOR_WORDS, donorWord, lendFromNow, type DonorWord } from './donor-service.ts';
+import { bothWords, fail, flagRows, loadKey, oneWord, orFail, writeJson } from './common.ts';
+import { lendFromNow, olderWords, WORKER_WORDS, workerWord, type WorkerWord } from './worker-service.ts';
 import { calledHere, installedCommand } from './install.ts';
 import { depthOn, done, helpWords, next, tell as say } from './look.ts';
 import { writeCode } from './invitation.ts';
 import type { NodeState } from './node-page.ts';
-import { DEFAULT_DIR } from './project-dir.ts';
+import { nowAt, olderWorker, takeUpHome } from './old-names.ts';
+import { DEFAULT_DIR } from './queen-dir.ts';
 import { hasService, queen, serviceOf } from './queen.ts';
 import { hasSockets, placeIn } from './service.ts';
-import { accept, allow, connect, firstPolicy, init, invite, isForQueen, joinNode, joinProject, nameIn, projectDirFor, secretNote, validity } from './setup.ts';
+import { accept, allow, connect, firstPolicy, init, invite, isForQueen, joinNode, joinQueen, nameIn, queenDirFor, secretNote, validity } from './setup.ts';
 
 const HELP = `Usage: nectary <command> [flags]
 
@@ -148,7 +149,7 @@ THE NODE
   node let-in <key>
             lets in one that asked with nectary connect, by its key in short
             or its name; with a whole key id, a worker that never asked, or a
-            queen with --project
+            queen with --queen
   node block <key id>
             takes it out at once: its sessions end and its jobs go to another
   node take-back <id>
@@ -156,19 +157,20 @@ THE NODE
 
 FILES
 node, worker and image keep their files in ~/.nectary/node and
-~/.nectary/donor (--home <dir> for another place than ~/.nectary) and take
-the flags of src/cli/node.ts, donor.ts and image.ts. Flags given once are
-remembered, in node.json and donor.json there: edit the file to take one out.
+~/.nectary/worker (--home <dir> for another place than ~/.nectary) and take
+the flags of src/cli/node.ts, worker.ts and image.ts. Flags given once are
+remembered, in node.json and worker.json there: edit the file to take one out.
 queen keeps the address of its page, its log and a list of the folders with a
 queen's key in ~/.nectary/queen. bridge and jobs use .nectary in this folder if
-it has one, else the one of join or init, in ~/.nectary/project.
+it has one, else the one of join or init, in ~/.nectary/queen-key.
 
 Two nodes on one machine, or a worker for two: NECTARY_HOME=<dir>, one for
 each; it is --home for every command, bridge and jobs too. Each node needs a
 --listen port of its own.
 
 The word before worker was donor. It is still understood: nectary donor, nectary
-invite donor and --donor do the same.
+invite donor and --donor do the same. The word before queen was project, in
+--project.
 
 OTHER MACHINES ON YOUR NETWORK
   nectary node --listen <address of this machine>:7443
@@ -191,16 +193,14 @@ function blocksOf(command: string): string[] {
   });
 }
 
-/** The help of one command. A node and a donor take flags of their own too, which are said where they are read. */
+/** The help of one command. A node and a worker take flags of their own too, which are said where they are read. */
 async function helpOf(command: string): Promise<string> {
-  const options = command === 'node' ? (await import('./node.ts')).OPTIONS : command === 'worker' ? (await import('./donor.ts')).OPTIONS : null;
-  // Its files are where they were before it was called a worker.
-  const kept = command === 'worker' ? 'donor' : command;
+  const options = command === 'node' ? (await import('./node.ts')).OPTIONS : command === 'worker' ? (await import('./worker.ts')).OPTIONS : null;
   return [
     `Usage: nectary ${command} ...`,
     '',
     ...blocksOf(command),
-    ...(options === null ? [] : ['', 'FLAGS', `Those given are remembered, in ~/.nectary/${kept}/${kept}.json. A file whose place`, 'nobody said is in that folder too, by the name it has here.', ...flagRows(options, 80)]),
+    ...(options === null ? [] : ['', 'FLAGS', `Those given are remembered, in ~/.nectary/${command}/${command}.json. A file whose place`, 'nobody said is in that folder too, by the name it has here.', ...flagRows(options, 80)]),
     '',
   ].join('\n');
 }
@@ -226,7 +226,7 @@ function settle(argv: string[], file: string, memory: Memory): Settled {
   const given = parse(argv, memory.options);
   for (const name of memory.paths) {
     const value = given[name];
-    if (typeof value === 'string' && value !== ':memory:') given[name] = resolve(value);
+    if (typeof value === 'string' && value !== ':memory:') given[name] = nowAt(resolve(value));
   }
   const before = recall(file, memory);
   const values = { ...before, ...given };
@@ -242,9 +242,9 @@ function settle(argv: string[], file: string, memory: Memory): Settled {
 
 function parse(argv: string[], options: Options): Record<string, Value> {
   // Without the defaults: a flag nobody gave is not one to remember.
-  const bare = Object.fromEntries(Object.entries(withWorker(options)).map(([name, { default: _default, ...option }]) => [name, option])) as Options;
+  const bare = Object.fromEntries(Object.entries(bothWords(options)).map(([name, { default: _default, ...option }]) => [name, option])) as Options;
   try {
-    return asDonor({ ...(parseArgs({ args: argv, options: bare, strict: true, allowPositionals: false }).values as Record<string, Value>) });
+    return oneWord({ ...(parseArgs({ args: argv, options: bare, strict: true, allowPositionals: false }).values as Record<string, Value>) });
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
@@ -283,17 +283,17 @@ function folder(home: string, name: string): string {
 }
 
 /** `alone`: started by `nectary worker start`, in no terminal. */
-async function donor(argv: string[], home: string, program: string, alone = false): Promise<void> {
-  const { main, OPTIONS, HOST_ADAPTERS } = await import('./donor.ts');
-  const dir = folder(home, 'donor');
-  const { values, file } = settle(argv, join(dir, 'donor.json'), {
+async function worker(argv: string[], home: string, program: string, alone = false): Promise<void> {
+  const { main, OPTIONS, HOST_ADAPTERS } = await import('./worker.ts');
+  const dir = folder(home, 'worker');
+  const { values, file } = settle(argv, join(dir, 'worker.json'), {
     options: OPTIONS,
     once: ['plain', 'runner', 'claim-every-ms', 'beat-every-ms'],
     paths: ['key', 'policy', 'work', 'runner', 'claude-env', 'claude-config-dir', 'kimi-env', 'codex-env', 'gemini-env', 'opencode-env', 'qwen-env'],
   });
   if (values.node === undefined) fail('--node <url> is required the first time: the node this worker works through. With the line of nectary invite worker there is nothing to say');
   const policy = String((values.policy ??= join(dir, 'policy.json')));
-  const key = String((values.key ??= join(dir, 'donor.key')));
+  const key = String((values.key ??= join(dir, 'worker.key')));
   values.work ??= join(dir, 'work');
   for (const cli of HOST_ADAPTERS) {
     // One that is there is meant: without it the CLI would work with its owner's own login.
@@ -312,7 +312,7 @@ async function donor(argv: string[], home: string, program: string, alone = fals
         '',
         `Set up in ${dir}; it works for nobody yet:`,
         `  1. give that key id to whoever runs ${String(values.node)}, and to the queens that are to send work here`,
-        `  2. name each queen in ${policy}, under "projects":`,
+        `  2. name each queen in ${policy}, under "queens":`,
         '       "<key id of the queen>": { "kinds": ["command"], "sandboxes": ["docker"] }',
         '     with "agent" in kinds and the CLI in "adapters", to let her use an agent; what a job may take of this machine is there too',
         '  3. nectary worker',
@@ -323,7 +323,7 @@ async function donor(argv: string[], home: string, program: string, alone = fals
     return;
   }
   const keepPage = (page: string): void => writeJson(file, { ...(JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>), page });
-  await main(toArgv(alone ? { ...values, plain: true } : values), hasSockets() ? { place: placeIn(home, 'donor'), program, alone, settings: file, keepPage } : undefined);
+  await main(toArgv(alone ? { ...values, plain: true } : values), hasSockets() ? { place: placeIn(home, 'worker'), program, alone, settings: file, keepPage } : undefined);
 }
 
 async function node(argv: string[], home: string): Promise<void> {
@@ -331,7 +331,7 @@ async function node(argv: string[], home: string): Promise<void> {
   const dir = folder(home, 'node');
   const { values } = settle(argv, join(dir, 'node.json'), {
     options: OPTIONS,
-    once: ['plain', 'admitted-every-ms', 'project', 'donor'],
+    once: ['plain', 'admitted-every-ms', 'queen', 'worker'],
     paths: ['store', 'admitted', 'own-key', 'tls-cert', 'tls-key', 'page-file'],
   });
   values.store ??= join(dir, 'node.db');
@@ -339,10 +339,10 @@ async function node(argv: string[], home: string): Promise<void> {
   values['own-key'] ??= join(dir, 'tls.key');
   values.page ??= pageBeside(String(values.listen ?? OPTIONS.listen.default));
   const admitted = String((values.admitted ??= join(dir, 'admitted.json')));
-  const { project: projects = [], donor: donors = [], ...rest } = values;
+  const { queen: queens = [], worker: workers = [], ...rest } = values;
   if (!existsSync(admitted)) {
-    writeFileSync(admitted, `${JSON.stringify({ projects, donors }, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-  } else if (values.project !== undefined || values.donor !== undefined) {
+    writeFileSync(admitted, `${JSON.stringify({ queens, workers }, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  } else if (values.queen !== undefined || values.worker !== undefined) {
     // Put in from here, a key its operator took out would come back at each start.
     fail(`the keys let in are in ${admitted}: add them there, a node that runs takes them up`);
   }
@@ -362,13 +362,14 @@ const TO_RUNNING = ['page', 'show', 'let-in', 'block', 'take-back', 'reset-passw
 async function runningNode([word, ...words]: string[], home: string): Promise<void> {
   const { values, positionals } = (() => {
     try {
-      const options = { project: { type: 'boolean' }, json: { type: 'boolean' } } as const;
-      return parseArgs({ args: words, options, strict: true, allowPositionals: true });
+      const options = bothWords({ queen: { type: 'boolean' }, json: { type: 'boolean' } });
+      const parsed = parseArgs({ args: words, options, strict: true, allowPositionals: true });
+      return { ...parsed, values: oneWord(parsed.values) };
     } catch (error) {
       return fail((error instanceof Error ? error.message : String(error)).replaceAll('\n', ' '));
     }
   })();
-  const { accessOf, callPage, stateLines, WORD } = await import('./node-page.ts');
+  const { accessOf, callPage, stateLines } = await import('./node-page.ts');
   const [given] = positionals;
   const key = (): KeyId => (positionals.length === 1 && isKeyId(given) ? given : fail(`nectary node ${word} takes one key id`));
   try {
@@ -380,12 +381,12 @@ async function runningNode([word, ...words]: string[], home: string): Promise<vo
       if (found.length !== 1) fail(found.length === 0 ? `nobody that asks to be let in has the key or the name ${given}: nectary node show lists who asks` : `${given} is more than one of those that ask: give the key, as nectary node show lists it`);
       const { key: asked, role, called } = found[0]!;
       await callPage(access, '/keys', { action: 'let_in', role, key: asked, ...(called === undefined ? {} : { name: called }) });
-      return say(done(`${WORD[role]} ${called === undefined ? '' : `${called}, `}${fingerprint(asked)} is let in`));
+      return say(done(`${role} ${called === undefined ? '' : `${called}, `}${fingerprint(asked)} is let in`));
     }
     if (word === 'let-in' || word === 'block') {
-      const role = values.project === true ? 'project' : 'donor';
+      const role = values.queen === true ? 'queen' : 'worker';
       const { changed } = (await callPage(access, '/keys', { action: word === 'let-in' ? 'let_in' : 'block', role, key: key() })) as { changed: boolean };
-      return say(done(`${WORD[role]} ${given} ${changed ? 'is' : 'was already'} ${word === 'let-in' ? 'let in' : 'out'}`));
+      return say(done(`${role} ${given} ${changed ? 'is' : 'was already'} ${word === 'let-in' ? 'let in' : 'out'}`));
     }
     if (word === 'take-back') {
       const { invitations } = (await callPage(access)) as NodeState;
@@ -446,8 +447,9 @@ async function run(argv: string[]): Promise<void> {
     return;
   }
   const program = realpathSync(process.argv[1]!);
-  if (command === 'bridge') return (await import('./bridge.ts')).main(inProject(words), serviceOf(defaultHome(), program));
-  if (command === 'jobs') return (await import('./jobs.ts')).main(words.length === 0 ? words : inProject(words), 'nectary jobs', serviceOf(defaultHome(), program));
+  if (command === 'bridge' || command === 'jobs') await takeUpHome(defaultHome());
+  if (command === 'bridge') return (await import('./bridge.ts')).main(inQueen(words), serviceOf(defaultHome(), program));
+  if (command === 'jobs') return (await import('./jobs.ts')).main(words.length === 0 ? words : inQueen(words), 'nectary jobs', serviceOf(defaultHome(), program));
   if (command === 'in-container') return inContainer(words, program);
   if (!['try', 'queen', 'top', 'node', 'worker', 'image', 'init', 'connect', 'invite', 'join', 'accept', 'allow'].includes(command)) fail(`no command ${typed}; nectary --help lists them`);
   if (words.includes('--help')) {
@@ -459,6 +461,11 @@ async function run(argv: string[]): Promise<void> {
     return (await import('./try.ts')).tryIt({ program, contained: null });
   }
   const { home, rest } = takeHome(words);
+  await takeUpHome(home);
+  const older = olderWorker(home);
+  if (older !== null && (command === 'image' || command === 'allow' || (command === 'worker' && !['start', 'stop', 'status'].includes(rest[0] ?? '')))) {
+    fail(olderWords(older));
+  }
   const by = { program, usual: home === join(homedir(), '.nectary'), called: calledHere(program), command: installedCommand(program) };
   if (command === 'init') return init(rest, home, by);
   if (command === 'invite') {
@@ -476,33 +483,34 @@ async function run(argv: string[]): Promise<void> {
       await joinNode(rest, home, by);
       return pageOfJobs(home, program);
     }
-    const lent = command === 'join' ? await joinProject(rest, home) : await connect(rest, home, by);
+    const lent = command === 'join' ? await joinQueen(rest, home) : await connect(rest, home, by);
     if (lent === null) return pageOfJobs(home, program);
     const { fresh, start } = lent;
     if (!start) return;
     if (hasSockets()) return lendFromNow(home, program, fresh);
-    if (fresh) return donor([], home, program);
+    if (fresh) return worker([], home, program);
     process.stdout.write('A worker that runs here takes it up by itself; if none does: nectary worker\n');
     return;
   }
   const [first] = rest;
   if (command === 'worker' && first === 'top') return (await import('./console/worker-top.ts')).workerTop(rest.slice(1), home, program);
-  if ((command === 'node' || command === 'worker') && first !== undefined && !first.startsWith('-') && first !== 'run' && !TO_RUNNING.includes(first) && !DONOR_WORDS.includes(first as DonorWord)) {
-    fail(`no ${first} in nectary ${command}: ${(command === 'node' ? TO_RUNNING : [...DONOR_WORDS.slice(0, 3), 'top', ...DONOR_WORDS.slice(3)]).join(', ')}, or nothing, which runs it here`);
+  if ((command === 'node' || command === 'worker') && first !== undefined && !first.startsWith('-') && first !== 'run' && !TO_RUNNING.includes(first) && !WORKER_WORDS.includes(first as WorkerWord)) {
+    fail(`no ${first} in nectary ${command}: ${(command === 'node' ? TO_RUNNING : [...WORKER_WORDS.slice(0, 3), 'top', ...WORKER_WORDS.slice(3)]).join(', ')}, or nothing, which runs it here`);
   }
   if (command === 'node') return TO_RUNNING.includes(rest[0] ?? '') ? runningNode(rest, home) : node(rest, home);
   if (command === 'worker') {
     const [word, ...more] = rest;
-    if (word === 'run') return donor(more, home, program, true);
-    return DONOR_WORDS.includes(word as DonorWord) ? donorWord(word as DonorWord, more, home, program) : donor(rest, home, program);
+    if (word === 'run') return worker(more, home, program, true);
+    return WORKER_WORDS.includes(word as WorkerWord) ? workerWord(word as WorkerWord, more, home, program) : worker(rest, home, program);
   }
   const named = rest.some((word) => word === '--policy' || word.startsWith('--policy='));
-  (await import('./image.ts')).main(named ? rest : [...rest, `--policy=${donorPolicy(home)}`]);
+  (await import('./image.ts')).main(named ? rest : [...rest, `--policy=${workerPolicy(home)}`]);
 }
 
 /** What the image of the node runs, with the words that were given after its name: flags of the node, or `try`. */
 async function inContainer(words: string[], program: string): Promise<void> {
   const [word, ...more] = words;
+  if (word !== 'try') await takeUpHome(defaultHome());
   if (word !== 'try') return node(['--in-container', '--listen=0.0.0.0:7443', '--page=127.0.0.1:7080', ...words], defaultHome());
   if (more.length > 0) fail('try takes nothing else');
   await (await import('./try.ts')).tryIt({ program, contained: defaultHome() });
@@ -520,28 +528,28 @@ async function pageOfJobs(home: string, program: string): Promise<void> {
   }
 }
 
-/** The words of `bridge` or `jobs`, with the project they are for when they name none. */
-function inProject(words: string[]): string[] {
+/** The words of `bridge` or `jobs`, with the queen they are for when they name none. */
+function inQueen(words: string[]): string[] {
   const at = words.indexOf('--');
   const own = at < 0 ? words : words.slice(0, at);
-  // With a node or a donor of its own the command sets up this folder, as ever.
+  // With a node or a worker of its own the command sets up this folder, as ever.
   if (own.some((word) => /^--(dir|node|worker|donor|key)(=|$)/.test(word))) return words;
-  const dir = projectDirFor(defaultHome(), process.cwd());
+  const dir = queenDirFor(defaultHome(), process.cwd());
   if (dir === join(process.cwd(), DEFAULT_DIR)) return words;
   return [...own, `--dir=${dir}`, ...words.slice(own.length)];
 }
 
-/** The policy the donor of this machine was last started with. */
-function donorPolicy(home: string): string {
-  const file = join(home, 'donor', 'donor.json');
+/** The policy the worker of this machine was last started with. */
+function workerPolicy(home: string): string {
+  const file = join(home, 'worker', 'worker.json');
   if (existsSync(file)) {
     const { policy } = JSON.parse(readFileSync(file, 'utf8')) as { policy?: unknown };
     if (typeof policy === 'string') return policy;
   }
-  return join(home, 'donor', 'policy.json');
+  return join(home, 'worker', 'policy.json');
 }
 
-/** Another home is another node, donor and project on the same machine, with nothing in common. */
+/** Another home is another node, worker and queen on the same machine, with nothing in common. */
 function defaultHome(): string {
   const named = process.env.NECTARY_HOME;
   return named === undefined || named === '' ? join(homedir(), '.nectary') : resolve(named);

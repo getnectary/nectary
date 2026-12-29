@@ -7,8 +7,8 @@
 import type { Clock } from '../../ports.ts';
 import type { KeyId } from '../../protocol/index.ts';
 import { letWords, wants, type Ask, type Leave } from '../approvals.ts';
-import type { DonorHello } from '../donor-desk.ts';
-import type { DonorState } from '../donor-page.ts';
+import type { WorkerHello } from '../worker-desk.ts';
+import type { WorkerState } from '../worker-page.ts';
 import { clean, printed, why } from './text.ts';
 
 /** A question that has had no answer for this long is said to have none yet. */
@@ -35,7 +35,7 @@ export interface JobRow {
   job_id: string;
   of: string;
   kind: string;
-  phase: DonorState['jobs'][number]['phase'];
+  phase: WorkerState['jobs'][number]['phase'];
   /** Which follow-up; 0 is the job itself. */
   seq: number;
   since_ms: number;
@@ -111,8 +111,8 @@ export interface WorkerNow {
 
 /** What a look at it finds. */
 export interface Found {
-  hello: Pick<DonorHello, 'pid' | 'since_ms' | 'ready' | 'doing' | 'renewing' | 'running'>;
-  state: DonorState;
+  hello: Pick<WorkerHello, 'pid' | 'since_ms' | 'ready' | 'doing' | 'renewing' | 'running'>;
+  state: WorkerState;
   /** The models of each agent CLI, as the policy has them. */
   models: Record<string, string[]>;
   /** Why the jobs, the slots and what happened are not in `state`. */
@@ -131,9 +131,9 @@ export const STOPPED = 'the worker of this machine has stopped: nectary worker s
 const words = (list: string[]): string[] => list.map(clean);
 const reach = (egress: 'any' | string[]): 'any' | string[] => (egress === 'any' ? 'any' : words(egress));
 
-function askRow({ job_id, mark, of, key, hosts, image, setup }: DonorState['asks'][number]): AskRow {
+function askRow({ job_id, mark, of, key, hosts, image, setup }: WorkerState['asks'][number]): AskRow {
   // Whose it is plays no part in what it asks to do.
-  const ask: Ask = { job_id, project: key as KeyId, hosts, ...(image === undefined ? {} : { image }), ...(setup === undefined ? {} : { setup }) };
+  const ask: Ask = { job_id, queen: key as KeyId, hosts, ...(image === undefined ? {} : { image }), ...(setup === undefined ? {} : { setup }) };
   return {
     job_id: clean(job_id),
     mark,

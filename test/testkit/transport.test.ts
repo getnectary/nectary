@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { NoReply, type NodeLink } from '../../src/donor/index.ts';
+import { NoReply, type NodeLink } from '../../src/worker/index.ts';
 import type { Beat, ClaimReply, HeartbeatAnswer, Offer, ResultAnswer } from '../../src/node/index.ts';
 import { NectaryError, type Envelope } from '../../src/protocol/index.ts';
 import { NO_FAULTS, SOME_FAULTS, Transport, VirtualClock, type FaultRates } from '../../src/testkit/index.ts';
 
-const OFFER: Offer = { kinds: [], adapters: [], sandboxes: [], images: [], resources: {}, projects: [], free_slots: 0 };
+const OFFER: Offer = { kinds: [], adapters: [], sandboxes: [], images: [], resources: {}, queens: [], free_slots: 0 };
 
 /** A node stand-in that records what reached it and when. */
 class Recorder implements NodeLink {
@@ -53,7 +53,7 @@ function world(rates: FaultRates, seed = 1) {
   const clock = new VirtualClock(0);
   const node = new Recorder(clock);
   const transport = new Transport(clock, seed, rates);
-  return { clock, node, transport, link: transport.donor(node) };
+  return { clock, node, transport, link: transport.worker(node) };
 }
 
 describe('Transport', () => {
@@ -127,7 +127,7 @@ describe('Transport', () => {
     );
   });
 
-  it('carries a project link the same way', async () => {
+  it('carries a queen link the same way', async () => {
     const clock = new VirtualClock(0);
     const transport = new Transport(clock, 1, only({ dropReply: 1 }));
     const submitted: Envelope[] = [];
@@ -136,8 +136,8 @@ describe('Transport', () => {
         submitted.push(job);
         return Promise.resolve({ job_id: 'j', sha256: 's' });
       },
-    } as unknown as Parameters<Transport['project']>[0];
-    const link = transport.project(inner);
+    } as unknown as Parameters<Transport['queen']>[0];
+    const link = transport.queen(inner);
     const envelope = { type: 't', payload: 'p', key: 'k', sig: 's' } as Envelope;
     expect((await outcomeOf(clock, link.submit(envelope))).error).toBeInstanceOf(NoReply);
     expect(submitted).toEqual([envelope]);

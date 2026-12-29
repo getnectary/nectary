@@ -1,4 +1,4 @@
-// The general image: built by hand, and by a donor that starts. With a stand-in `docker`.
+// The general image: built by hand, and by a worker that starts. With a stand-in `docker`.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -7,13 +7,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildBehind, buildImage, loadImage, readyImages, saveImage, SMALL_NOTES, type ImageCommand } from '../../src/cli/image.ts';
-import { hostPolicyProblem } from '../../src/cli/donor.ts';
-import { DEFAULT_RELAY_IMAGE, parsePolicy } from '../../src/donor/index.ts';
+import { hostPolicyProblem } from '../../src/cli/worker.ts';
+import { DEFAULT_RELAY_IMAGE, parsePolicy } from '../../src/worker/index.ts';
 import { MAX_IMAGE_NOTES } from '../../src/node/index.ts';
 import { newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
 import { standInDocker, type State } from './stand-in-docker.ts';
 
-const project = newKeyPair(new SeededRandom(64)).id;
+const queen = newKeyPair(new SeededRandom(64)).id;
 const GCC = `gcc@sha256:${'c'.repeat(64)}`;
 
 const dirs: string[] = [];
@@ -21,13 +21,13 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** `beside`: a second donor on the same machine, with a policy of its own and the same docker. */
+/** `beside`: a second worker on the same machine, with a policy of its own and the same docker. */
 function machine(policy: Record<string, unknown> = {}, beside?: { command: ImageCommand; dir: string }) {
   const dir = mkdtempSync(join(tmpdir(), 'nectary-image-'));
   dirs.push(dir);
   const at = { ...(beside === undefined ? standInDocker(dir) : { docker: beside.command.docker!, state: join(beside.dir, 'state.json') }), policy: join(dir, 'policy.json'), folder: join(dir, 'general') };
   mkdirSync(at.folder);
-  const rules = { projects: { [project]: { kinds: ['command'], sandboxes: ['docker'] } }, resources: { cpu: 1, memory_mb: 512 }, max_wall_s: 60, max_out_bytes: 1_000, slots: 1, keep_idle_ms: 0, ...policy };
+  const rules = { queens: { [queen]: { kinds: ['command'], sandboxes: ['docker'] } }, resources: { cpu: 1, memory_mb: 512 }, max_wall_s: 60, max_out_bytes: 1_000, slots: 1, keep_idle_ms: 0, ...policy };
   writeFileSync(at.policy, JSON.stringify(rules), { mode: 0o600 });
   const said: string[] = [];
   const command: ImageCommand = { policy: at.policy, docker: at.docker, folder: at.folder, say: (line) => void said.push(line) };
@@ -104,7 +104,7 @@ describe('the general image', { timeout: 30_000 }, () => {
     expect(Object.keys(m.state().images)).not.toContain(old);
   });
 
-  it('two donors on one machine: a build of one takes nothing from the other, whether their images are the same or not', () => {
+  it('two workers on one machine: a build of one takes nothing from the other, whether their images are the same or not', () => {
     const one = machine();
     const other = machine({}, one);
     const digestOf = (m: typeof one) => m.policy().images[0]!.split('@')[1]!;
@@ -129,7 +129,7 @@ describe('the general image', { timeout: 30_000 }, () => {
     expect(Object.keys(one.state().images)).toEqual([digestOf(one)]);
   });
 
-  it('a file saved by one donor and loaded by another on the same machine leaves each with its own', () => {
+  it('a file saved by one worker and loaded by another on the same machine leaves each with its own', () => {
     const one = machine();
     const other = machine({}, one);
     one.dockerfile(1);
@@ -228,9 +228,9 @@ describe('the general image', { timeout: 30_000 }, () => {
   });
 });
 
-describe('a donor that starts', { timeout: 30_000 }, () => {
+describe('a worker that starts', { timeout: 30_000 }, () => {
   const builds = (m: ReturnType<typeof machine>) => m.calls().filter((call) => call[0] === 'build').length;
-  /** As a donor does: what a job runs in at once, and then, behind the work, the general image. */
+  /** As a worker does: what a job runs in at once, and then, behind the work, the general image. */
   const starts = async (command: ImageCommand) => {
     const at: Array<string | null> = [];
     const ready = await readyImages(command);
@@ -276,7 +276,7 @@ describe('a donor that starts', { timeout: 30_000 }, () => {
   });
 
   it('does nothing where no command job can run in Docker, nor when the policy says no, nor with a docker that does not answer', async () => {
-    const only = (kinds: string[], sandboxes: string[]) => ({ projects: { [project]: { kinds, sandboxes } } });
+    const only = (kinds: string[], sandboxes: string[]) => ({ queens: { [queen]: { kinds, sandboxes } } });
     for (const m of [machine(only(['agent'], ['docker'])), machine(only(['command'], ['host'])), machine({ general_image: false, images: [GCC] })]) {
       m.dockerfile(1);
       const before = m.text();

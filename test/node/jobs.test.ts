@@ -4,24 +4,24 @@ import { CLOCK_SKEW_MS, NectaryError, seal, type Envelope, type JobDraft } from 
 import { agentJob, newKeyPair, NOTES, SeededRandom, T0, uploadNotes, VirtualClock, sealerFor, type TestKey } from '../../src/testkit/index.ts';
 
 const random = new SeededRandom(2);
-const projectA = newKeyPair(random);
-const projectB = newKeyPair(random);
+const queenA = newKeyPair(random);
+const queenB = newKeyPair(random);
 const sealed = sealerFor(newKeyPair(new SeededRandom(99)));
 
 function setup() {
   const store = new MemoryStore();
-  for (const project of [projectA, projectB]) uploadNotes(store, project.id);
+  for (const queen of [queenA, queenB]) uploadNotes(store, queen.id);
   const clock = new VirtualClock(T0);
   return { store, clock, jobs: new Jobs(store, clock) };
 }
 
-function jobEnvelope(overrides: Partial<JobDraft> = {}, project: TestKey = projectA): { envelope: Envelope; draft: JobDraft } {
-  const draft = agentJob(project, random, overrides);
-  return { envelope: sealed('job', draft, project), draft };
+function jobEnvelope(overrides: Partial<JobDraft> = {}, queen: TestKey = queenA): { envelope: Envelope; draft: JobDraft } {
+  const draft = agentJob(queen, random, overrides);
+  return { envelope: sealed('job', draft, queen), draft };
 }
 
-function cancelEnvelope(jobId: string, project: TestKey = projectA): Envelope {
-  return seal('cancel', { job_id: jobId, project: project.id }, project);
+function cancelEnvelope(jobId: string, queen: TestKey = queenA): Envelope {
+  return seal('cancel', { job_id: jobId, queen: queen.id }, queen);
 }
 
 function errorOf(fn: () => unknown): NectaryError {
@@ -36,7 +36,7 @@ function errorOf(fn: () => unknown): NectaryError {
 
 /** Moves a stored job the way later tasks (claim, results) will, to reach states submit cannot. */
 function move(store: MemoryStore, clock: VirtualClock, jobId: string, ...events: Parameters<typeof applyEvent>[3][]): JobRecord {
-  let job = store.getJob(projectA.id, jobId)!;
+  let job = store.getJob(queenA.id, jobId)!;
   for (const event of events) job = applyEvent(store, clock, job, event);
   return job;
 }
@@ -48,7 +48,7 @@ describe('Jobs.submit', () => {
     const answer = jobs.submit(envelope);
     expect(answer.job_id).toBe(draft.job_id);
     expect(answer.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(store.getJob(projectA.id, draft.job_id)).toMatchObject({
+    expect(store.getJob(queenA.id, draft.job_id)).toMatchObject({
       state: 'queued',
       sha256: answer.sha256,
       attempts_used: 0,
@@ -60,17 +60,17 @@ describe('Jobs.submit', () => {
     const { store, jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit({ ...envelope, smuggled: 'x'.repeat(10_000), extra: { nested: true } });
-    expect(store.getJob(projectA.id, draft.job_id)!.envelope).toEqual(envelope);
+    expect(store.getJob(queenA.id, draft.job_id)!.envelope).toEqual(envelope);
   });
 
   it('answers a second submit of the same job with the same answer and changes nothing', () => {
     const { store, jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     const first = jobs.submit(envelope);
-    const before = store.getJob(projectA.id, draft.job_id);
+    const before = store.getJob(queenA.id, draft.job_id);
     expect(jobs.submit(envelope)).toEqual(first);
-    expect(store.getJob(projectA.id, draft.job_id)).toEqual(before);
-    expect(store.listJobs(projectA.id)).toHaveLength(1);
+    expect(store.getJob(queenA.id, draft.job_id)).toEqual(before);
+    expect(store.listJobs(queenA.id)).toHaveLength(1);
   });
 
   it('answers a repeated submit the same way even after the envelope has expired', () => {
@@ -85,7 +85,7 @@ describe('Jobs.submit', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    const other = sealed('job', { ...draft, run: { kind: 'command', argv: ['true'] } }, projectA);
+    const other = sealed('job', { ...draft, run: { kind: 'command', argv: ['true'] } }, queenA);
     const error = errorOf(() => jobs.submit(other));
     expect(error.code).toBe('state_conflict');
     expect(error.details).toEqual({ state: 'queued' });
@@ -96,15 +96,15 @@ describe('Jobs.submit', () => {
     const { envelope, draft } = jobEnvelope();
     clock.advance(3_600_000 + CLOCK_SKEW_MS + 1);
     expect(errorOf(() => jobs.submit(envelope)).code).toBe('expired');
-    expect(store.getJob(projectA.id, draft.job_id)).toBeNull();
+    expect(store.getJob(queenA.id, draft.job_id)).toBeNull();
   });
 
   it('refuses an envelope whose signature does not verify, with bad_signature, and stores nothing', () => {
     const { store, jobs } = setup();
     const { envelope } = jobEnvelope();
-    const forged = { ...envelope, key: projectB.id };
+    const forged = { ...envelope, key: queenB.id };
     expect(errorOf(() => jobs.submit(forged)).code).toBe('bad_signature');
-    expect(store.listProjects()).toEqual([]);
+    expect(store.listQueens()).toEqual([]);
   });
 
   it('refuses an envelope of another kind, with bad_request', () => {
@@ -112,13 +112,13 @@ describe('Jobs.submit', () => {
     expect(errorOf(() => jobs.submit(cancelEnvelope('f'.repeat(32)))).code).toBe('bad_request');
   });
 
-  it('keeps jobs of different projects apart even when they share a job_id', () => {
+  it('keeps jobs of different queens apart even when they share a job_id', () => {
     const { store, jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    jobs.submit(jobEnvelope({ job_id: draft.job_id }, projectB).envelope);
-    expect(store.getJob(projectA.id, draft.job_id)).not.toBeNull();
-    expect(store.getJob(projectB.id, draft.job_id)).not.toBeNull();
+    jobs.submit(jobEnvelope({ job_id: draft.job_id }, queenB).envelope);
+    expect(store.getJob(queenA.id, draft.job_id)).not.toBeNull();
+    expect(store.getJob(queenB.id, draft.job_id)).not.toBeNull();
   });
 });
 
@@ -131,8 +131,8 @@ describe('Jobs.submit with blob inputs', () => {
     const error = errorOf(() => jobs.submit(envelope));
     expect(error.code).toBe('missing_blobs');
     expect(error.details).toEqual({ sha256: [missingBlob.sha256] });
-    expect(store.getJob(projectA.id, draft.job_id)).toBeNull();
-    expect(store.listEvents(projectA.id, 0)).toEqual([]);
+    expect(store.getJob(queenA.id, draft.job_id)).toBeNull();
+    expect(store.listEvents(queenA.id, 0)).toEqual([]);
   });
 
   it('asks for an archive input as for any blob: a job in clear names it by the hash it is stored under', () => {
@@ -142,7 +142,7 @@ describe('Jobs.submit with blob inputs', () => {
     const error = errorOf(() => jobs.submit(envelope));
     expect(error.code).toBe('missing_blobs');
     expect(error.details).toEqual({ sha256: [archive.sha256] });
-    expect(store.getJob(projectA.id, draft.job_id)).toBeNull();
+    expect(store.getJob(queenA.id, draft.job_id)).toBeNull();
   });
 
   it('accepts the same envelope once the missing blob is uploaded', () => {
@@ -150,9 +150,9 @@ describe('Jobs.submit with blob inputs', () => {
     const jobs = new Jobs(store, new VirtualClock(T0));
     const { envelope, draft } = jobEnvelope();
     expect(errorOf(() => jobs.submit(envelope)).code).toBe('missing_blobs');
-    uploadNotes(store, projectA.id);
+    uploadNotes(store, queenA.id);
     expect(jobs.submit(envelope).job_id).toBe(draft.job_id);
-    expect(store.getJob(projectA.id, draft.job_id)!.state).toBe('queued');
+    expect(store.getJob(queenA.id, draft.job_id)!.state).toBe('queued');
   });
 
   it('answers a repeat of an accepted submit with its first answer even after close deleted the blob', () => {
@@ -160,12 +160,12 @@ describe('Jobs.submit with blob inputs', () => {
     const { envelope, draft } = jobEnvelope();
     const first = jobs.submit(envelope);
     jobs.cancel(cancelEnvelope(draft.job_id));
-    jobs.close(projectA.id, draft.job_id);
-    expect(store.getBlob(projectA.id, NOTES.sha256)).toBeNull();
+    jobs.close(queenA.id, draft.job_id);
+    expect(store.getBlob(queenA.id, NOTES.sha256)).toBeNull();
     expect(jobs.submit(envelope)).toEqual(first);
   });
 
-  it('does not check url and git inputs: the donor fetches those', () => {
+  it('does not check url and git inputs: the worker fetches those', () => {
     const { store, jobs } = setup();
     const { envelope, draft } = jobEnvelope({
       inputs: [
@@ -174,7 +174,7 @@ describe('Jobs.submit with blob inputs', () => {
       ],
     });
     jobs.submit(envelope);
-    expect(store.getJob(projectA.id, draft.job_id)!.state).toBe('queued');
+    expect(store.getJob(queenA.id, draft.job_id)!.state).toBe('queued');
   });
 });
 
@@ -184,9 +184,9 @@ describe('queue expiry', () => {
     const { envelope, draft } = jobEnvelope({ expires_at_ms: T0 + 60_000 });
     jobs.submit(envelope);
     clock.advance(59_999);
-    expect(jobs.status(projectA.id, draft.job_id).state).toBe('queued');
+    expect(jobs.status(queenA.id, draft.job_id).state).toBe('queued');
     clock.advance(1);
-    const status = jobs.status(projectA.id, draft.job_id);
+    const status = jobs.status(queenA.id, draft.job_id);
     expect(status.state).toBe('expired');
     expect(status.timeline).toEqual([{ at_ms: T0 + 60_000, event: 'queue_expired', from: 'queued', to: 'expired' }]);
   });
@@ -197,7 +197,7 @@ describe('queue expiry', () => {
     jobs.submit(envelope);
     move(store, clock, draft.job_id, 'claim');
     clock.advance(60_000);
-    expect(jobs.status(projectA.id, draft.job_id).state).toBe('leased');
+    expect(jobs.status(queenA.id, draft.job_id).state).toBe('leased');
   });
 
   it('expires a job put back in the queue after its expiry passed, once the deadline is armed again', () => {
@@ -209,7 +209,7 @@ describe('queue expiry', () => {
     const requeued = move(store, clock, draft.job_id, 'lease_expired_retry');
     jobs.armQueueDeadline(requeued);
     clock.advance(0);
-    expect(jobs.status(projectA.id, draft.job_id).state).toBe('expired');
+    expect(jobs.status(queenA.id, draft.job_id).state).toBe('expired');
   });
 });
 
@@ -219,18 +219,18 @@ describe('Jobs.status', () => {
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
     clock.advance(5_000);
-    expect(jobs.status(projectA.id, draft.job_id)).toEqual({
+    expect(jobs.status(queenA.id, draft.job_id)).toEqual({
       job_id: draft.job_id,
       state: 'queued',
       since_ms: T0,
       in_state_ms: 5_000,
       attempts_used: 0,
       timeline: [],
-      waiting: { runnable_by: 0, donors: [] },
+      waiting: { runnable_by: 0, workers: [] },
     });
     move(store, clock, draft.job_id, 'claim');
     clock.advance(2_000);
-    expect(jobs.status(projectA.id, draft.job_id)).toMatchObject({
+    expect(jobs.status(queenA.id, draft.job_id)).toMatchObject({
       state: 'leased',
       since_ms: T0 + 5_000,
       in_state_ms: 2_000,
@@ -238,12 +238,12 @@ describe('Jobs.status', () => {
     });
   });
 
-  it('answers another project\'s job with not_found, the same as a job that does not exist', () => {
+  it('answers another queen\'s job with not_found, the same as a job that does not exist', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    expect(errorOf(() => jobs.status(projectB.id, draft.job_id)).code).toBe('not_found');
-    expect(errorOf(() => jobs.status(projectA.id, 'f'.repeat(32))).code).toBe('not_found');
+    expect(errorOf(() => jobs.status(queenB.id, draft.job_id)).code).toBe('not_found');
+    expect(errorOf(() => jobs.status(queenA.id, 'f'.repeat(32))).code).toBe('not_found');
   });
 });
 
@@ -255,7 +255,7 @@ describe('Jobs.cancel', () => {
     expect(jobs.cancel(cancelEnvelope(draft.job_id))).toEqual({ job_id: draft.job_id, state: 'cancelled' });
   });
 
-  it('cancels a job a donor holds', () => {
+  it('cancels a job a worker holds', () => {
     const { store, clock, jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
@@ -268,11 +268,11 @@ describe('Jobs.cancel', () => {
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
     const first = jobs.cancel(cancelEnvelope(draft.job_id));
-    const events = store.listEvents(projectA.id, 0);
-    const timeline = jobs.status(projectA.id, draft.job_id).timeline;
+    const events = store.listEvents(queenA.id, 0);
+    const timeline = jobs.status(queenA.id, draft.job_id).timeline;
     expect(jobs.cancel(cancelEnvelope(draft.job_id))).toEqual(first);
-    expect(store.listEvents(projectA.id, 0)).toEqual(events);
-    expect(jobs.status(projectA.id, draft.job_id).timeline).toEqual(timeline);
+    expect(store.listEvents(queenA.id, 0)).toEqual(events);
+    expect(jobs.status(queenA.id, draft.job_id).timeline).toEqual(timeline);
   });
 
   it('refuses to cancel a done job, with state_conflict and the state', () => {
@@ -285,19 +285,19 @@ describe('Jobs.cancel', () => {
     expect(error.details).toEqual({ state: 'done' });
   });
 
-  it('does not let a project cancel another project\'s job', () => {
+  it('does not let a queen cancel another queen\'s job', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    expect(errorOf(() => jobs.cancel(cancelEnvelope(draft.job_id, projectB))).code).toBe('not_found');
-    expect(jobs.status(projectA.id, draft.job_id).state).toBe('queued');
+    expect(errorOf(() => jobs.cancel(cancelEnvelope(draft.job_id, queenB))).code).toBe('not_found');
+    expect(jobs.status(queenA.id, draft.job_id).state).toBe('queued');
   });
 
   it('refuses a cancel whose signature does not verify', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    const forged = { ...cancelEnvelope(draft.job_id), key: projectB.id };
+    const forged = { ...cancelEnvelope(draft.job_id), key: queenB.id };
     expect(errorOf(() => jobs.cancel(forged)).code).toBe('bad_signature');
   });
 });
@@ -307,7 +307,7 @@ describe('Jobs.close', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
-    const error = errorOf(() => jobs.close(projectA.id, draft.job_id));
+    const error = errorOf(() => jobs.close(queenA.id, draft.job_id));
     expect(error.code).toBe('state_conflict');
     expect(error.details).toEqual({ state: 'queued' });
   });
@@ -317,19 +317,19 @@ describe('Jobs.close', () => {
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
     jobs.cancel(cancelEnvelope(draft.job_id));
-    const first = jobs.close(projectA.id, draft.job_id);
+    const first = jobs.close(queenA.id, draft.job_id);
     expect(first).toEqual({ job_id: draft.job_id, state: 'closed' });
-    const events = store.listEvents(projectA.id, 0);
-    expect(jobs.close(projectA.id, draft.job_id)).toEqual(first);
-    expect(store.listEvents(projectA.id, 0)).toEqual(events);
+    const events = store.listEvents(queenA.id, 0);
+    expect(jobs.close(queenA.id, draft.job_id)).toEqual(first);
+    expect(store.listEvents(queenA.id, 0)).toEqual(events);
   });
 
-  it('does not let a project close another project\'s job', () => {
+  it('does not let a queen close another queen\'s job', () => {
     const { jobs } = setup();
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
     jobs.cancel(cancelEnvelope(draft.job_id));
-    expect(errorOf(() => jobs.close(projectB.id, draft.job_id)).code).toBe('not_found');
+    expect(errorOf(() => jobs.close(queenB.id, draft.job_id)).code).toBe('not_found');
   });
 });
 
@@ -339,7 +339,7 @@ describe('events', () => {
     const { envelope, draft } = jobEnvelope();
     jobs.submit(envelope);
     jobs.submit(envelope);
-    expect(store.listEvents(projectA.id, 0)).toEqual([{ cursor: 1, at_ms: T0, job_id: draft.job_id, kind: 'submitted' }]);
+    expect(store.listEvents(queenA.id, 0)).toEqual([{ cursor: 1, at_ms: T0, job_id: draft.job_id, kind: 'submitted' }]);
   });
 
   it('adds exactly one event per state change, matching the timeline', () => {
@@ -347,26 +347,26 @@ describe('events', () => {
     const { envelope, draft } = jobEnvelope({ expires_at_ms: T0 + 60_000 });
     jobs.submit(envelope);
     clock.advance(60_000);
-    jobs.close(projectA.id, draft.job_id);
-    const timeline = jobs.status(projectA.id, draft.job_id).timeline;
-    const changes = store.listEvents(projectA.id, 1);
+    jobs.close(queenA.id, draft.job_id);
+    const timeline = jobs.status(queenA.id, draft.job_id).timeline;
+    const changes = store.listEvents(queenA.id, 1);
     expect(timeline.map((entry) => entry.event)).toEqual(['queue_expired', 'close']);
     expect(changes).toEqual(
       timeline.map((entry, index) => ({ ...entry, cursor: index + 2, job_id: draft.job_id, kind: 'state' })),
     );
   });
 
-  it('puts each project\'s events only in that project\'s event list', () => {
+  it('puts each queen\'s events only in that queen\'s event list', () => {
     const { store, jobs } = setup();
     const a = jobEnvelope();
-    const b = jobEnvelope({}, projectB);
+    const b = jobEnvelope({}, queenB);
     jobs.submit(a.envelope);
     jobs.submit(b.envelope);
-    jobs.cancel(cancelEnvelope(b.draft.job_id, projectB));
-    expect(store.listEvents(projectA.id, 0).map((event) => [event.job_id, event.kind])).toEqual([
+    jobs.cancel(cancelEnvelope(b.draft.job_id, queenB));
+    expect(store.listEvents(queenA.id, 0).map((event) => [event.job_id, event.kind])).toEqual([
       [a.draft.job_id, 'submitted'],
     ]);
-    expect(store.listEvents(projectB.id, 0).map((event) => [event.job_id, event.kind])).toEqual([
+    expect(store.listEvents(queenB.id, 0).map((event) => [event.job_id, event.kind])).toEqual([
       [b.draft.job_id, 'submitted'],
       [b.draft.job_id, 'state'],
     ]);

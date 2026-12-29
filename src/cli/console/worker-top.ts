@@ -4,16 +4,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HttpNodeLink, modelsOf, NoReply, parsePolicy, type DonorSnapshot, type Policy } from '../../donor/index.ts';
+import { HttpNodeLink, modelsOf, NoReply, parsePolicy, type WorkerSnapshot, type Policy } from '../../worker/index.ts';
 import type { Clock } from '../../ports.ts';
 import { errorFromWire, NectaryError } from '../../protocol/index.ts';
 import { systemClock, systemRandom } from '../../runtime/index.ts';
 import { Approvals, type Leave } from '../approvals.ts';
 import { loadKey } from '../common.ts';
 import { askControl } from '../control.ts';
-import type { DonorHello } from '../donor-desk.ts';
-import { DonorView, type DonorState } from '../donor-page.ts';
-import type { NodeContact } from '../donor-view.ts';
+import type { WorkerHello } from '../worker-desk.ts';
+import { WorkerPageView, type WorkerState } from '../worker-page.ts';
+import type { NodeContact } from '../worker-view.ts';
 import { depthOf } from '../look.ts';
 import { EventLog } from '../screen.ts';
 import { hasSockets, placeIn, readJson } from '../service.ts';
@@ -58,7 +58,7 @@ function modelsIn(path: string): Record<string, string[]> {
 }
 
 interface ByFiles {
-  state(): Promise<DonorState>;
+  state(): Promise<WorkerState>;
   allow(leave: { job_id: string; mark: string; how: Leave }): void;
 }
 
@@ -67,9 +67,9 @@ interface ByFiles {
  * lends, for whom, and what waits for a yes. The jobs it has are known to its process alone.
  */
 function byFiles(dir: string, node: string, clock: Clock): ByFiles {
-  const settings = readJson<{ policy?: string; key?: string }>(join(dir, 'donor.json'), {});
+  const settings = readJson<{ policy?: string; key?: string }>(join(dir, 'worker.json'), {});
   const policyFile = resolve(dir, settings.policy ?? 'policy.json');
-  const keyFile = resolve(dir, settings.key ?? 'donor.key');
+  const keyFile = resolve(dir, settings.key ?? 'worker.key');
   // To look makes no key.
   if (!existsSync(keyFile)) throw new NectaryError('not_found', `the key of the worker is not at ${keyFile}`);
   const key = loadKey(keyFile, systemRandom);
@@ -95,8 +95,8 @@ function byFiles(dir: string, node: string, clock: Clock): ByFiles {
     return call;
   };
   const approvals = new Approvals({ policyFile, asked: () => ask('/v1/asks'), clock, onAsk: () => undefined, onChange: () => undefined });
-  const view = new DonorView({ machine: hostname().replace(/\.(local|lan|home)$/, ''), key: key.id, node, policyFile, clock, log: new EventLog(null), names: () => ask('/v1/queens'), approvals });
-  const snapshot = (): DonorSnapshot => {
+  const view = new WorkerPageView({ machine: hostname().replace(/\.(local|lan|home)$/, ''), key: key.id, node, policyFile, clock, log: new EventLog(null), names: () => ask('/v1/queens'), approvals });
+  const snapshot = (): WorkerSnapshot => {
     const policy = readPolicy(policyFile);
     return { policy, free_slots: 0, paused: [], jobs: [] };
   };
@@ -116,10 +116,10 @@ function byFiles(dir: string, node: string, clock: Clock): ByFiles {
 
 /** The worker of `home`, by its socket and its page; where that is off, by its files. */
 export function workerSource(home: string, clock: Clock): WorkerSource {
-  const place = placeIn(home, 'donor');
+  const place = placeIn(home, 'worker');
   let files: { node: string; by: ByFiles } | null = null;
-  const reach = async (): Promise<{ hello: DonorHello; page: { url: string; token: string } | { off: ByFiles; why: string } } | null> => {
-    const hello = hasSockets() ? await askControl<DonorHello>(place.socket, 'hello') : null;
+  const reach = async (): Promise<{ hello: WorkerHello; page: { url: string; token: string } | { off: ByFiles; why: string } } | null> => {
+    const hello = hasSockets() ? await askControl<WorkerHello>(place.socket, 'hello') : null;
     if (hello === null) return null;
     if ('url' in hello.page) return { hello, page: { url: hello.page.url, token: readJson<{ token?: string }>(place.token, {}).token ?? '' } };
     if (files?.node !== hello.node) files = { node: hello.node, by: byFiles(place.dir, hello.node, clock) };
@@ -130,7 +130,7 @@ export function workerSource(home: string, clock: Clock): WorkerSource {
       const there = await reach();
       if (there === null) return null;
       const { hello, page } = there;
-      const state = 'off' in page ? await page.off.state() : ((await pageCall(page.url, page.token, 'state')) as DonorState);
+      const state = 'off' in page ? await page.off.state() : ((await pageCall(page.url, page.token, 'state')) as WorkerState);
       return { hello, state, models: modelsIn(state.policy_file), ...('off' in page ? { partly: `Which jobs run, what is paused and what happened lately is not known here: ${page.why}` } : {}) };
     },
     allow: async (leave) => {
@@ -145,8 +145,8 @@ export function workerSource(home: string, clock: Clock): WorkerSource {
 /** What there is to do where none runs: one that was never lent has nothing to start. */
 export function notRunning(home: string): string {
   if (!hasSockets()) return 'a worker on Windows runs in a terminal of its own, and shows there what it does: nectary worker';
-  const { dir } = placeIn(home, 'donor');
-  const { node, policy } = readJson<{ node?: string; policy?: string }>(join(dir, 'donor.json'), {});
+  const { dir } = placeIn(home, 'worker');
+  const { node, policy } = readJson<{ node?: string; policy?: string }>(join(dir, 'worker.json'), {});
   return node === undefined || !existsSync(resolve(dir, policy ?? 'policy.json'))
     ? 'no worker runs on this machine, and it works for nobody yet: nectary invite worker, on the machine of a queen, gives the line that has it work for her'
     : 'no worker runs on this machine: nectary worker start starts it';

@@ -4,7 +4,7 @@ import { joined, piecesOf, type Pieces } from '../node/index.ts';
 import type { Followup, Job } from '../protocol/index.ts';
 import { isSafeRelativePath, NectaryError, utf8 } from '../protocol/index.ts';
 import type { Clock } from '../ports.ts';
-import type { FailedReason, RefusedReason, OutFile, RunHandle, RunOutcome, Runner, Workspace } from '../donor/index.ts';
+import type { FailedReason, RefusedReason, OutFile, RunHandle, RunOutcome, Runner, Workspace } from '../worker/index.ts';
 
 /** Times are in ms from the start of the run. */
 export interface FakeScript {

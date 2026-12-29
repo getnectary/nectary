@@ -1,7 +1,7 @@
 // The page of a node at its own address, open to all that reach it: what each gets, over real HTTP and by the page itself.
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { HttpProjectLink } from '../../src/bridge/index.ts';
+import { HttpQueenLink } from '../../src/bridge/index.ts';
 import { readCode } from '../../src/cli/invitation.ts';
 import { callPage } from '../../src/cli/node-page.ts';
 import { commandJob, doneResult, newKeyPair, SeededRandom, sealerFor } from '../../src/testkit/index.ts';
@@ -9,13 +9,13 @@ import { Browser } from './page-dom.ts';
 import { closeAll, HTML, world as anyWorld, type WorldOptions } from './page-world.ts';
 
 const keys = new SeededRandom(4411);
-const project = newKeyPair(keys);
-const donor = newKeyPair(keys);
+const queen = newKeyPair(keys);
+const worker = newKeyPair(keys);
 const PASSWORD = 'a good long one';
 
 afterEach(closeAll);
 
-async function world(front: NonNullable<WorldOptions['front']> = { told: 'https://10.0.0.5:7443' }, admitted = { projects: [project.id], donors: [donor.id] }) {
+async function world(front: NonNullable<WorldOptions['front']> = { told: 'https://10.0.0.5:7443' }, admitted = { queens: [queen.id], workers: [worker.id] }) {
   const w = await anyWorld(admitted, { front });
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${w.url}/${path}`, { method: 'POST', headers: { origin: w.url, ...headers }, body: JSON.stringify(body) });
   /** The cookie of a browser that set the password, or went in with it. */
@@ -34,7 +34,7 @@ describe('whoever is not let in', () => {
     expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(await (await fetch(`${w.url}/door`)).json()).toEqual({ door: 'password', set: false, in: false });
-    const block = { action: 'block', role: 'donor', key: donor.id };
+    const block = { action: 'block', role: 'worker', key: worker.id };
     for (const headers of [{}, { cookie: '__Host-nectary-test=' }, { cookie: `__Host-nectary-test=${'A'.repeat(43)}` }, { authorization: `Bearer ${'t'.repeat(43)}` }] as Array<Record<string, string>>) {
       expect((await fetch(`${w.url}/state`, { headers })).status).toBe(401);
       expect((await w.post('keys', block, headers)).status).toBe(401);
@@ -43,7 +43,7 @@ describe('whoever is not let in', () => {
     }
     // What only this machine may ask is not here at all.
     for (const path of ['ticket', 'reopen']) expect((await w.post(path, {}, { cookie: await w.cookie() })).status).toBe(404);
-    expect(w.listed().donors).toEqual([donor.id]);
+    expect(w.listed().workers).toEqual([worker.id]);
   });
 
   it('has a body cut at what a password takes', async () => {
@@ -54,7 +54,7 @@ describe('whoever is not let in', () => {
 
   it('the machines go on being answered as ever', async () => {
     const w = await world();
-    expect(await new HttpProjectLink({ url: w.url, key: project }).workers()).toEqual([]);
+    expect(await new HttpQueenLink({ url: w.url, key: queen }).workers()).toEqual([]);
     expect((await fetch(`${w.url}/v1/nothing`)).status).toBe(404);
   });
 });
@@ -75,7 +75,7 @@ describe('the cookie', () => {
   it('is no use to another site that the browser has open, nor does a call count that says no origin', async () => {
     const w = await world();
     const cookie = await w.cookie();
-    const block = { action: 'block', role: 'donor', key: donor.id };
+    const block = { action: 'block', role: 'worker', key: worker.id };
     for (const headers of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }] as Array<Record<string, string>>) {
       expect((await w.post('keys', block, { cookie, ...headers })).status).toBe(403);
       expect((await w.post('enter', { password: PASSWORD }, headers)).status).toBe(403);
@@ -83,7 +83,7 @@ describe('the cookie', () => {
     const bare = await fetch(`${w.url}/keys`, { method: 'POST', headers: { cookie }, body: JSON.stringify(block) });
     expect(bare.status).toBe(403);
     expect((await fetch(`${w.url}/state`, { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status).toBe(403);
-    expect(w.listed().donors).toEqual([donor.id]);
+    expect(w.listed().workers).toEqual([worker.id]);
     // By an address the node was told, whatever stands in front made of the host.
     expect((await w.post('address', { url: 'https://node.example' }, { cookie })).status).toBe(200);
     expect((await w.post('keys', block, { cookie, origin: 'https://node.example' })).status).toBe(200);
@@ -104,7 +104,7 @@ describe('what is asked of the node through it', () => {
     expect(await twice('address', { url: 'https://192.168.1.5:7443' })).toEqual([true, false]);
     expect(await twice('invitations', { action: 'give', id: 'a'.repeat(64), for_ms: 1_000 })).toEqual([true, false]);
     expect(await twice('invitations', { action: 'take_back', id: 'a'.repeat(64) })).toEqual([true, false]);
-    expect(await twice('keys', { action: 'block', role: 'donor', key: donor.id })).toEqual([true, false]);
+    expect(await twice('keys', { action: 'block', role: 'worker', key: worker.id })).toEqual([true, false]);
   });
 
   it('an address that is not one for other machines is refused, and the first visit that brings it is not left half done', async () => {
@@ -138,7 +138,7 @@ describe('what is asked of the node through it', () => {
 
 describe('the page, in a browser', () => {
   it('asks for the code and a password, then for the password alone, and lets the machine it makes a line for in', async () => {
-    const w = await world({ told: null, install: 'curl -sSf https://node.example/install | sh -s --' }, { projects: [], donors: [] });
+    const w = await world({ told: null, install: 'curl -sSf https://node.example/install | sh -s --' }, { queens: [], workers: [] });
     const browser = new Browser();
     const page = await w.visit(browser);
     expect([page.at('first').hidden, page.at('enter').hidden, page.at('content').hidden]).toEqual([false, true, true]);
@@ -156,7 +156,7 @@ describe('the page, in a browser', () => {
     page.at('invite-name').value = 'laptop';
     await page.at('invite').fire('submit');
     const line = page.at('made').all().find((one) => one.tag === 'code')!.textContent;
-    expect(line).toMatch(/^curl -sSf https:\/\/node\.example\/install \| sh -s -- nectary1\.\S+$/);
+    expect(line).toMatch(/^curl -sSf https:\/\/node\.example\/install \| sh -s -- nectary2\.\S+$/);
     expect(readCode(line.split(' ').at(-1)!)).toEqual({ node: 'https://192.168.1.5:7443', token: expect.any(String) });
 
     // The same browser opened again is in; another is asked for the password, and one that leaves too.
@@ -189,11 +189,11 @@ describe('the page, in a browser', () => {
 
   it('with no address for other machines asks for one, and shows the jobs that ended with how, and not what they said', async () => {
     const w = await world({ told: 'https://127.0.0.1:7443' });
-    const sealed = sealerFor(donor);
-    const job = w.node.jobs.submit(sealed('job', { ...commandJob(project, keys), inputs: [] }, project));
-    const link = w.donor(donor);
-    const { lease } = await link.claim('a1', { kinds: ['command'], adapters: [], sandboxes: ['docker'], images: [], resources: { cpu: 8, memory_mb: 16_384 }, projects: [project.id], free_slots: 1 });
-    await link.result(lease!.lease_id, sealed('result', { ...doneResult(donor, job), files: [], message: 'what it said' } as never, donor));
+    const sealed = sealerFor(worker);
+    const job = w.node.jobs.submit(sealed('job', { ...commandJob(queen, keys), inputs: [] }, queen));
+    const link = w.worker(worker);
+    const { lease } = await link.claim('a1', { kinds: ['command'], adapters: [], sandboxes: ['docker'], images: [], resources: { cpu: 8, memory_mb: 16_384 }, queens: [queen.id], free_slots: 1 });
+    await link.result(lease!.lease_id, sealed('result', { ...doneResult(worker, job), files: [], message: 'what it said' } as never, worker));
     const page = await w.visit(new Browser(), `#${w.door!.ticket()}`);
     expect(page.at('where').hidden).toBe(false);
     expect(page.at('where-why').textContent).toContain('Only this machine reaches https://127.0.0.1:7443');

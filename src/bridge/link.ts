@@ -5,11 +5,11 @@ import type { Envelope } from '../protocol/index.ts';
 import type { Arriving, Body, FollowupAnswer, JobStatus, NodeEvent, StateAnswer, SubmitAnswer, WorkerInfo } from '../node/index.ts';
 
 /**
- * One project's calls to one node; the link knows which project it speaks for. A call the node
+ * One queen's calls to one node; the link knows which queen it speaks for. A call the node
  * answered with an error rejects with that `NectaryError`. Anything else it rejects with means no
  * answer came, and the node may or may not have applied the call.
  */
-export interface ProjectLink {
+export interface QueenLink {
   submit(job: Envelope): Promise<SubmitAnswer>;
   status(jobId: string): Promise<JobStatus>;
   followup(followup: Envelope): Promise<FollowupAnswer>;

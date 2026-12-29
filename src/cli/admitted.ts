@@ -9,24 +9,24 @@ import { NAME, type Admitted, type InvitationChange, type Invitations, type Join
 import { fingerprint, isKeyId, NectaryError, type KeyId } from '../protocol/index.ts';
 import { writeJson } from './common.ts';
 
-const LISTS = { project: 'projects', donor: 'donors' } as const;
-/** Invitations not used yet, at most, of one project, and of the operator: more than that were given by mistake. */
+const LISTS = { queen: 'queens', worker: 'workers' } as const;
+/** Invitations not used yet, at most, of one queen, and of the operator: more than that were given by mistake. */
 export const MAX_OPEN_INVITATIONS = 100;
-/** How long one that is over stays: for its project to learn who came by it, and for the operator to look back. */
+/** How long one that is over stays: for its queen to learn who came by it, and for the operator to look back. */
 const KEEP_MS = 30 * 24 * 3_600_000;
 
 const keyId = z.custom<KeyId>(isKeyId, 'not a key id');
 const GivenSchema = z.object({
   /** The hash of its token: the token itself is kept nowhere. */
   id: z.string().regex(/^[0-9a-f]{64}$/),
-  /** Whose donor it lets in. Missing: it lets in a project. */
-  project: keyId.optional(),
+  /** Whose worker it lets in. Missing: it lets in a queen. */
+  queen: keyId.optional(),
   name: z.string().regex(NAME).optional(),
   given_ms: z.number(),
   until_ms: z.number(),
   taken_back_ms: z.number().optional(),
-  /** By which key. A file may still have it as `donor`, from when only donors came by invitation. */
-  used: z.preprocess((raw) => (typeof raw === 'object' && raw !== null && 'donor' in raw ? { ...raw, key: raw.donor } : raw), z.object({ key: keyId, at_ms: z.number(), proof: z.string().optional() })).optional(),
+  /** By which key. */
+  used: z.object({ key: keyId, at_ms: z.number(), proof: z.string().optional() }).optional(),
 });
 export type Given = z.infer<typeof GivenSchema>;
 
@@ -43,8 +43,8 @@ export const calledIn = ({ names }: AdmittedFile, key: KeyId): string => names[k
 
 /** The admitted keys as their file holds them. Throws, naming the first thing wrong. */
 export function parseAdmitted(text: string): AdmittedFile {
-  const raw = JSON.parse(text) as { projects?: unknown; donors?: unknown; invitations?: unknown; names?: unknown } | null;
-  const list = (name: 'projects' | 'donors'): KeyId[] => {
+  const raw = JSON.parse(text) as { queens?: unknown; workers?: unknown; invitations?: unknown; names?: unknown } | null;
+  const list = (name: 'queens' | 'workers'): KeyId[] => {
     const keys = raw?.[name];
     if (!Array.isArray(keys)) throw new Error(`"${name}" must be a list of key ids`);
     const bad = keys.find((key) => !isKeyId(key));
@@ -55,7 +55,7 @@ export function parseAdmitted(text: string): AdmittedFile {
   if (!given.success) throw new Error(`"invitations" is not as nectary wrote it, at ${given.error.issues[0]?.path.join('.') ?? ''}`);
   const names = NamesSchema.safeParse(raw?.names ?? {});
   if (!names.success) throw new Error(`"names" is by key id, each of letters, digits, ".", "_" and "-", 40 at most: ${names.error.issues[0]?.path.join('.') ?? ''}`);
-  return { projects: list('projects'), donors: list('donors'), invitations: given.data, names: names.data };
+  return { queens: list('queens'), workers: list('workers'), invitations: given.data, names: names.data };
 }
 
 /**
@@ -66,7 +66,7 @@ function edit(file: string, next: (now: AdmittedFile) => Partial<AdmittedFile> |
   let text: string;
   let now: AdmittedFile;
   try {
-    text = existsSync(file) ? readFileSync(file, 'utf8') : '{"projects":[],"donors":[]}';
+    text = existsSync(file) ? readFileSync(file, 'utf8') : '{"queens":[],"workers":[]}';
     now = parseAdmitted(text);
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
@@ -95,11 +95,11 @@ export function changeAdmitted(file: string, role: Role, key: KeyId, letIn: bool
  */
 function isFree(file: AdmittedFile, key: KeyId, name: string | undefined): name is string {
   if (name === undefined || file.names[key] !== undefined) return false;
-  return !(Object.entries(file.names) as Array<[KeyId, string]>).some(([other, called]) => other !== key && called === name && (file.projects.includes(other) || file.donors.includes(other)));
+  return !(Object.entries(file.names) as Array<[KeyId, string]>).some(([other, called]) => other !== key && called === name && (file.queens.includes(other) || file.workers.includes(other)));
 }
 
 /** As what it lets a key in. */
-export const roleOf = (one: Given): Role => (one.project === undefined ? 'project' : 'donor');
+export const roleOf = (one: Given): Role => (one.queen === undefined ? 'queen' : 'worker');
 
 export type GivenState = 'open' | 'used' | 'taken back' | 'past its time';
 
@@ -151,45 +151,45 @@ export class FileInvitations implements Invitations {
     });
     if (!changed) return;
     const file = this.options.now();
-    this.options.say(`let in by invitation ${id.slice(0, 8)}: ${roleOf(file.invitations.find((given) => given.id === id)!) === 'project' ? 'queen' : 'worker'} ${calledIn(file, key)} ${key}`);
+    this.options.say(`let in by invitation ${id.slice(0, 8)}: ${roleOf(file.invitations.find((given) => given.id === id)!) === 'queen' ? 'queen' : 'worker'} ${calledIn(file, key)} ${key}`);
   }
 
-  joined(project: KeyId): Joined[] {
-    const { donors, invitations } = this.options.now();
-    return invitations.flatMap(({ id, project: of, used }) =>
-      of !== project || used === undefined || !donors.includes(used.key) ? [] : [{ id, donor: used.key, at_ms: used.at_ms, ...(used.proof === undefined ? {} : { proof: used.proof }) }],
+  joined(queen: KeyId): Joined[] {
+    const { workers, invitations } = this.options.now();
+    return invitations.flatMap(({ id, queen: of, used }) =>
+      of !== queen || used === undefined || !workers.includes(used.key) ? [] : [{ id, worker: used.key, at_ms: used.at_ms, ...(used.proof === undefined ? {} : { proof: used.proof }) }],
     );
   }
 
-  give({ id, project, for_ms, name }: NewInvitation): boolean {
+  give({ id, queen, for_ms, name }: NewInvitation): boolean {
     const now = this.options.clock.nowMs();
     const changed = this.edit((file) => {
       const one = file.invitations.find((given) => given.id === id);
       if (one !== undefined) {
-        if ((one.project ?? null) === project) return null;
+        if ((one.queen ?? null) === queen) return null;
         throw new NectaryError('state_conflict', 'an invitation of somebody else has that id');
       }
-      if (project !== null && !file.projects.includes(project)) throw new NectaryError('forbidden', 'this key is not let in to this node');
+      if (queen !== null && !file.queens.includes(queen)) throw new NectaryError('forbidden', 'this key is not let in to this node');
       const kept = file.invitations.filter((given) => stateOf(given, now) === 'open' || now - (given.used?.at_ms ?? given.taken_back_ms ?? given.until_ms) < KEEP_MS);
-      if (kept.filter((given) => (given.project ?? null) === project && stateOf(given, now) === 'open').length >= MAX_OPEN_INVITATIONS) {
+      if (kept.filter((given) => (given.queen ?? null) === queen && stateOf(given, now) === 'open').length >= MAX_OPEN_INVITATIONS) {
         throw new NectaryError('quota_exceeded', `${MAX_OPEN_INVITATIONS} invitations are not used yet, the most there may be: whoever runs the node can take some back`);
       }
-      const given: Given = { id, ...(project === null ? {} : { project }), ...(name === undefined ? {} : { name }), given_ms: now, until_ms: now + for_ms };
+      const given: Given = { id, ...(queen === null ? {} : { queen }), ...(name === undefined ? {} : { name }), given_ms: now, until_ms: now + for_ms };
       return { invitations: [...kept, given] };
     });
     const whom = name === undefined ? '' : ` ${name}`;
-    if (changed) this.options.say(`invitation ${id.slice(0, 8)} given, for ${project === null ? `a queen${whom}` : `a worker${whom} of ${calledIn(this.options.now(), project)}`}`);
+    if (changed) this.options.say(`invitation ${id.slice(0, 8)} given, for ${queen === null ? `a queen${whom}` : `a worker${whom} of ${calledIn(this.options.now(), queen)}`}`);
     return changed;
   }
 
   /** What the operator changes. True when it changed something. */
   change(change: InvitationChange): boolean {
-    if (change.action === 'give') return this.give({ id: change.id, project: null, for_ms: change.for_ms, ...(change.name === undefined ? {} : { name: change.name }) });
+    if (change.action === 'give') return this.give({ id: change.id, queen: null, for_ms: change.for_ms, ...(change.name === undefined ? {} : { name: change.name }) });
     const now = this.options.clock.nowMs();
     const changed = this.edit((file) => {
       const one = file.invitations.find((given) => given.id === change.id);
       if (one === undefined) throw new NectaryError('not_found', 'no such invitation');
-      if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.key}: block that ${roleOf(one) === 'project' ? 'queen' : 'worker'} instead`);
+      if (one.used !== undefined) throw new NectaryError('state_conflict', `it was used by ${one.used.key}: block that ${roleOf(one) === 'queen' ? 'queen' : 'worker'} instead`);
       return one.taken_back_ms !== undefined ? null : { invitations: file.invitations.map((given) => (given === one ? { ...one, taken_back_ms: now } : given)) };
     });
     if (changed) this.options.say(`invitation ${change.id.slice(0, 8)} taken back`);
@@ -204,7 +204,7 @@ export class FileInvitations implements Invitations {
     const state = stateOf(one, this.options.clock.nowMs());
     if (state === 'used') return 'the invitation was used by another machine, and lets in one: ask for another';
     if (state !== 'open') return `the invitation is ${state}: ask for another`;
-    return one.project === undefined || file.projects.includes(one.project) ? null : 'the queen of the invitation is no longer let in to the node';
+    return one.queen === undefined || file.queens.includes(one.queen) ? null : 'the queen of the invitation is no longer let in to the node';
   }
 
   private edit(next: (now: AdmittedFile) => Partial<AdmittedFile> | null): boolean {

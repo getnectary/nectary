@@ -1,11 +1,11 @@
 // Sealing: what keeps the node from reading a job. The node carries sealed bytes and never holds
 // a key that opens them.
 //
-// - A job has one job key, made from the project's seed and the job id. The project can always
+// - A job has one job key, made from the queen's seed and the job id. The queen can always
 //   make it again; nothing is stored.
-// - The job key is wrapped once for each donor that may run the job. A donor's key for receiving
-//   secrets is its signing key in another form (Ed25519 to X25519), so a project can wrap for any
-//   donor it knows by id, without asking anyone for a second key.
+// - The job key is wrapped once for each worker that may run the job. A worker's key for receiving
+//   secrets is its signing key in another form (Ed25519 to X25519), so a queen can wrap for any
+//   worker it knows by id, without asking anyone for a second key.
 // - Parts of messages (instructions, a result's text) are sealed with keys made from the job key.
 // - Blobs are sealed in pieces, each with its number, so one never has to be whole in memory and
 //   a blob that was cut or reordered does not open.
@@ -66,7 +66,7 @@ function decrypt(key: Uint8Array, nonce: Uint8Array, sealed: Uint8Array, bound: 
   }
 }
 
-// ---- a donor's key for receiving secrets -------------------------------------------------------
+// ---- a worker's key for receiving secrets -------------------------------------------------------
 
 function littleEndian(bytes: Uint8Array): bigint {
   let value = 0n;
@@ -129,55 +129,55 @@ function shared(privateKey: KeyObject, publicRaw: Uint8Array): Uint8Array | null
   }
 }
 
-/** What a wrap is tied to: it opens for this job of this project and for no other. */
+/** What a wrap is tied to: it opens for this job of this queen and for no other. */
 export interface WrapFor {
   job_id: string;
-  project: KeyId;
+  queen: KeyId;
 }
 
-/** A job key that only `donor` can open. `epk` and `box` are base64url. */
+/** A job key that only `worker` can open. `epk` and `box` are base64url. */
 export interface KeyWrap {
-  donor: KeyId;
+  worker: KeyId;
   epk: string;
   box: string;
 }
 
-function wrapInfo(about: WrapFor, donor: KeyId): string {
-  return `nectary/wrap/v1\n${about.project}\n${about.job_id}\n${donor}`;
+function wrapInfo(about: WrapFor, worker: KeyId): string {
+  return `nectary/wrap/v1\n${about.queen}\n${about.job_id}\n${worker}`;
 }
 
-function wrapKey(secret: Uint8Array, epk: Uint8Array, donorPublic: Uint8Array, info: string): Uint8Array {
-  return hkdf(secret, concatBytes(epk, donorPublic), info);
+function wrapKey(secret: Uint8Array, epk: Uint8Array, workerPublic: Uint8Array, info: string): Uint8Array {
+  return hkdf(secret, concatBytes(epk, workerPublic), info);
 }
 
 /**
- * Wraps a job key for one donor. `oneUse` is 32 bytes that are used for this wrap and never
- * again: take them from the `Random` port. Throws `bad_request` if `donor` cannot receive one.
+ * Wraps a job key for one worker. `oneUse` is 32 bytes that are used for this wrap and never
+ * again: take them from the `Random` port. Throws `bad_request` if `worker` cannot receive one.
  */
-export function wrapJobKey(jobKey: Uint8Array, donor: KeyId, about: WrapFor, oneUse: Uint8Array): KeyWrap {
+export function wrapJobKey(jobKey: Uint8Array, worker: KeyId, about: WrapFor, oneUse: Uint8Array): KeyWrap {
   if (jobKey.length !== KEY_LENGTH || oneUse.length !== KEY_LENGTH) {
     throw new NectaryError('bad_request', `a job key and the bytes to wrap it with are ${KEY_LENGTH} bytes each`);
   }
-  const donorPublic = boxPublicOf(donor);
+  const workerPublic = boxPublicOf(worker);
   const ours = x25519Private(oneUse);
-  const secret = donorPublic === null ? null : shared(ours, donorPublic);
-  if (donorPublic === null || secret === null) {
-    throw new NectaryError('bad_request', 'this donor key cannot be sent a job key');
+  const secret = workerPublic === null ? null : shared(ours, workerPublic);
+  if (workerPublic === null || secret === null) {
+    throw new NectaryError('bad_request', 'this worker key cannot be sent a job key');
   }
   const epk = rawPublic(ours);
-  const info = wrapInfo(about, donor);
-  const box = encrypt(wrapKey(secret, epk, donorPublic, info), ZERO_NONCE, jobKey, utf8(info));
-  return { donor, epk: toBase64Url(epk), box: toBase64Url(box) };
+  const info = wrapInfo(about, worker);
+  const box = encrypt(wrapKey(secret, epk, workerPublic, info), ZERO_NONCE, jobKey, utf8(info));
+  return { worker, epk: toBase64Url(epk), box: toBase64Url(box) };
 }
 
-export interface DonorBox {
+export interface WorkerBox {
   readonly id: KeyId;
-  /** The job key inside a wrap made for this donor and this job, or null. */
+  /** The job key inside a wrap made for this worker and this job, or null. */
   unwrap(wrap: KeyWrap, about: WrapFor): Uint8Array | null;
 }
 
-/** The receiving side of a donor's key, from the same seed as its signing key. */
-export function donorBoxFromSeed(seed: Uint8Array): DonorBox {
+/** The receiving side of a worker's key, from the same seed as its signing key. */
+export function workerBoxFromSeed(seed: Uint8Array): WorkerBox {
   const id = keyPairFromSeed(seed).id;
   // The Ed25519 private scalar is the first half of SHA-512(seed); X25519 clamps it the same way.
   const privateKey = x25519Private(createHash('sha512').update(seed).digest().subarray(0, KEY_LENGTH));
@@ -185,7 +185,7 @@ export function donorBoxFromSeed(seed: Uint8Array): DonorBox {
   return {
     id,
     unwrap(wrap, about) {
-      if (wrap.donor !== id) return null;
+      if (wrap.worker !== id) return null;
       const epk = fromBase64Url(wrap.epk);
       const box = fromBase64Url(wrap.box);
       if (epk === null || box === null || epk.length !== KEY_LENGTH) return null;
@@ -198,19 +198,19 @@ export function donorBoxFromSeed(seed: Uint8Array): DonorBox {
   };
 }
 
-// ---- a project's keys --------------------------------------------------------------------------
+// ---- a queen's keys --------------------------------------------------------------------------
 
-export interface ProjectSecrets {
+export interface QueenSecrets {
   /** The key of one job. The same job id always gives the same key. */
   jobKey(jobId: string): Uint8Array;
   /**
    * The key of one input blob, from the hash of its clear content: the same file is the same
-   * sealed blob within a project, and another one in any other project.
+   * sealed blob within a queen, and another one in any other queen.
    */
   blobKey(clearSha256: string): Uint8Array;
 }
 
-export function projectSecretsFromSeed(seed: Uint8Array): ProjectSecrets {
+export function queenSecretsFromSeed(seed: Uint8Array): QueenSecrets {
   if (seed.length !== KEY_LENGTH) throw new Error(`seed must be ${KEY_LENGTH} bytes`);
   const root = hkdf(seed, NO_SALT, 'nectary/seal/v1');
   return {
@@ -228,8 +228,8 @@ export function projectSecretsFromSeed(seed: Uint8Array): ProjectSecrets {
 export const PART = {
   job: (jobId: string) => `job\n${jobId}`,
   followup: (jobId: string, seq: number) => `followup\n${jobId}\n${seq}`,
-  result: (jobId: string, seq: number, donor: KeyId) => `result\n${jobId}\n${seq}\n${donor}`,
-  log: (jobId: string, donor: KeyId) => `log\n${jobId}\n${donor}`,
+  result: (jobId: string, seq: number, worker: KeyId) => `result\n${jobId}\n${seq}\n${worker}`,
+  log: (jobId: string, worker: KeyId) => `log\n${jobId}\n${worker}`,
 } as const;
 
 function partKey(jobKey: Uint8Array, label: string): Uint8Array {
@@ -270,7 +270,7 @@ function pieceNonce(index: number, last: boolean): Uint8Array {
 const NOTHING = new Uint8Array(0);
 
 /**
- * Seals a blob as it is read. A key seals one content only: for an input, `ProjectSecrets.blobKey`
+ * Seals a blob as it is read. A key seals one content only: for an input, `QueenSecrets.blobKey`
  * of its clear hash; for any other blob, 32 new bytes from the `Random` port.
  */
 export class BlobSealer {

@@ -1,5 +1,5 @@
 # The image a command job runs in when it names none: what most builds need, and no agent CLI (for
-# that see docs/agent-image.md). Built on each donor: nectary image build
+# that see docs/agent-image.md). Built on each worker: nectary image build
 #
 # Raise nectary.general with each change, and say in nectary.notes what a queen should know of it.
 FROM node:24@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624

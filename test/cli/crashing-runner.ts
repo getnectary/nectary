@@ -1,4 +1,4 @@
-// A runner module for `src/cli/donor.ts --runner` with a fault nobody catches, soon after the start.
+// A runner module for `src/cli/worker.ts --runner` with a fault nobody catches, soon after the start.
 
 import type { Clock } from '../../src/ports.ts';
 import fake from './fake-runner.ts';

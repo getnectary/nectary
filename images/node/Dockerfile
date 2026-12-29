@@ -1,6 +1,6 @@
 # A node in a container, built from this repository with nothing but docker: docs/node-image.md
 #
-# The base is the image donors already use for a job's way out (src/donor/docker-runner.ts).
+# The base is the image workers already use for a job's way out (src/worker/docker-runner.ts).
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 
 # Apart, so that pnpm and what it downloads stay out of the image. A test, which reaches no network, brings this
@@ -14,7 +14,7 @@ FROM base
 COPY package.json /app/
 COPY --from=deps /deps/node_modules /app/node_modules
 COPY src /app/src
-# For the machines that join: the node hands them this program whole, and a donor builds its image from it.
+# For the machines that join: the node hands them this program whole, and a worker builds its image from it.
 COPY images/general /app/images/general
 # `docker exec <container> nectary node show` and the rest. /data is the node: what it knows is there and nowhere else.
 RUN ln -s /app/src/cli/nectary.ts /usr/local/bin/nectary && mkdir -m 700 /data && chown node:node /data

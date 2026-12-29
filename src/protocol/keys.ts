@@ -1,4 +1,4 @@
-// Identity. A project and a donor are each an Ed25519 key. The public key, written as
+// Identity. A queen and a worker are each an Ed25519 key. The public key, written as
 // "ed25519:<base64url of 32 bytes>", is the id used everywhere in the protocol.
 
 import { createPrivateKey, createPublicKey, sign as nodeSign, verify as nodeVerify } from 'node:crypto';

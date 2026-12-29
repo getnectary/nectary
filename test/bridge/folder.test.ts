@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DirJournal, folderBody, MemoryJournal, sealDraft, sealInput, type FolderEntry } from '../../src/bridge/index.ts';
 import { fileBody, joined, PIECE_BYTES, type Body } from '../../src/node/index.ts';
 import { packArchive, utf8 } from '../../src/protocol/index.ts';
-import { project } from './world.ts';
+import { queen } from './world.ts';
 
 const made: string[] = [];
 afterEach(() => made.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -56,9 +56,9 @@ describe('an input sealed through drafts', () => {
     const dir = tempDir();
     writeFileSync(join(dir, 'big'), big);
     const journal = new DirJournal(join(dir, 'journal'));
-    const whole = sealInput(project.secrets, big);
+    const whole = sealInput(queen.secrets, big);
     for (const [body, newBlob] of [[fileBody(join(dir, 'big')), () => journal.newBlob()], [big, () => new MemoryJournal().newBlob()]] as const) {
-      const { sealed, ...said } = sealDraft(project.secrets, body, newBlob);
+      const { sealed, ...said } = sealDraft(queen.secrets, body, newBlob);
       expect(said).toEqual({ sha256: whole.sha256, size: big.length, ref: whole.ref });
       expect(Buffer.compare(joined(sealed.keep()), whole.sealed)).toBe(0);
     }
@@ -68,10 +68,10 @@ describe('an input sealed through drafts', () => {
   it('reads its source once: one that changes from a reading to the next is never sealed under two contents', () => {
     let readings = 0;
     const shifting: Body = { size: 1, read: () => [utf8(String((readings += 1)))] };
-    const { sealed, sha256 } = sealDraft(project.secrets, shifting, () => new MemoryJournal().newBlob());
+    const { sealed, sha256 } = sealDraft(queen.secrets, shifting, () => new MemoryJournal().newBlob());
     expect(readings).toBe(1);
-    expect(joined(sealed.body())).toEqual(sealInput(project.secrets, utf8('1')).sealed);
-    expect(sha256).toBe(sealInput(project.secrets, utf8('1')).sha256);
+    expect(joined(sealed.body())).toEqual(sealInput(queen.secrets, utf8('1')).sealed);
+    expect(sha256).toBe(sealInput(queen.secrets, utf8('1')).sha256);
   });
 
   it('leaves nothing when its source cannot be read to the end', () => {
@@ -84,7 +84,7 @@ describe('an input sealed through drafts', () => {
         throw new Error('gone');
       },
     };
-    expect(() => sealDraft(project.secrets, broken, () => journal.newBlob())).toThrow('gone');
+    expect(() => sealDraft(queen.secrets, broken, () => journal.newBlob())).toThrow('gone');
     expect(readdirSync(join(dir, 'blobs'))).toEqual([]);
   });
 });

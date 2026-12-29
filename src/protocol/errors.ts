@@ -22,7 +22,7 @@ export const ERROR_CODES = {
   not_found: { http: 404, retryable: false },
   state_conflict: { http: 409, retryable: false },
   lease_expired: { http: 409, retryable: false },
-  donor_lost: { http: 409, retryable: false },
+  worker_lost: { http: 409, retryable: false },
   hash_mismatch: { http: 422, retryable: true },
   // Not retryable as-is: upload the blobs in `details.sha256` first, then send again.
   missing_blobs: { http: 422, retryable: false },

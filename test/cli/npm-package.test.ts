@@ -53,7 +53,7 @@ describe('the npm package', () => {
   });
 
   it('carries what a page takes in as it is in the repository', () => {
-    for (const name of ['face.js', 'face.css', 'node-page.html', 'queen-page.html', 'donor-page.html']) {
+    for (const name of ['face.js', 'face.css', 'node-page.html', 'queen-page.html', 'worker-page.html']) {
       expect(readFileSync(join(made, 'lib', 'cli', name), 'utf8'), name).toBe(readFileSync(join(ROOT, 'src', 'cli', name), 'utf8'));
     }
   });
@@ -71,8 +71,8 @@ describe('the npm package', () => {
     const run = (...args: string[]) => nectary(home, args, { program });
     expect(run('init').out).toContain(`node ${join(made, 'lib', 'cli', 'nectary.js')} bridge`);
     const worker = folder();
-    expect(nectary(worker, ['join', codeIn(run('invite', 'donor').out), '--host', '--no-start'], { program }).code).toBe(0);
-    await up(worker, ['donor', '--claim-every-ms', '100', '--plain'], /connected to the node/, program);
+    expect(nectary(worker, ['join', codeIn(run('invite', 'worker').out), '--host', '--no-start'], { program }).code).toBe(0);
+    await up(worker, ['worker', '--claim-every-ms', '100', '--plain'], /connected to the node/, program);
     await expect.poll(() => run('accept').out + run('jobs', 'workers').out, { timeout: 10_000 }).toContain('is online');
     const started = run('jobs', 'start', '--', 'echo', 'hello');
     expect(started.code, started.err).toBe(0);

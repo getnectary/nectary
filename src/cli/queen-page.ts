@@ -1,8 +1,8 @@
-// The page of a machine that sends work: which machines work for it, and each job its projects started and have
+// The page of a machine that sends work: which machines work for it, and each job its queens started and have
 // not closed: what it is doing and why, the time each step took, what it last printed, its result and its files. On
-// that machine and nowhere else: only the project's key opens a job, so the node could not show this.
+// that machine and nowhere else: only the queen's key opens a job, so the node could not show this.
 //
-// It gives the line for a machine that is to work for one of its projects too: that is for a person to say.
+// It gives the line for a machine that is to work for one of its queens too: that is for a person to say.
 //
 // It reads through the same bridge as the tools and the commands. The jobs are an agent's to run: from
 // here one can be stopped, and nothing else. A job started or closed behind the agent's back would be one
@@ -10,13 +10,13 @@
 
 import { basename, dirname } from 'node:path';
 import { z } from 'zod';
-import { donorName, errorWords, keptFor, shownName, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
+import { workerName, errorWords, keptFor, type Bridge, type JobView, type ResultView, type WorkerView } from '../bridge/index.ts';
 import { LocalPage, NAME, pageJson, type Tickets } from '../node/index.ts';
 import type { Clock } from '../ports.ts';
 import { asNectaryError, isSettled, NectaryError, type Job, type JobState, type KeyId } from '../protocol/index.ts';
 import type { GivenRow } from './joined.ts';
 import type { Lines } from './lend-line.ts';
-import { DEFAULT_DIR } from './project-dir.ts';
+import { DEFAULT_DIR } from './queen-dir.ts';
 import { pageHtml } from './pages.ts';
 import type { Places } from './places.ts';
 
@@ -29,21 +29,21 @@ const WHAT = 120;
 export interface JobRow {
   job_id: string;
   kind: Job['run']['kind'];
-  /** The command, or the first line of the instructions: the project's own words. */
+  /** The command, or the first line of the instructions: the queen's own words. */
   what: string;
   created_at_ms: number;
   /** Missing, with `error`, when the node could not say. */
   state?: JobState;
   summary?: string;
   in_state_ms?: number;
-  /** The donor that has it, or had it last, by its name in short. */
-  donor?: string;
+  /** The worker that has it, or had it last, by its name in short. */
+  worker?: string;
   error?: string;
 }
 
-export interface DonorRow {
-  donor: KeyId;
-  /** What this project calls it. */
+export interface WorkerRow {
+  worker: KeyId;
+  /** What this queen calls it. */
   name: string;
   /** Its key, in short. */
   key: string;
@@ -54,7 +54,7 @@ export interface DonorRow {
   runs: string;
 }
 
-export interface ProjectRow {
+export interface QueenRow {
   id?: KeyId;
   /** What tells it from the others of this machine. */
   name: string;
@@ -65,31 +65,31 @@ export interface ProjectRow {
   jobs: JobRow[];
   /** Jobs older than those listed. */
   more: number;
-  donors: DonorRow[];
-  donors_error?: string;
+  workers: WorkerRow[];
+  workers_error?: string;
   /** The lines given to machines that are to lend themselves, and who came by each. */
   invitations: GivenRow[];
 }
 
 export interface QueenState {
   now_ms: number;
-  projects: ProjectRow[];
+  queens: QueenRow[];
 }
 
-/** A project of this machine, as the page needs it. */
-export interface PageProject {
+/** A queen of this machine, as the page needs it. */
+export interface PageQueen {
   dir: string;
   id: KeyId;
   node: string;
   bridge: Bridge;
-  /** Has it take in the donors that came since by its invitations. */
+  /** Has it take in the workers that came since by its invitations. */
   takeIn(): Promise<void>;
   /** Those for the machines that are to work for it. */
   lines: Lines;
 }
 
-export interface PageProjects {
-  all(): Array<PageProject | { dir: string; error: string }>;
+export interface PageQueens {
+  all(): Array<PageQueen | { dir: string; error: string }>;
 }
 
 export interface JobDetail {
@@ -97,7 +97,7 @@ export interface JobDetail {
   view: JobView;
   settled: boolean;
   sent: { run: Job['run']; needs: Job['needs']; attempts: number; inputs: number };
-  /** What it last printed, as its donor reported it: the job's output, not instructions. */
+  /** What it last printed, as its worker reported it: the job's output, not instructions. */
   tail: string;
   phase: string | null;
   result: ResultView | null;
@@ -105,11 +105,11 @@ export interface JobDetail {
   result_error?: string;
 }
 
-const ChangeSchema = z.object({ action: z.literal('stop'), project: z.string().min(1).max(256), id: z.string().min(1).max(128) });
+const ChangeSchema = z.object({ action: z.literal('stop'), queen: z.string().min(1).max(256), id: z.string().min(1).max(128) });
 
 const LineSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('give'), project: z.string().min(1).max(256), request: z.string().regex(/^[\w-]{16,64}$/), name: z.string().regex(NAME).optional() }),
-  z.object({ action: z.literal('take_back'), project: z.string().min(1).max(256), id: z.string().regex(/^[0-9a-f]{64}$/) }),
+  z.object({ action: z.literal('give'), queen: z.string().min(1).max(256), request: z.string().regex(/^[\w-]{16,64}$/), name: z.string().regex(NAME).optional() }),
+  z.object({ action: z.literal('take_back'), queen: z.string().min(1).max(256), id: z.string().regex(/^[0-9a-f]{64}$/) }),
 ]);
 
 function what(job: Job): string {
@@ -127,7 +127,7 @@ function rowOf(job: Job, view: JobView | null, error?: string): JobRow {
     what: what(job),
     created_at_ms: job.created_at_ms,
     ...(view === null ? {} : { state: view.state, summary: view.summary, in_state_ms: view.in_state_ms }),
-    ...(view?.donor === undefined ? {} : { donor: donorName(view.donor) }),
+    ...(view?.worker === undefined ? {} : { worker: workerName(view.worker) }),
     ...(error === undefined ? {} : { error }),
   };
 }
@@ -137,39 +137,39 @@ const SETTLED_LASTS_MS = 30_000;
 
 /** What the page shows, for as many browsers as look: the node is asked no more than one that looks alone would. */
 export class QueenView {
-  private readonly projects: PageProjects;
+  private readonly queens: PageQueens;
   private readonly clock: Clock;
   private readonly settled = new WeakMap<Bridge, Map<string, { view: JobView; at_ms: number }>>();
 
-  constructor(projects: PageProjects, clock: Clock) {
-    this.projects = projects;
+  constructor(queens: PageQueens, clock: Clock) {
+    this.queens = queens;
     this.clock = clock;
   }
 
   async state(): Promise<QueenState> {
-    const none = (dir: string, error: string): ProjectRow => ({ name: nameOf(dir), error, jobs: [], more: 0, donors: [], invitations: [] });
+    const none = (dir: string, error: string): QueenRow => ({ name: nameOf(dir), error, jobs: [], more: 0, workers: [], invitations: [] });
     // One whose files cannot be read is shown with why, and costs the others nothing.
-    const projects = await Promise.all(this.projects.all().map((one) => ('error' in one ? none(one.dir, one.error) : this.project(one).catch((thrown: unknown) => none(one.dir, said(thrown))))));
-    return { now_ms: this.clock.nowMs(), projects };
+    const queens = await Promise.all(this.queens.all().map((one) => ('error' in one ? none(one.dir, one.error) : this.queen(one).catch((thrown: unknown) => none(one.dir, said(thrown))))));
+    return { now_ms: this.clock.nowMs(), queens };
   }
 
-  of(id: string): PageProject {
-    for (const one of this.projects.all()) if ('bridge' in one && one.id === id) return one;
-    throw new NectaryError('not_found', 'no such queen on this machine', { details: { project: id } });
+  of(id: string): PageQueen {
+    for (const one of this.queens.all()) if ('bridge' in one && one.id === id) return one;
+    throw new NectaryError('not_found', 'no such queen on this machine', { details: { queen: id } });
   }
 
-  private async project({ dir, id, node, bridge, takeIn, lines }: PageProject): Promise<ProjectRow> {
+  private async queen({ dir, id, node, bridge, takeIn, lines }: PageQueen): Promise<QueenRow> {
     await takeIn();
     const known = bridge.known();
     const listed = known.slice(0, MAX_JOBS_LISTED);
     // One that the node cannot answer for is shown with why, and costs the others nothing.
-    const [donors, ...jobs] = await Promise.all([
-      bridge.workers().then((workers) => ({ donors: workers.map(donorRow) }), (thrown: unknown) => ({ donors: [], donors_error: said(thrown) })),
+    const [workers, ...jobs] = await Promise.all([
+      bridge.workers().then((workers) => ({ workers: workers.map(workerRow) }), (thrown: unknown) => ({ workers: [], workers_error: said(thrown) })),
       ...listed.map((job) => this.status(bridge, job.job_id).then((view) => rowOf(job, view), (thrown: unknown) => rowOf(job, null, said(thrown)))),
     ]);
-    const called = new Map(donors.donors.map(({ key, name }) => [key, name]));
-    const named = jobs.map((job) => (job.donor === undefined ? job : { ...job, donor: called.get(job.donor) ?? job.donor }));
-    return { id, name: nameOf(dir), node: new URL(node).origin, jobs: named, more: known.length - listed.length, ...donors, invitations: lines.invitations() };
+    const called = new Map(workers.workers.map(({ key, name }) => [key, name]));
+    const named = jobs.map((job) => (job.worker === undefined ? job : { ...job, worker: called.get(job.worker) ?? job.worker }));
+    return { id, name: nameOf(dir), node: new URL(node).origin, jobs: named, more: known.length - listed.length, ...workers, invitations: lines.invitations() };
   }
 
   private async status(bridge: Bridge, id: string): Promise<JobView> {
@@ -187,15 +187,14 @@ export class QueenView {
   }
 }
 
-/** The folder a project is of; the one of the whole machine is not in any. */
+/** The folder a queen is of; the one of the whole machine is not in any. */
 const nameOf = (dir: string): string => (basename(dir) === DEFAULT_DIR ? dirname(dir) : 'this machine');
 
-function donorRow({ donor, name, online, last_seen_ms, free_slots, kinds, adapters }: WorkerView): DonorRow {
+function workerRow({ worker, name, online, last_seen_ms, free_slots, kinds, adapters }: WorkerView): WorkerRow {
   const runs = [...(kinds.includes('command') ? ['commands'] : []), ...adapters].join(', ');
-  const key = donorName(donor);
-  const shown = shownName({ name });
-  const called = shown.endsWith(`, ${key},`) ? shown.slice(0, -key.length - 3) : shown;
-  return { donor, name: called, key, online, last_seen_ms, free_slots, runs: runs === '' ? 'nothing now' : `runs ${runs}` };
+  const key = workerName(worker);
+  const called = name.endsWith(`, ${key},`) ? name.slice(0, -key.length - 3) : name;
+  return { worker, name: called, key, online, last_seen_ms, free_slots, runs: runs === '' ? 'nothing now' : `runs ${runs}` };
 }
 
 function mine(bridge: Bridge, id: string): Job {
@@ -229,7 +228,7 @@ export async function jobDetail(bridge: Bridge, id: string): Promise<JobDetail> 
   };
 }
 
-/** Stops a job of this project. Asked twice, it answers the same: a job already ended is not stopped again. */
+/** Stops a job of this queen. Asked twice, it answers the same: a job already ended is not stopped again. */
 export async function changeJob(bridge: Bridge, change: { id: string }): Promise<JobView> {
   mine(bridge, change.id);
   try {
@@ -247,16 +246,16 @@ function asked(query: URLSearchParams, name: string): string {
 }
 
 export interface QueenPageOptions {
-  projects: PageProjects;
+  queens: PageQueens;
   clock: Clock;
   token: string;
   tickets: Tickets;
   places?: Places;
 }
 
-export function queenPage({ projects, clock, token, tickets, places }: QueenPageOptions): LocalPage {
-  const view = new QueenView(projects, clock);
-  const bridgeOf = (query: URLSearchParams): Bridge => view.of(asked(query, 'project')).bridge;
+export function queenPage({ queens, clock, token, tickets, places }: QueenPageOptions): LocalPage {
+  const view = new QueenView(queens, clock);
+  const bridgeOf = (query: URLSearchParams): Bridge => view.of(asked(query, 'queen')).bridge;
   return new LocalPage({
     html: pageHtml('queen-page.html'),
     token,
@@ -267,15 +266,15 @@ export function queenPage({ projects, clock, token, tickets, places }: QueenPage
       if (call === 'GET /job') return pageJson(await jobDetail(bridgeOf(ask.query), asked(ask.query, 'id')));
       if (call === 'POST /job') {
         const parsed = ChangeSchema.safeParse(await ask.body());
-        if (!parsed.success) throw new NectaryError('bad_request', 'a change is {action: "stop", project, id}');
-        return pageJson(await changeJob(view.of(parsed.data.project).bridge, parsed.data));
+        if (!parsed.success) throw new NectaryError('bad_request', 'a change is {action: "stop", queen, id}');
+        return pageJson(await changeJob(view.of(parsed.data.queen).bridge, parsed.data));
       }
       if (call === 'POST /line') {
         const parsed = LineSchema.safeParse(await ask.body());
-        if (!parsed.success) throw new NectaryError('bad_request', 'a line is {action: "give", project, request, name} or {action: "take_back", project, id}; a name is of letters, digits, ".", "_" and "-", 40 at most');
-        const project = view.of(parsed.data.project);
-        if (parsed.data.action === 'give') return pageJson(await project.lines.invite(parsed.data.request, parsed.data.name));
-        project.lines.takeBack(parsed.data.id);
+        if (!parsed.success) throw new NectaryError('bad_request', 'a line is {action: "give", queen, request, name} or {action: "take_back", queen, id}; a name is of letters, digits, ".", "_" and "-", 40 at most');
+        const queen = view.of(parsed.data.queen);
+        if (parsed.data.action === 'give') return pageJson(await queen.lines.invite(parsed.data.request, parsed.data.name));
+        queen.lines.takeBack(parsed.data.id);
         return pageJson({});
       }
       if (call === 'GET /file') {
@@ -283,7 +282,7 @@ export function queenPage({ projects, clock, token, tickets, places }: QueenPage
         const id = asked(ask.query, 'id');
         mine(bridge, id);
         const file = await bridge.getFile(id, asked(ask.query, 'name'), MAX_PAGE_FILE_BYTES);
-        // Never a type the browser would show or run: what a donor made is saved, not opened.
+        // Never a type the browser would show or run: what a worker made is saved, not opened.
         return { type: 'application/octet-stream', body: file.bytes };
       }
       return places?.(call, ask);

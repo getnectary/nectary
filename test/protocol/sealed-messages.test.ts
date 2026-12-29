@@ -9,13 +9,13 @@ import {
   SEALED_REASONS_BY_STATUS,
   SealedJobSchema,
   SealedResultSchema,
-  donorBoxFromSeed,
+  workerBoxFromSeed,
   jobSecretProblem,
   keyPairFromSeed,
   open,
   openAs,
   openSecret,
-  projectSecretsFromSeed,
+  queenSecretsFromSeed,
   resultSecretProblem,
   seal,
   sealSecret,
@@ -32,13 +32,13 @@ import {
 
 const seed = (byte: number) => new Uint8Array(32).fill(byte);
 const nonce = (byte: number) => new Uint8Array(12).fill(byte);
-const project = keyPairFromSeed(seed(1));
-const donor = keyPairFromSeed(seed(2));
-const donorBox = donorBoxFromSeed(seed(2));
+const queen = keyPairFromSeed(seed(1));
+const worker = keyPairFromSeed(seed(2));
+const workerBox = workerBoxFromSeed(seed(2));
 const other = keyPairFromSeed(seed(3));
 const JOB = 'a'.repeat(32);
-const jobKey = projectSecretsFromSeed(seed(1)).jobKey(JOB);
-const about = { job_id: JOB, project: project.id };
+const jobKey = queenSecretsFromSeed(seed(1)).jobKey(JOB);
+const about = { job_id: JOB, queen: queen.id };
 const INSTRUCTIONS = 'sum the numbers in numbers.txt and write the total to out/total.txt';
 const blobKey = toBase64Url(seed(7));
 const clearHash = 'c'.repeat(64);
@@ -65,13 +65,13 @@ function jobSecret(overrides: Partial<JobSecretDraft> = {}): JobSecretDraft {
 function sealedJob(overrides: Partial<SealedJobDraft> = {}): SealedJobDraft {
   return {
     job_id: JOB,
-    project: project.id,
+    queen: queen.id,
     created_at_ms: 1000,
     expires_at_ms: 2000,
     run: { kind: 'agent', adapters: ['fake'] },
     blobs: [{ sha256: storedHash, size: sealedBlobSize(100) }],
-    donors: { allow: [donor.id] },
-    keys: [wrapJobKey(jobKey, donor.id, about, seed(9))],
+    workers: { allow: [worker.id] },
+    keys: [wrapJobKey(jobKey, worker.id, about, seed(9))],
     sealed: sealSecret('job', jobSecret(), jobKey, PART.job(JOB), nonce(1)),
     ...overrides,
   };
@@ -90,29 +90,29 @@ function sealedResult(overrides: Partial<SealedResultDraft> = {}): SealedResultD
     job_id: JOB,
     job_sha256: 'e'.repeat(64),
     seq: 0,
-    donor: donor.id,
+    worker: worker.id,
     status: 'done',
     blobs: [{ sha256: storedHash, size: sealedBlobSize(2) }],
     started_at_ms: 1000,
     finished_at_ms: 1500,
-    sealed: sealSecret('result', resultSecret(), jobKey, PART.result(JOB, 0, donor.id), nonce(2)),
+    sealed: sealSecret('result', resultSecret(), jobKey, PART.result(JOB, 0, worker.id), nonce(2)),
     ...overrides,
   };
 }
 
 describe('a sealed job', () => {
-  it('goes from the project to the donor: signed, opened with the wrap, and the same as it was written', () => {
-    const envelope = seal('sealed_job', sealedJob(), project);
+  it('goes from the queen to the worker: signed, opened with the wrap, and the same as it was written', () => {
+    const envelope = seal('sealed_job', sealedJob(), queen);
     const opened = openAs('sealed_job', envelope);
-    const wrap = opened.payload.keys.find((entry) => entry.donor === donorBox.id)!;
-    const key = donorBox.unwrap(wrap, { job_id: opened.payload.job_id, project: opened.payload.project })!;
+    const wrap = opened.payload.keys.find((entry) => entry.worker === workerBox.id)!;
+    const key = workerBox.unwrap(wrap, { job_id: opened.payload.job_id, queen: opened.payload.queen })!;
     const secret = openSecret('job', opened.payload.sealed, key, PART.job(opened.payload.job_id));
     expect(secret).toEqual(JobSecretSchema.parse(jobSecret()));
     expect(jobSecretProblem(opened.payload, secret)).toBeNull();
   });
 
   it('shows whoever carries it neither the instructions, nor a file name, nor a clear hash, nor a key, nor the model', () => {
-    const envelope = seal('sealed_job', sealedJob(), project);
+    const envelope = seal('sealed_job', sealedJob(), queen);
     const carried = Buffer.from(envelope.payload, 'base64url').toString('utf8');
     for (const secret of [INSTRUCTIONS, 'numbers.txt', clearHash, blobKey, 'some-model']) {
       expect(carried).not.toContain(secret);
@@ -122,31 +122,31 @@ describe('a sealed job', () => {
   });
 
   it('fills in the same defaults as a clear job', () => {
-    const job = SealedJobSchema.parse(sealedJob({ donors: undefined, blobs: undefined, sealed: sealSecret('job', jobSecret({ inputs: [] }), jobKey, PART.job(JOB), nonce(1)) }));
+    const job = SealedJobSchema.parse(sealedJob({ workers: undefined, blobs: undefined, sealed: sealSecret('job', jobSecret({ inputs: [] }), jobKey, PART.job(JOB), nonce(1)) }));
     expect(job.attempts).toBe(1);
     expect(job.blobs).toEqual([]);
-    expect(job.donors).toEqual({ allow: [], deny: [] });
+    expect(job.workers).toEqual({ allow: [], deny: [] });
     expect(job.needs.sandbox).toBe('docker');
   });
 
   it('is its own type on the wire, and is not taken for a follow-up', () => {
-    const envelope = seal('sealed_job', sealedJob(), project);
-    expect(envelope.type).toBe('nectary/job.v2');
+    const envelope = seal('sealed_job', sealedJob(), queen);
+    expect(envelope.type).toBe('nectary/job.v3');
     expect(open(envelope).kind).toBe('sealed_job');
     expect(codeOf(() => openAs('sealed_followup', envelope))).toBe('bad_request');
-    expect(codeOf(() => open({ ...envelope, type: 'nectary/followup.v2' }))).toBe('bad_signature');
+    expect(codeOf(() => open({ ...envelope, type: 'nectary/followup.v3' }))).toBe('bad_signature');
   });
 
-  it('must be signed by its project', () => {
+  it('must be signed by its queen', () => {
     expect(codeOf(() => seal('sealed_job', sealedJob(), other))).toBe('bad_request');
   });
 
   it.each([
     ['no wrap at all', { keys: [] }],
-    ['two wraps for one donor', { keys: [wrapJobKey(jobKey, donor.id, about, seed(9)), wrapJobKey(jobKey, donor.id, about, seed(8))] }],
-    ['a wrap for a donor the job does not allow', { keys: [wrapJobKey(jobKey, other.id, about, seed(9))] }],
-    ['a wrap for a donor the job denies', { donors: { allow: [], deny: [donor.id] } }],
-    ['a wrap that is not the size of one', { keys: [{ donor: donor.id, epk: 'abc', box: 'abc' }] }],
+    ['two wraps for one worker', { keys: [wrapJobKey(jobKey, worker.id, about, seed(9)), wrapJobKey(jobKey, worker.id, about, seed(8))] }],
+    ['a wrap for a worker the job does not allow', { keys: [wrapJobKey(jobKey, other.id, about, seed(9))] }],
+    ['a wrap for a worker the job denies', { workers: { allow: [], deny: [worker.id] } }],
+    ['a wrap that is not the size of one', { keys: [{ worker: worker.id, epk: 'abc', box: 'abc' }] }],
     ['the same blob twice', { blobs: [{ sha256: storedHash, size: 1 }, { sha256: storedHash, size: 1 }] }],
     ['no sealed part', { sealed: '' }],
     ['a sealed part that is not base64url', { sealed: 'not base64 !' }],
@@ -158,7 +158,7 @@ describe('a sealed job', () => {
 
   it('never carries in clear what belongs in the sealed part, even when a caller puts it there', () => {
     const draft = { ...sealedJob(), run: { kind: 'agent', adapters: ['fake'], instructions: INSTRUCTIONS, model: 'some-model' }, inputs: [{ path: 'numbers.txt' }] };
-    const carried = Buffer.from(seal('sealed_job', draft as SealedJobDraft, project).payload, 'base64url').toString('utf8');
+    const carried = Buffer.from(seal('sealed_job', draft as SealedJobDraft, queen).payload, 'base64url').toString('utf8');
     for (const secret of [INSTRUCTIONS, 'some-model', 'numbers.txt']) expect(carried).not.toContain(secret);
   });
 
@@ -168,21 +168,21 @@ describe('a sealed job', () => {
         const bytes = new Uint8Array(32);
         bytes[0] = index & 0xff;
         bytes[1] = index >> 8;
-        return { donor: keyPairFromSeed(bytes).id, epk: 'A'.repeat(43), box: 'A'.repeat(64) };
+        return { worker: keyPairFromSeed(bytes).id, epk: 'A'.repeat(43), box: 'A'.repeat(64) };
       });
-    expect(SealedJobSchema.safeParse(sealedJob({ donors: {}, keys: wraps(MAX_KEY_WRAPS) })).success).toBe(true);
-    expect(SealedJobSchema.safeParse(sealedJob({ donors: {}, keys: wraps(MAX_KEY_WRAPS + 1) })).success).toBe(false);
-    expect(() => seal('sealed_job', sealedJob({ donors: {}, keys: wraps(MAX_KEY_WRAPS) }), project)).not.toThrow();
+    expect(SealedJobSchema.safeParse(sealedJob({ workers: {}, keys: wraps(MAX_KEY_WRAPS) })).success).toBe(true);
+    expect(SealedJobSchema.safeParse(sealedJob({ workers: {}, keys: wraps(MAX_KEY_WRAPS + 1) })).success).toBe(false);
+    expect(() => seal('sealed_job', sealedJob({ workers: {}, keys: wraps(MAX_KEY_WRAPS) }), queen)).not.toThrow();
   });
 });
 
 describe('the sealed part of a job', () => {
   const job = SealedJobSchema.parse(sealedJob());
 
-  it('does not open for a donor with no wrap, nor with the key of another job', () => {
-    const stranger = donorBoxFromSeed(seed(3));
+  it('does not open for a worker with no wrap, nor with the key of another job', () => {
+    const stranger = workerBoxFromSeed(seed(3));
     expect(stranger.unwrap(job.keys[0]!, about)).toBeNull();
-    const wrong = projectSecretsFromSeed(seed(1)).jobKey('b'.repeat(32));
+    const wrong = queenSecretsFromSeed(seed(1)).jobKey('b'.repeat(32));
     expect(codeOf(() => openSecret('job', job.sealed, wrong, PART.job(JOB)))).toBe('bad_signature');
   });
 
@@ -250,8 +250,8 @@ describe('the sealed part of a job', () => {
 describe('a sealed follow-up', () => {
   it('goes round, and opens only as the follow-up with its own seq', () => {
     const sealed = sealSecret('followup', { instructions: 'now double it' }, jobKey, PART.followup(JOB, 1), nonce(5));
-    const envelope = seal('sealed_followup', { job_id: JOB, project: project.id, seq: 1, prev_result: 'f'.repeat(64), sealed, expires_at_ms: 5000 }, project);
-    expect(envelope.type).toBe('nectary/followup.v2');
+    const envelope = seal('sealed_followup', { job_id: JOB, queen: queen.id, seq: 1, prev_result: 'f'.repeat(64), sealed, expires_at_ms: 5000 }, queen);
+    expect(envelope.type).toBe('nectary/followup.v3');
     expect(Buffer.from(envelope.payload, 'base64url').toString('utf8')).not.toContain('double');
     const opened = openAs('sealed_followup', envelope).payload;
     expect(openSecret('followup', opened.sealed, jobKey, PART.followup(JOB, opened.seq))).toEqual({ instructions: 'now double it' });
@@ -261,30 +261,30 @@ describe('a sealed follow-up', () => {
 });
 
 describe('a sealed result', () => {
-  it('goes from the donor to the project, and shows whoever carries it neither message nor file names', () => {
-    const envelope = seal('sealed_result', sealedResult(), donor);
-    expect(envelope.type).toBe('nectary/result.v2');
+  it('goes from the worker to the queen, and shows whoever carries it neither message nor file names', () => {
+    const envelope = seal('sealed_result', sealedResult(), worker);
+    expect(envelope.type).toBe('nectary/result.v3');
     const carried = Buffer.from(envelope.payload, 'base64url').toString('utf8');
     for (const secret of ['the total is 42', 'total.txt', clearHash, blobKey]) expect(carried).not.toContain(secret);
     const opened = openAs('sealed_result', envelope).payload;
-    const secret = openSecret('result', opened.sealed!, jobKey, PART.result(JOB, opened.seq, opened.donor));
+    const secret = openSecret('result', opened.sealed!, jobKey, PART.result(JOB, opened.seq, opened.worker));
     expect(secret).toEqual(ResultSecretSchema.parse(resultSecret()));
     expect(resultSecretProblem(opened, secret)).toBeNull();
   });
 
-  it('does not open as the result of another donor or of another seq', () => {
+  it('does not open as the result of another worker or of another seq', () => {
     const result = SealedResultSchema.parse(sealedResult());
     expect(codeOf(() => openSecret('result', result.sealed!, jobKey, PART.result(JOB, 0, other.id)))).toBe('bad_signature');
-    expect(codeOf(() => openSecret('result', result.sealed!, jobKey, PART.result(JOB, 1, donor.id)))).toBe('bad_signature');
+    expect(codeOf(() => openSecret('result', result.sealed!, jobKey, PART.result(JOB, 1, worker.id)))).toBe('bad_signature');
   });
 
-  it('must be signed by its donor', () => {
+  it('must be signed by its worker', () => {
     expect(codeOf(() => seal('sealed_result', sealedResult(), other))).toBe('bad_request');
   });
 
   it('names the follow-up it answers, and the first result names none', () => {
     const followup = sha256Hex(utf8('a follow-up'));
-    const sealed = sealSecret('result', resultSecret({ files: [] }), jobKey, PART.result(JOB, 1, donor.id), nonce(2));
+    const sealed = sealSecret('result', resultSecret({ files: [] }), jobKey, PART.result(JOB, 1, worker.id), nonce(2));
     expect(SealedResultSchema.safeParse(sealedResult({ seq: 1, followup_sha256: followup, blobs: [], sealed })).success).toBe(true);
     expect(SealedResultSchema.safeParse(sealedResult({ seq: 1, blobs: [], sealed })).success).toBe(false);
     expect(SealedResultSchema.safeParse(sealedResult({ seq: 0, followup_sha256: followup })).success).toBe(false);
@@ -295,16 +295,16 @@ describe('a sealed result', () => {
     expect(SealedResultSchema.safeParse(sealedResult({ sealed: undefined })).success).toBe(false);
   });
 
-  it('lets a donor with no key say so: refused, sealed_unreadable, and nothing sealed', () => {
+  it('lets a worker with no key say so: refused, sealed_unreadable, and nothing sealed', () => {
     const refusal = sealedResult({ status: 'refused', reason: 'sealed_unreadable', blobs: [], sealed: undefined });
-    expect(() => seal('sealed_result', refusal, donor)).not.toThrow();
+    expect(() => seal('sealed_result', refusal, worker)).not.toThrow();
     expect(SealedResultSchema.safeParse({ ...refusal, sealed: sealedResult().sealed }).success).toBe(false);
     expect(SealedResultSchema.safeParse(sealedResult({ status: 'failed', reason: 'sealed_unreadable', blobs: [], sealed: undefined })).success).toBe(false);
   });
 
   it('keeps the rule of a reason for every status but done, from a list with no repeats', () => {
     expect(new Set(ALL_SEALED_REASONS).size).toBe(ALL_SEALED_REASONS.length);
-    expect(SEALED_REASONS_BY_STATUS.refused).toContain('policy_project');
+    expect(SEALED_REASONS_BY_STATUS.refused).toContain('policy_queen');
     expect(SealedResultSchema.safeParse(sealedResult({ status: 'failed' })).success).toBe(false);
     expect(SealedResultSchema.safeParse(sealedResult({ reason: 'agent_crashed' })).success).toBe(false);
     expect(SealedResultSchema.safeParse(sealedResult({ status: 'failed', reason: 'agent_crashed' })).success).toBe(true);
@@ -316,6 +316,6 @@ describe('a sealed result', () => {
     expect(resultSecretProblem(result, ResultSecretSchema.parse(resultSecret({ files: [] })))).toMatch(/does not use/);
     expect(resultSecretProblem(SealedResultSchema.parse(sealedResult({ blobs: [{ sha256: storedHash, size: 2 }] })), ResultSecretSchema.parse(resultSecret()))).toMatch(/size/);
     const twice = [...resultSecret().files!, ...resultSecret().files!];
-    expect(codeOf(() => sealSecret('result', resultSecret({ files: twice }), jobKey, PART.result(JOB, 0, donor.id), nonce(2)))).toBe('bad_request');
+    expect(codeOf(() => sealSecret('result', resultSecret({ files: twice }), jobKey, PART.result(JOB, 0, worker.id), nonce(2)))).toBe('bad_request');
   });
 });

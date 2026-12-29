@@ -63,8 +63,8 @@ details > .panel, details > form { margin-top: 8px; }
     </section>
     <section id="here">
       <div class="here">
-        <div><h2 data-text="workers"><span id="donors-count"></span></h2><div class="panel" id="donors"></div></div>
-        <div><h2 data-text="queens"><span id="projects-count"></span></h2><div class="panel" id="projects"></div></div>
+        <div><h2 data-text="workers"><span id="workers-count"></span></h2><div class="panel" id="workers"></div></div>
+        <div><h2 data-text="queens"><span id="queens-count"></span></h2><div class="panel" id="queens"></div></div>
       </div>
       <p class="small under" id="room"></p>
     </section>
@@ -96,7 +96,7 @@ details > .panel, details > form { margin-top: 8px; }
       <details id="by-hand"><summary data-text="by_hand"></summary>
         <form id="add">
           <input id="add-key" data-label="key_label" data-hint="key_hint" autocomplete="off" spellcheck="false" autocapitalize="none">
-          <select id="add-role" data-label="role_label"><option value="donor" data-text="a_worker"></option><option value="project" data-text="a_queen"></option></select>
+          <select id="add-role" data-label="role_label"><option value="worker" data-text="a_worker"></option><option value="queen" data-text="a_queen"></option></select>
           <button type="submit" data-text="let_in"></button>
         </form>
       </details>
@@ -159,7 +159,7 @@ const TEXTS = {
     wait_adapter_paused: { en: 'its agent paused for now', es: 'con su agente en pausa por ahora' },
     wait_refused_before: { en: 'refused it already', es: ['ya lo rechazó', 'ya lo rechazaron'] },
     wait_denied_by_job: { en: 'not one it may go to', es: ['no es de los que puede usar', 'no son de los que puede usar'] },
-    wait_project_not_accepted: { en: 'does not work for its queen', es: ['no trabaja para su queen', 'no trabajan para su queen'] },
+    wait_queen_not_accepted: { en: 'does not work for its queen', es: ['no trabaja para su queen', 'no trabajan para su queen'] },
     wait_kind_not_offered: { en: 'does not run this kind of job', es: ['no ejecuta este tipo de job', 'no ejecutan este tipo de job'] },
     wait_no_such_adapter: { en: 'has not the agent it asks for', es: ['no tiene el agente que pide', 'no tienen el agente que pide'] },
     wait_sandbox_not_offered: { en: 'has not the sandbox it needs', es: ['no tiene el sandbox que necesita', 'no tienen el sandbox que necesita'] },
@@ -280,7 +280,7 @@ const TEXTS = {
     ],
     cause: [
       { en: 'sealed unreadable', es: 'no se pudo abrir lo sellado' },
-      { en: 'policy project', es: 'la política no admite a la queen' },
+      { en: 'policy queen', es: 'la política no admite a la queen' },
       { en: 'policy kind', es: 'la política no admite el tipo de job' },
       { en: 'policy adapter', es: 'la política no admite el agente' },
       { en: 'policy image', es: 'la política no admite la imagen' },
@@ -298,7 +298,7 @@ const TEXTS = {
       { en: 'cli not logged in', es: 'la CLI no tiene la sesión iniciada' },
       { en: 'provider rate limited', es: 'el proveedor limitó el uso' },
       { en: 'cancelled', es: 'cancelado' },
-      { en: 'donor error', es: 'fallo del worker' },
+      { en: 'worker error', es: 'fallo del worker' },
       { en: 'wall time', es: 'se pasó de su límite de tiempo' },
     ],
   },
@@ -368,7 +368,7 @@ async function invite(name) {
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
   const id = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  const code = `nectary1.${base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, token })))}`;
+  const code = `nectary2.${base64url(new TextEncoder().encode(JSON.stringify({ node: state.url, token })))}`;
   made.set(id, { id, name, code, install: state.install });
   if (await act('invitations', { action: 'give', id, for_ms: INVITATION_MS, ...(name === '' ? {} : { name }) })) return true;
   made.delete(id);
@@ -391,7 +391,7 @@ const deeds = (list) => list.map((one) => small(`${upper(retold(one.text, 'deed'
 
 function offer(one) {
   if (one.offer === null) return '';
-  const { free_slots, kinds, sandboxes, adapters, models = {}, resources, paused = [], projects } = one.offer;
+  const { free_slots, kinds, sandboxes, adapters, models = {}, resources, paused = [], queens } = one.offer;
   const clis = adapters.map((name) => (models[name] === undefined ? name : `${name} (${[models[name]].flat().join(', ')})`));
   return [
     say('free_slots', { n: free_slots }),
@@ -399,7 +399,7 @@ function offer(one) {
     sandboxes.length === 0 ? say('inside_nothing') : say('inside', { where: sandboxes.join(say('or')) }),
     [resources.cpu && say('cpus', { n: resources.cpu }), resources.memory_mb && bytes(resources.memory_mb * 1024 ** 2), resources.os, resources.arch].filter(Boolean).join(', '),
     ...paused.map((pause) => say('paused', { what: pause.adapter, why: wordFor('pause', pause.why).replaceAll('_', ' ') })),
-    projects.length === 0 ? say('works_for_nobody') : say('works_for', { names: projects.join(', ') }),
+    queens.length === 0 ? say('works_for_nobody') : say('works_for', { names: queens.join(', ') }),
   ].filter((text) => text !== '').join(' · ');
 }
 
@@ -499,7 +499,7 @@ function draw() {
   at('add-sender').hidden = !can;
   at('content').hidden = false;
   // To a newcomer there is one thing to do here, and nothing to look at yet.
-  const fresh = state.projects.length + state.donors.length + state.jobs.open + state.jobs.lately.length === 0;
+  const fresh = state.queens.length + state.workers.length + state.jobs.open + state.jobs.lately.length === 0;
   at('now').hidden = fresh;
   at('here').hidden = fresh;
   at('start').hidden = !fresh;
@@ -510,29 +510,29 @@ function draw() {
 
   at('asking').hidden = state.waiting.length === 0;
   part('waiting', '', state.waiting, say(state.invited_only ? 'nobody_invited' : 'nobody'), (one) => row([
-    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, say(`asks_${one.role === 'project' ? 'queen' : 'worker'}${one.for === undefined ? '' : '_for'}`, { name: one.for }), one.taken_out_ms === undefined ? '' : marked('bad', say('blocked', { time: took(now - one.taken_out_ms) }))),
+    named(one.called === undefined ? one.name : `${one.called}, ${one.name}`, say(`asks_${one.role === 'queen' ? 'queen' : 'worker'}${one.for === undefined ? '' : '_for'}`, { name: one.for }), one.taken_out_ms === undefined ? '' : marked('bad', say('blocked', { time: took(now - one.taken_out_ms) }))),
     small(one.key),
     small(say('asked', { n: one.times, time: took(now - one.last_ms), name: one.name })),
   ], can ? letIn(one) : ''));
 
   part('made', null, [...made.values()], '', madeRow);
-  at('lender-how').textContent = state.projects.length === 0 ? say('lender_first') : say('lender_how', { names: state.projects.map((one) => one.name).join(say('or')) });
+  at('lender-how').textContent = state.queens.length === 0 ? say('lender_first') : say('lender_how', { names: state.queens.map((one) => one.name).join(say('or')) });
 
-  part('donors', state.donors.length === 0 ? '' : say('workers_connected', { on: state.donors.filter((one) => one.online).length, n: state.donors.length }), state.donors, say('no_workers'), (one) => row([
+  part('workers', state.workers.length === 0 ? '' : say('workers_connected', { on: state.workers.filter((one) => one.online).length, n: state.workers.length }), state.workers, say('no_workers'), (one) => row([
     named(one.name, one.online ? (one.jobs.length === 0 ? marked('good', say('ready')) : marked('run', say('busy'))) : marked('off', one.seen_ms === null ? say('never_seen') : say('offline_seen', { time: took(now - one.seen_ms) }))),
     ...one.jobs.map((id) => make('div', 'line', worksOn(id))),
     small(offer(one)),
     small(one.offer !== null && one.offer.image_notes ? say('image_says', { notes: one.offer.image_notes }) : ''),
     small(one.key),
     ...deeds(one.deeds),
-  ], can ? block('donor', one.key) : ''));
+  ], can ? block('worker', one.key) : ''));
 
-  part('projects', state.projects.length === 0 ? '' : say('queens_connected', { on: state.projects.filter((one) => one.online).length, n: state.projects.length }), state.projects, say('no_queens'), (one) => row([
+  part('queens', state.queens.length === 0 ? '' : say('queens_connected', { on: state.queens.filter((one) => one.online).length, n: state.queens.length }), state.queens, say('no_queens'), (one) => row([
     named(one.name, one.online ? marked('good', say('connected')) : marked('off', one.seen_ms === null ? say('not_heard', { time: took(now - state.since_ms) }) : say('last_heard', { time: took(now - one.seen_ms) }))),
     small(say('usage', { open: one.usage.open_jobs, most_open: one.usage.max_open_jobs, kept: one.usage.kept_jobs, most_kept: one.usage.max_kept_jobs, size: bytes(one.usage.bytes), most_size: bytes(one.usage.max_bytes) })),
     small(one.key),
     ...deeds(one.deeds),
-  ], can ? block('project', one.key) : ''));
+  ], can ? block('queen', one.key) : ''));
 
   part('invitations', state.invitations.length === 0 ? '' : ` ${state.invitations.length}`, state.invitations, say('no_invitations'), (one) => row([
     named(one.name === undefined ? one.id.slice(0, 8) : one.name, one.of === undefined ? say('a_queen') : say('a_worker_of', { of: one.of }), ', ', one.state === 'open' ? marked('wait', wordFor('invited', one.state)) : wordFor('invited', one.state)),

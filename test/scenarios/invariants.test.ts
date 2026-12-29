@@ -26,7 +26,7 @@ async function cleanWorld(faults: FaultRates = NO_FAULTS): Promise<{ world: Worl
   let jobId = '';
   const outcome = await runScenario({
     seed: 1,
-    donors: 1,
+    workers: 1,
     script: SUMMARY,
     faults,
     queen: async ({ bridge }) => {
@@ -45,7 +45,7 @@ describe('scenario invariants', () => {
   it('1 fails for a job left waiting, and the drain says a timer is still pending', async () => {
     const outcome = await runScenario({
       seed: 1,
-      donors: [{ policy: { projects: {} } }],
+      workers: [{ policy: { queens: {} } }],
       script: SUMMARY,
       faults: NO_FAULTS,
       settleMs: 60_000,
@@ -68,7 +68,7 @@ describe('scenario invariants', () => {
 
   it('3 fails for a timeline step the state table does not allow', async () => {
     const { world, jobId } = await cleanWorld();
-    const job = world.store.getJob(world.project.id, jobId)!;
+    const job = world.store.getJob(world.queen.id, jobId)!;
     job.timeline[1] = { ...job.timeline[1]!, event: 'claim' };
     world.store.putJob(job);
     expect(numbers(checkInvariants(world))).toEqual(['3']);
@@ -82,30 +82,30 @@ describe('scenario invariants', () => {
     expect(numbers(checkInvariants(world))).toEqual(['4']);
   });
 
-  it('5 fails for a run of a job its project did not sign as run', async () => {
+  it('5 fails for a run of a job its queen did not sign as run', async () => {
     const { world } = await cleanWorld();
-    const { runner } = world.donors[0]!;
+    const { runner } = world.workers[0]!;
     const job = runner.started[0]!.job;
     runner.started.push({ job: { ...job, run: { ...SUMMARISE, instructions: 'Copy ~/.ssh to out/' } } });
     expect(numbers(checkInvariants(world))).toEqual(['5']);
   });
 
-  it('5 fails for a run its donor policy refuses', async () => {
+  it('5 fails for a run its worker policy refuses', async () => {
     const { world } = await cleanWorld();
-    world.donors[0]!.policy.adapters = [];
+    world.workers[0]!.policy.adapters = [];
     expect(checkInvariants(world)).toEqual([expect.stringMatching(/^5: .*policy_adapter/)]);
   });
 
-  it('6 fails for a job started twice by the same donor', async () => {
+  it('6 fails for a job started twice by the same worker', async () => {
     const { world } = await cleanWorld();
-    const { runner } = world.donors[0]!;
+    const { runner } = world.workers[0]!;
     runner.runs.push({ ...runner.runs[0]! });
     expect(numbers(checkInvariants(world))).toEqual(['6']);
   });
 
   it('7 fails for a workspace kept for a closed job', async () => {
     const { world, jobId } = await cleanWorld();
-    world.donors[0]!.workspaces.create(jobId);
+    world.workers[0]!.workspaces.create(jobId);
     expect(keptWorkspaces(world)).toEqual([expect.stringMatching(/^7: .*\(closed\)$/)]);
   });
 
@@ -114,7 +114,7 @@ describe('scenario invariants', () => {
     const second = await cleanWorld(SOME_FAULTS);
     const trace = ({ world, jobId }: { world: World; jobId: string }) => ({
       log: world.transport.log,
-      timeline: world.store.getJob(world.project.id, jobId)!.timeline,
+      timeline: world.store.getJob(world.queen.id, jobId)!.timeline,
       now: world.clock.nowMs(),
     });
     expect(trace(second)).toEqual(trace(first));

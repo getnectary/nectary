@@ -212,19 +212,19 @@ describe('life stories', () => {
     expect(walk('queued', ['claim', 'started', 'result_done', 'close'])).toBe('closed');
   });
 
-  it('a follow-up reopens a done job on the same donor', () => {
+  it('a follow-up reopens a done job on the same worker', () => {
     expect(walk('queued', ['claim', 'started', 'result_done', 'followup', 'started', 'result_done'])).toBe('done');
   });
 
-  it('a follow-up reopens a failed job on the same donor, as often as it fails', () => {
+  it('a follow-up reopens a failed job on the same worker, as often as it fails', () => {
     expect(walk('queued', ['claim', 'started', 'result_failed', 'followup', 'started', 'result_failed', 'followup', 'result_done'])).toBe('done');
   });
 
-  it('a lost donor sends the job to the next one', () => {
+  it('a lost worker sends the job to the next one', () => {
     expect(walk('queued', ['claim', 'started', 'lease_expired_retry', 'claim', 'started', 'result_done'])).toBe('done');
   });
 
-  it('a refusal sends the job to the next donor', () => {
+  it('a refusal sends the job to the next worker', () => {
     expect(walk('queued', ['claim', 'result_refused_retry', 'claim', 'started', 'result_failed'])).toBe('failed');
   });
 
@@ -232,7 +232,7 @@ describe('life stories', () => {
     expect(walk('running', ['lease_expired_final', 'result_done'])).toBe('done');
   });
 
-  it('a donor that lost the lease is told so', () => {
+  it('a worker that lost the lease is told so', () => {
     const requeued = walk('running', ['lease_expired_retry']);
     expect(cell(requeued, 'result_done')).toBe('! lease_expired');
     expect(cell(requeued, 'started')).toBe('! lease_expired');

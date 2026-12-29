@@ -49,7 +49,7 @@ owner says when it is lent, with `nectary worker start`. `nectary worker status`
 runs it in the terminal, which is what a unit of a service manager wants.
 
 It works for the queens its owner named and no other, and a queen sends work to the workers she accepted and no other. What each may
-do there is in `~/.nectary/donor/policy.json`, and its page shows it. Every field of it, and every flag of a worker:
+do there is in `~/.nectary/worker/policy.json`, and its page shows it. Every field of it, and every flag of a worker:
 [The worker and its policy](policy.md).
 
 ### When a job asks for more
@@ -120,7 +120,7 @@ nectary node page               # an address of its page that lets one browser i
 nectary node reset-password     # the password of that page is good no more: a new code sets the next
 nectary node show               # the same in the terminal
 nectary invite queen <name>     # the line for one queen
-nectary node let-in <key id>    # a worker; --project for a queen
+nectary node let-in <key id>    # a worker; --queen for a queen
 nectary node block <key id>     # out at once: its sessions end and its jobs go to another
 nectary node take-back <id>     # that invitation, not used yet, lets nobody in
 ```

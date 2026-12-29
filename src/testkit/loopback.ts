@@ -5,7 +5,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Fetch } from '../donor/index.ts';
+import type { Fetch } from '../worker/index.ts';
 import type { NodeServer } from '../node/index.ts';
 
 /** A request still in flight after this many event-loop turns is a hang, not a slow socket. */

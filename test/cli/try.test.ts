@@ -25,7 +25,7 @@ describe('nectary try', { timeout: 60_000 }, () => {
     for (const from of [child.stdout, child.stderr]) from!.on('data', (data: Buffer) => (said += data.toString()));
     await expect.poll(() => said, { timeout: 40_000 }).toContain('Ctrl-C ends it');
     const home = (left = /NECTARY_HOME=(\S+)/.exec(said)![1]!);
-    const [ofJobs, ofDonor, ofNode] = [...said.matchAll(/http:\/\/127\.0\.0\.1:\d+\/#\S+/g)].map(([address]) => address) as [string, string, string];
+    const [ofJobs, ofWorker, ofNode] = [...said.matchAll(/http:\/\/127\.0\.0\.1:\d+\/#\S+/g)].map(([address]) => address) as [string, string, string];
 
     // The address is good more than once: whoever tries it opens it in another browser, or later.
     for (let n = 0; n < 2; n += 1) {
@@ -34,15 +34,15 @@ describe('nectary try', { timeout: 60_000 }, () => {
       expect(jobs.at('message').textContent).toContain('Hello from');
       expect(jobs.at('files').textContent).toContain('when.txt');
     }
-    const donor = await openPage(pageHtml('donor-page.html'), ofDonor);
-    expect(donor.at('works').textContent).toContain('you');
-    expect((await openPage(pageHtml('node-page.html'), ofNode)).at('donors').textContent).toContain('helper');
+    const worker = await openPage(pageHtml('worker-page.html'), ofWorker);
+    expect(worker.at('works').textContent).toContain('you');
+    expect((await openPage(pageHtml('node-page.html'), ofNode)).at('workers').textContent).toContain('helper');
 
     // From the head of one page to the others, each with a way in for a browser that was never there.
     const from = await openPage(pageHtml('queen-page.html'), ofJobs);
     expect(from.at('places').hidden).toBe(false);
     expect(from.at('places').all().slice(1).map((one) => one.textContent)).toEqual(['Queen', 'Node', 'Worker']);
-    for (const [to, html, id, says] of [[ofNode, 'node-page.html', 'donors', 'helper'], [ofDonor, 'donor-page.html', 'works', 'you']] as const) {
+    for (const [to, html, id, says] of [[ofNode, 'node-page.html', 'workers', 'helper'], [ofWorker, 'worker-page.html', 'works', 'you']] as const) {
       const link = from.at(`to ${new URL(to).origin}`);
       await link.fire('click');
       expect(from.gone()).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#\S+$/);
@@ -54,17 +54,17 @@ describe('nectary try', { timeout: 60_000 }, () => {
     }
 
     // Whatever this machine has, a look leaves no image in its Docker.
-    const policy = json(join(home, 'donor', 'policy.json')) as { general_image: boolean; projects: Record<string, { sandboxes: string[] }> };
+    const policy = json(join(home, 'worker', 'policy.json')) as { general_image: boolean; queens: Record<string, { sandboxes: string[] }> };
     expect(policy.general_image).toBe(false);
-    expect(Object.values(policy.projects).map((project) => project.sandboxes)).toEqual([['host']]);
+    expect(Object.values(policy.queens).map((queen) => queen.sandboxes)).toEqual([['host']]);
 
     // The one that asks first, as it says there.
     const id = nectary(home, ['jobs', 'start', '--needs', '{"egress":["example.org"]}', '--', 'echo', 'let']).out.trim();
-    await expect.poll(async () => (await donor.refresh(), donor.at('asks').textContent), { timeout: 15_000 }).toContain('to reach example.org');
-    await donor.at(`once ${id}`).fire('click');
+    await expect.poll(async () => (await worker.refresh(), worker.at('asks').textContent), { timeout: 15_000 }).toContain('to reach example.org');
+    await worker.at(`once ${id}`).fire('click');
     expect(nectary(home, ['jobs', 'wait', id, '--max-s', '20']).code).toBe(0);
 
-    const pids = ['queen', 'donor'].map((name) => (json(join(home, name, 'running.json')) as { pid: number }).pid);
+    const pids = ['queen', 'worker'].map((name) => (json(join(home, name, 'running.json')) as { pid: number }).pid);
     // The node is its child, and notes its process nowhere.
     const processes = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).stdout.split('\n').map((line) => line.trim().split(/\s+/));
     const node = processes.find(([, parent, ...command]) => Number(parent) === child.pid && command.includes('node') && command.some((word) => word.startsWith('--listen=')));

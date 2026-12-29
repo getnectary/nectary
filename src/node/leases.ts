@@ -1,4 +1,4 @@
-// The donor side of the node: claim a job, keep the lease alive, hand in the result.
+// The worker side of the node: claim a job, keep the lease alive, hand in the result.
 
 import {
   NectaryError,
@@ -11,7 +11,7 @@ import {
 } from '../protocol/index.ts';
 import { Admission } from './admission.ts';
 import { Conduct } from './conduct.ts';
-import { DEFAULT_MAX_PROJECT_BYTES, donorIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
+import { DEFAULT_MAX_QUEEN_BYTES, workerIntake, takeIn, type BlobIntake, type QuotaOptions } from './quota.ts';
 import type { Body, Pieces } from './blob.ts';
 import type { Clock, Random } from '../ports.ts';
 import { applyEvent, CLI_OUT_REASONS, Deadlines, holdUntil, jobPayload, mayRetry } from './lifecycle.ts';
@@ -30,7 +30,7 @@ export interface ClaimAnswer {
 }
 
 /**
- * What a claim gets: a lease, or none, and the jobs the donor listed as held that will never come
+ * What a claim gets: a lease, or none, and the jobs the worker listed as held that will never come
  * back to it, so it can stop their work and drop it instead of keeping it for nothing.
  */
 export interface ClaimReply {
@@ -67,7 +67,7 @@ export class Leases {
   private readonly clock: Clock;
   private readonly random: Random;
   private readonly deadlines: Deadlines;
-  private readonly maxProjectBytes: number;
+  private readonly maxQueenBytes: number;
   private readonly maxNodeBytes: number;
   private readonly admission: Admission;
   private readonly conduct: Conduct;
@@ -88,7 +88,7 @@ export class Leases {
     this.random = random;
     this.deadlines = deadlines;
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
-    this.maxProjectBytes = options.maxProjectBytes ?? DEFAULT_MAX_PROJECT_BYTES;
+    this.maxQueenBytes = options.maxQueenBytes ?? DEFAULT_MAX_QUEEN_BYTES;
     this.maxNodeBytes = options.maxNodeBytes ?? Infinity;
   }
 
@@ -98,47 +98,47 @@ export class Leases {
    * comes back while it lives, and null once it ended: a job whose lease is over is not work to
    * start. `gone`: as of this moment, so a repeat may differ.
    */
-  claim(donor: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply {
-    return this.look(donor, rawClaimId, rawOffer) ?? this.nothing(donor, rawClaimId);
+  claim(worker: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply {
+    return this.look(worker, rawClaimId, rawOffer) ?? this.nothing(worker, rawClaimId);
   }
 
   /** As `claim`, but null when there is nothing to say: the claim is left unanswered, and may be looked at again. */
-  look(donor: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply | null {
+  look(worker: KeyId, rawClaimId: string, rawOffer: Offer): ClaimReply | null {
     const claimId = parseWire(ClaimIdSchema, 'claim_id', rawClaimId);
     const offer = parseWire(OfferSchema, 'offer', rawOffer);
-    // Even a claim that gets nothing tells the node the donor is there and what it can run: that
+    // Even a claim that gets nothing tells the node the worker is there and what it can run: that
     // is what status reports when a job waits.
     const now = this.clock.nowMs();
-    this.store.putDonor({ donor, offer, seen_ms: now });
-    // A donor never reuses a claim_id once answered, so only a late network copy repeats one, and
+    this.store.putWorker({ worker, offer, seen_ms: now });
+    // A worker never reuses a claim_id once answered, so only a late network copy repeats one, and
     // none arrives this late.
     this.store.pruneClaims(now - 2 * this.leaseMs);
-    const answered = this.answered(donor, claimId);
-    const lease = answered === null ? this.grant(donor, claimId, offer) : answered.lease;
-    const gone = this.gone(donor, offer.holding);
+    const answered = this.answered(worker, claimId);
+    const lease = answered === null ? this.grant(worker, claimId, offer) : answered.lease;
+    const gone = this.gone(worker, offer.holding);
     if (answered === null && lease === null) {
       if (gone.length === 0) return null;
-      this.nothing(donor, claimId);
+      this.nothing(worker, claimId);
     }
     return { lease, gone };
   }
 
   /** Answers a claim with no job, for good: the same one sent again gets the same. */
-  nothing(donor: KeyId, claimId: string): ClaimReply {
-    this.store.putClaim({ donor, claim_id: claimId, lease_id: null, at_ms: this.clock.nowMs() });
+  nothing(worker: KeyId, claimId: string): ClaimReply {
+    this.store.putClaim({ worker, claim_id: claimId, lease_id: null, at_ms: this.clock.nowMs() });
     return { lease: null, gone: [] };
   }
 
   /**
-   * Held jobs whose work can no longer be delivered by this donor: over, or never its own. Read
+   * Held jobs whose work can no longer be delivered by this worker: over, or never its own. Read
    * after the lease is decided, so a job just handed back is not among them.
    */
-  private gone(donor: KeyId, holding: string[]): string[] {
+  private gone(worker: KeyId, holding: string[]): string[] {
     return holding.filter((jobId) => {
-      for (const project of this.store.listProjects()) {
-        const job = this.store.getJob(project, jobId);
+      for (const queen of this.store.listQueens()) {
+        const job = this.store.getJob(queen, jobId);
         if (job === null) continue;
-        if (!this.store.listLeases(project, jobId).some((lease) => lease.donor === donor)) continue;
+        if (!this.store.listLeases(queen, jobId).some((lease) => lease.worker === worker)) continue;
         return GONE_STATES.includes(job.state);
       }
       return true;
@@ -146,28 +146,28 @@ export class Leases {
   }
 
   /** What the claim was answered before; null when it never was. */
-  private answered(donor: KeyId, claimId: string): { lease: ClaimAnswer | null } | null {
-    const answered = this.store.getClaim(donor, claimId);
+  private answered(worker: KeyId, claimId: string): { lease: ClaimAnswer | null } | null {
+    const answered = this.store.getClaim(worker, claimId);
     const earlier =
       answered !== null
         ? answered.lease_id === null
           ? null
           : this.store.getLease(answered.lease_id)
-        : this.store.findLeaseByClaim(donor, claimId);
+        : this.store.findLeaseByClaim(worker, claimId);
     if (answered === null && earlier === null) return null;
     return { lease: earlier === null || earlier.status === 'ended' ? null : this.claimAnswer(earlier) };
   }
 
-  private grant(donor: KeyId, claimId: string, offer: CheckedOffer): ClaimAnswer | null {
+  private grant(worker: KeyId, claimId: string, offer: CheckedOffer): ClaimAnswer | null {
     const now = this.clock.nowMs();
-    const job = this.pick(donor, offer);
+    const job = this.pick(worker, offer);
     if (job === null) return null;
 
     const lease: LeaseRecord = {
-      project: job.project,
+      queen: job.queen,
       lease_id: toHex(this.random.bytes(16)),
       job_id: job.job_id,
-      donor,
+      worker,
       claim_id: claimId,
       attempt: job.attempts_used + 1,
       deadline_ms: now + this.leaseMs,
@@ -182,16 +182,16 @@ export class Leases {
     };
     // With nothing else in hand, what it stored for a result that never came is of no use, and would
     // take the room of the next one.
-    const stale = this.unfinished(donor, job.project).length === 0 ? this.store.listUploads(job.project, donor) : [];
+    const stale = this.unfinished(worker, job.queen).length === 0 ? this.store.listUploads(job.queen, worker) : [];
     this.store.transaction(() => {
-      for (const { sha256 } of stale) this.store.deleteBlob(job.project, sha256);
+      for (const { sha256 } of stale) this.store.deleteBlob(job.queen, sha256);
       applyEvent(this.store, this.clock, { ...job, attempts_used: lease.attempt }, 'claim');
       this.store.putLease(lease);
-      this.store.putClaim({ donor, claim_id: claimId, lease_id: lease.lease_id, at_ms: now });
-      // The job just handed out takes one of the slots the donor offered. Without this, a donor
+      this.store.putClaim({ worker, claim_id: claimId, lease_id: lease.lease_id, at_ms: now });
+      // The job just handed out takes one of the slots the worker offered. Without this, a worker
       // that is now full would look ready to every job that waits, until its next claim.
       const free_slots = Math.max(0, offer.free_slots - 1);
-      this.store.putDonor({ donor, offer: { ...offer, free_slots }, seen_ms: now });
+      this.store.putWorker({ worker, offer: { ...offer, free_slots }, seen_ms: now });
     });
     this.deadlines.disarmQueue(job);
     this.deadlines.armLease(lease);
@@ -199,13 +199,13 @@ export class Leases {
     return this.claimAnswer(lease);
   }
 
-  heartbeat(donor: KeyId, leaseId: string, rawBeat: Beat): HeartbeatAnswer {
+  heartbeat(worker: KeyId, leaseId: string, rawBeat: Beat): HeartbeatAnswer {
     const beat = parseWire(BeatSchema, 'heartbeat', rawBeat);
-    const lease = this.mustOwn(donor, leaseId);
-    this.seen(donor);
+    const lease = this.mustOwn(worker, leaseId);
+    this.seen(worker);
     // Checked first, so a beat sent twice gets the same answer even if the first one ended the lease.
     if (beat.counter <= lease.counter) return heartbeatAnswer(lease);
-    // A lease ended by a cancel still answers until the donor has the cancel in hand.
+    // A lease ended by a cancel still answers until the worker has the cancel in hand.
     if (lease.status === 'ended' && lease.pending.length === 0) throw leaseExpired(leaseId);
 
     const acks = beat.acks ?? [];
@@ -236,7 +236,7 @@ export class Leases {
       }
       if (resumed) {
         const quiet_ms = now - (lease.output_at_ms ?? now);
-        this.store.appendEvent(lease.project, { at_ms: now, job_id: lease.job_id, kind: 'resumed', donor, quiet_ms });
+        this.store.appendEvent(lease.queen, { at_ms: now, job_id: lease.job_id, kind: 'resumed', worker, quiet_ms });
       }
     });
     if (next.status !== 'ended') this.deadlines.armLease(next);
@@ -249,14 +249,14 @@ export class Leases {
     const { view: payload, sha256, key } = readResult(raw);
     const lease = this.store.getLease(leaseId);
     if (lease === null) throw new NectaryError('not_found', 'no such lease', { details: { lease_id: leaseId } });
-    if (key !== lease.donor) throw new NectaryError('forbidden', 'the result is not signed by the lease holder');
+    if (key !== lease.worker) throw new NectaryError('forbidden', 'the result is not signed by the lease holder');
     const job = this.jobOf(lease);
     if (payload.job_id !== lease.job_id || payload.job_sha256 !== job.sha256) {
       throw new NectaryError('bad_request', 'the result answers another job');
     }
 
     const earlier = this.store
-      .listResults(lease.project, lease.job_id)
+      .listResults(lease.queen, lease.job_id)
       .find((result) => result.lease_id === leaseId && result.seq === payload.seq);
     if (earlier !== undefined) {
       if (earlier.sha256 === sha256) return resultAnswer(earlier);
@@ -267,18 +267,18 @@ export class Leases {
 
     // Only the holder of the job's latest lease may still be heard after its lease ended, and only
     // while nobody else has the job: that is a late result, not a stale one. Checked before the
-    // blobs, so a donor whose lease is over is never asked to upload for nothing.
+    // blobs, so a worker whose lease is over is never asked to upload for nothing.
     const late = lease.status === 'ended';
     if (late && !(job.state === 'lost' && this.isLatest(lease))) throw leaseExpired(leaseId);
 
     const missing = [...new Set(payload.blobs)].filter(
-      (hash) => this.store.openBlob(lease.project, hash) === null,
+      (hash) => this.store.openBlob(lease.queen, hash) === null,
     );
     if (missing.length > 0) {
       throw new NectaryError('missing_blobs', 'upload these blobs before the result', { details: { sha256: missing } });
     }
     // A result answers the latest follow-up, or the job itself when there is none.
-    const expectedSeq = this.store.listFollowups(lease.project, lease.job_id).at(-1)?.seq ?? 0;
+    const expectedSeq = this.store.listFollowups(lease.queen, lease.job_id).at(-1)?.seq ?? 0;
     if (payload.seq !== expectedSeq) {
       throw new NectaryError('state_conflict', 'no follow-up is waiting for this seq', {
         details: { state: job.state, seq: expectedSeq },
@@ -287,17 +287,17 @@ export class Leases {
 
     const { type, payload: body, key: signer, sig } = raw as Envelope;
     const record: ResultRecord = {
-      project: lease.project,
+      queen: lease.queen,
       job_id: lease.job_id,
       lease_id: leaseId,
       seq: payload.seq,
       envelope: { type, payload: body, key: signer, sig },
       sha256,
-      donor: lease.donor,
+      worker: lease.worker,
       status: payload.status,
       late,
     };
-    // Only an agent job can get a follow-up, and only its donor can answer one: that donor stays
+    // Only an agent job can get a follow-up, and only its worker can answer one: that worker stays
     // on the lease, heartbeating, for as long as it keeps the workspace. One that goes back to the queue
     // starts again from nothing, wherever it goes.
     const event = eventFor(payload, !late && mayRetry(this.store, job));
@@ -311,7 +311,7 @@ export class Leases {
       const moved = applyEvent(this.store, this.clock, job, event);
       this.store.putLease(after);
       this.store.putResult(record);
-      this.store.settleBlobs(lease.project, payload.blobs);
+      this.store.settleBlobs(lease.queen, payload.blobs);
       return moved;
     });
     if (keeps) {
@@ -321,109 +321,109 @@ export class Leases {
     } else this.deadlines.disarmLease(leaseId);
     if (payload.status !== 'done') {
       const how = payload.reason === undefined ? payload.status : `${payload.status} ${payload.reason}`;
-      for (const key of [lease.donor, lease.project]) this.conduct.count(key, how);
+      for (const key of [lease.worker, lease.queen]) this.conduct.count(key, how);
     }
     if (next.state === 'queued') this.deadlines.armQueue(next);
     return resultAnswer(record);
   }
 
   /**
-   * A donor's upload: the files of a result, into the blob space of a project it has held a lease
+   * A worker's upload: the files of a result, into the blob space of a queen it has held a lease
    * for. Held, not holds: a late result still needs its files. Content-addressed, so a repeat is a
    * no-op; `hash_mismatch` when the bytes are not `sha256`.
    */
-  putBlob(donor: KeyId, project: KeyId, sha256: string, body: Body): void {
-    takeIn(this.receiveBlob(donor, project, sha256), body);
+  putBlob(worker: KeyId, queen: KeyId, sha256: string, body: Body): void {
+    takeIn(this.receiveBlob(worker, queen, sha256), body);
   }
 
-  receiveBlob(donor: KeyId, project: KeyId, sha256: string): BlobIntake {
-    if (this.workedOn(donor, project).length === 0) throw notItsProject();
-    const allowance = this.unfinished(donor, project).reduce((total, job) => total + jobPayload(job).needs.max_out_bytes, 0);
-    // The ceiling is twice the project's own limit: one that filled its space still gets its results.
-    return donorIntake(this.store, allowance, 2 * this.maxProjectBytes, this.maxNodeBytes, project, donor, sha256);
+  receiveBlob(worker: KeyId, queen: KeyId, sha256: string): BlobIntake {
+    if (this.workedOn(worker, queen).length === 0) throw notItsQueen();
+    const allowance = this.unfinished(worker, queen).reduce((total, job) => total + jobPayload(job).needs.max_out_bytes, 0);
+    // The ceiling is twice the queen's own limit: one that filled its space still gets its results.
+    return workerIntake(this.store, allowance, 2 * this.maxQueenBytes, this.maxNodeBytes, queen, worker, sha256);
   }
 
-  /** An input of a job the donor has held a lease for. Any other blob does not exist for it. */
-  getBlob(donor: KeyId, project: KeyId, sha256: string): Uint8Array {
-    this.openBlob(donor, project, sha256);
-    return this.store.getBlob(project, sha256)!;
+  /** An input of a job the worker has held a lease for. Any other blob does not exist for it. */
+  getBlob(worker: KeyId, queen: KeyId, sha256: string): Uint8Array {
+    this.openBlob(worker, queen, sha256);
+    return this.store.getBlob(queen, sha256)!;
   }
 
-  openBlob(donor: KeyId, project: KeyId, sha256: string): Pieces {
-    const jobs = this.workedOn(donor, project);
-    if (jobs.length === 0) throw notItsProject();
+  openBlob(worker: KeyId, queen: KeyId, sha256: string): Pieces {
+    const jobs = this.workedOn(worker, queen);
+    if (jobs.length === 0) throw notItsQueen();
     const named = jobs.some((job) => jobPayload(job).blobs.includes(sha256));
-    const blob = named ? this.store.openBlob(project, sha256) : null;
+    const blob = named ? this.store.openBlob(queen, sha256) : null;
     if (blob === null) throw new NectaryError('not_found', 'no such blob', { details: { sha256 } });
     return blob;
   }
 
-  private workedOn(donor: KeyId, project: KeyId, states?: readonly JobState[]): JobRecord[] {
-    return this.store.listJobs(project, states).filter((job) => this.store.listLeases(project, job.job_id).some((lease) => lease.donor === donor));
+  private workedOn(worker: KeyId, queen: KeyId, states?: readonly JobState[]): JobRecord[] {
+    return this.store.listJobs(queen, states).filter((job) => this.store.listLeases(queen, job.job_id).some((lease) => lease.worker === worker));
   }
 
-  /** Jobs the donor had a lease on that may still take a result: `lost` ones take a late one. */
-  private unfinished(donor: KeyId, project: KeyId): JobRecord[] {
-    return this.workedOn(donor, project, MAY_TAKE_RESULT);
+  /** Jobs the worker had a lease on that may still take a result: `lost` ones take a late one. */
+  private unfinished(worker: KeyId, queen: KeyId): JobRecord[] {
+    return this.workedOn(worker, queen, MAY_TAKE_RESULT);
   }
 
   /**
-   * What the queued jobs of the projects this donor works for ask of it and it does not give, the oldest first, by
+   * What the queued jobs of the queens this worker works for ask of it and it does not give, the oldest first, by
    * what it last offered. For its owner, who alone can let a job have it; the node says only what each job already told it.
    */
-  asks(donor: KeyId): Ask[] {
-    const offer = this.store.getDonor(donor)?.offer;
+  asks(worker: KeyId): Ask[] {
+    const offer = this.store.getWorker(worker)?.offer;
     if (offer === undefined) return [];
     return this.store
-      .listProjects()
-      .filter((project) => this.admission.project(project) && offer.projects.includes(project))
-      .flatMap((project) => this.store.listJobs(project, ['queued']))
+      .listQueens()
+      .filter((queen) => this.admission.queen(queen) && offer.queens.includes(queen))
+      .flatMap((queen) => this.store.listJobs(queen, ['queued']))
       .sort((a, b) => a.submitted_at_ms - b.submitted_at_ms)
-      .flatMap((job) => askOf(jobPayload(job), donor, offer) ?? []);
+      .flatMap((job) => askOf(jobPayload(job), worker, offer) ?? []);
   }
 
   /**
-   * A job the donor still holds the work of comes first, and needs no free slot. Otherwise the
-   * oldest that fits. The donor's word on `holding` counts only for jobs it really had a lease on.
-   * A job kept for another donor, which went silent with it, is not there for this one yet.
+   * A job the worker still holds the work of comes first, and needs no free slot. Otherwise the
+   * oldest that fits. The worker's word on `holding` counts only for jobs it really had a lease on.
+   * A job kept for another worker, which went silent with it, is not there for this one yet.
    */
-  private pick(donor: KeyId, offer: CheckedOffer): JobRecord | null {
+  private pick(worker: KeyId, offer: CheckedOffer): JobRecord | null {
     const now = this.clock.nowMs();
     const candidates = this.store
-      .listProjects()
-      .filter((project) => this.admission.project(project) && offer.projects.includes(project))
-      .flatMap((project) => this.store.listJobs(project, ['queued']))
-      .filter((job) => misfit(jobPayload(job), donor, offer) === null && !refusedBefore(this.store, job, donor) && !stillOut(this.store, job, jobPayload(job), donor, offer))
-      .filter((job) => (keptFor(this.store, job, now, this.leaseMs, this.admission)?.donor ?? donor) === donor);
+      .listQueens()
+      .filter((queen) => this.admission.queen(queen) && offer.queens.includes(queen))
+      .flatMap((queen) => this.store.listJobs(queen, ['queued']))
+      .filter((job) => misfit(jobPayload(job), worker, offer) === null && !refusedBefore(this.store, job, worker) && !stillOut(this.store, job, jobPayload(job), worker, offer))
+      .filter((job) => (keptFor(this.store, job, now, this.leaseMs, this.admission)?.worker ?? worker) === worker);
     candidates.sort((a, b) => a.submitted_at_ms - b.submitted_at_ms);
     const held = candidates.find(
       (job) =>
         offer.holding.includes(job.job_id) &&
-        this.store.listLeases(job.project, job.job_id).some((lease) => lease.donor === donor),
+        this.store.listLeases(job.queen, job.job_id).some((lease) => lease.worker === worker),
     );
     if (held !== undefined) return held;
     return offer.free_slots < 1 ? null : (candidates[0] ?? null);
   }
 
-  private seen(donor: KeyId): void {
-    const known = this.store.getDonor(donor);
-    if (known !== null) this.store.putDonor({ ...known, seen_ms: this.clock.nowMs() });
+  private seen(worker: KeyId): void {
+    const known = this.store.getWorker(worker);
+    if (known !== null) this.store.putWorker({ ...known, seen_ms: this.clock.nowMs() });
   }
 
   private isLatest(lease: LeaseRecord): boolean {
-    return this.store.listLeases(lease.project, lease.job_id).every((other) => other.attempt <= lease.attempt);
+    return this.store.listLeases(lease.queen, lease.job_id).every((other) => other.attempt <= lease.attempt);
   }
 
   private jobOf(lease: LeaseRecord): JobRecord {
-    const job = this.store.getJob(lease.project, lease.job_id);
+    const job = this.store.getJob(lease.queen, lease.job_id);
     if (job === null) throw new NectaryError('internal', 'a lease points to a job that is not stored');
     return job;
   }
 
-  private mustOwn(donor: KeyId, leaseId: string): LeaseRecord {
+  private mustOwn(worker: KeyId, leaseId: string): LeaseRecord {
     const lease = this.store.getLease(leaseId);
     if (lease === null) throw new NectaryError('not_found', 'no such lease', { details: { lease_id: leaseId } });
-    if (lease.donor !== donor) throw new NectaryError('forbidden', 'the lease belongs to another worker');
+    if (lease.worker !== worker) throw new NectaryError('forbidden', 'the lease belongs to another worker');
     return lease;
   }
 
@@ -434,11 +434,11 @@ export class Leases {
 
 /**
  * Whether this beat is new output from the work: the first beat in phase `running`, or a later
- * running beat whose tail differs from the last one. A beat repeating the same tail is a donor
+ * running beat whose tail differs from the last one. A beat repeating the same tail is a worker
  * alive, not work moving; neither is a beat in another phase or one that carries no tail, or a
- * donor that stops sending the tail would read as a job that woke up.
+ * worker that stops sending the tail would read as a job that woke up.
  */
-/** A donor that only keeps a workspace says nothing of its output: what the work last printed stays. */
+/** A worker that only keeps a workspace says nothing of its output: what the work last printed stays. */
 function withTailOf(before: Progress | null, now: Progress): Progress {
   if (before === null || now.tail !== undefined || now.sealed_tail !== undefined) return now;
   return {
@@ -469,7 +469,7 @@ function eventFor({ status, reason }: ResultView, retry: boolean): JobEvent {
   }
 }
 
-function notItsProject(): NectaryError {
+function notItsQueen(): NectaryError {
   return new NectaryError('forbidden', 'the worker holds no lease for this queen');
 }
 

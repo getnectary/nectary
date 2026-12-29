@@ -1,28 +1,28 @@
-// What the jobs that wait ask of a donor beyond its policy, and its owner's leave for one of them: from the terminal
-// with `nectary allow`, or from the donor's page. A leave is for that job alone, or for every job of that queen from
+// What the jobs that wait ask of a worker beyond its policy, and its owner's leave for one of them: from the terminal
+// with `nectary allow`, or from the worker's page. A leave is for that job alone, or for every job of that queen from
 // then on; which of the two is the decision, so neither is ever the default.
 
 import { readFileSync } from 'node:fs';
 import { printable } from '../bridge/index.ts';
-import { mayComeFrom, parsePolicy } from '../donor/index.ts';
+import { mayComeFrom, parsePolicy } from '../worker/index.ts';
 import { NAME, setupId } from '../node/index.ts';
 import type { Clock } from '../ports.ts';
 import { isKeyId, MAX_SETUP_CHARS, NectaryError, sha256Hex, utf8, type KeyId } from '../protocol/index.ts';
 import { writeJson } from './common.ts';
 
-/** How many jobs a donor keeps a leave of their own for: the oldest go first, and by then they are long done. */
+/** How many jobs a worker keeps a leave of their own for: the oldest go first, and by then they are long done. */
 const GRANTS_KEPT = 32;
-/** The node goes on naming a job for a moment after its leave, until the donor told it what it takes now. */
+/** The node goes on naming a job for a moment after its leave, until the worker told it what it takes now. */
 const SETTLES_MS = 30_000;
 
 export interface Ask {
   job_id: string;
-  project: KeyId;
+  queen: KeyId;
   hosts: string[];
   image?: string;
   /** The setup the job brings, whole: its owner reads it before saying yes. */
   setup?: string;
-  queen?: string;
+  queen_name?: string;
 }
 
 export type Leave = 'once' | 'always';
@@ -34,21 +34,21 @@ interface Lent {
   setups?: 'any' | string[];
 }
 
-/** What the node says the waiting jobs ask of this donor: its word, so every part is checked for its shape before it is shown or kept. */
+/** What the node says the waiting jobs ask of this worker: its word, so every part is checked for its shape before it is shown or kept. */
 export function asksIn(told: unknown): Ask[] {
   if (!Array.isArray(told)) return [];
   return told.flatMap((one: Partial<Ask> | null): Ask[] => {
-    if (one === null || typeof one.job_id !== 'string' || !/^[0-9a-f]{32}$/.test(one.job_id) || !isKeyId(one.project) || !Array.isArray(one.hosts)) return [];
+    if (one === null || typeof one.job_id !== 'string' || !/^[0-9a-f]{32}$/.test(one.job_id) || !isKeyId(one.queen) || !Array.isArray(one.hosts)) return [];
     if (one.hosts.some((host) => typeof host !== 'string' || !/^[a-z0-9.-]{1,253}$/.test(host))) return [];
     if (one.image !== undefined && (typeof one.image !== 'string' || !/^[A-Za-z0-9._:/@-]{1,512}$/.test(one.image))) return [];
     if (one.setup !== undefined && (typeof one.setup !== 'string' || one.setup === '' || one.setup.length > MAX_SETUP_CHARS)) return [];
-    const queen = typeof one.queen === 'string' && NAME.test(one.queen) ? one.queen : undefined;
-    return [{ job_id: one.job_id, project: one.project, hosts: one.hosts, ...(one.image === undefined ? {} : { image: one.image }), ...(one.setup === undefined ? {} : { setup: one.setup }), ...(queen === undefined ? {} : { queen }) }];
+    const queen_name = typeof one.queen_name === 'string' && NAME.test(one.queen_name) ? one.queen_name : undefined;
+    return [{ job_id: one.job_id, queen: one.queen, hosts: one.hosts, ...(one.image === undefined ? {} : { image: one.image }), ...(one.setup === undefined ? {} : { setup: one.setup }), ...(queen_name === undefined ? {} : { queen_name }) }];
   });
 }
 
 /** Of everything that is asked: a leave given on a page is for what that page showed, and for nothing that came in its place. */
-export const markOf = ({ job_id, project, hosts, image, setup }: Ask): string => sha256Hex(utf8(JSON.stringify([job_id, project, hosts, image ?? null, setup ?? null])));
+export const markOf = ({ job_id, queen, hosts, image, setup }: Ask): string => sha256Hex(utf8(JSON.stringify([job_id, queen, hosts, image ?? null, setup ?? null])));
 
 /** What is not seen, or has the rest read in another order than it runs: a script with it is not the one that is shown. */
 const UNSEEN = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\u{e0000}-\u{e0fff}]/gu;
@@ -73,18 +73,18 @@ export const letWords = (ask: Ask, how: Leave, anySetup: boolean): string =>
 /** The policy with that leave in it. Throws when this machine would not take the job even so. */
 export function withLeave(policy: Json, ask: Ask, how: Leave, anySetup: boolean): Json {
   if (ask.image !== undefined && !mayComeFrom(ask.image, policy as { image_registries?: string[] })) throw new NectaryError('forbidden', `${ask.image}: this machine pulls no image from there; the registries it does are in image_registries of its policy`);
-  const projects = (policy.projects ?? {}) as Record<string, Lent>;
-  const lent = projects[ask.project];
+  const queens = (policy.queens ?? {}) as Record<string, Lent>;
+  const lent = queens[ask.queen];
   if (lent === undefined) throw new NectaryError('forbidden', 'this machine does not work for that queen');
   let next: Json;
   if (how === 'once') {
-    const grant = { project: ask.project, ...(ask.hosts.length === 0 ? {} : { egress: ask.hosts }), ...(ask.image === undefined ? {} : { image: ask.image }), ...(ask.setup === undefined ? {} : { setup: setupId(ask.setup) }) };
+    const grant = { queen: ask.queen, ...(ask.hosts.length === 0 ? {} : { egress: ask.hosts }), ...(ask.image === undefined ? {} : { image: ask.image }), ...(ask.setup === undefined ? {} : { setup: setupId(ask.setup) }) };
     const others = Object.entries((policy.grants ?? {}) as Json).filter(([id]) => id !== ask.job_id);
     next = { ...policy, grants: Object.fromEntries([...others, [ask.job_id, grant] as const].slice(-GRANTS_KEPT)) };
   } else {
     const reach = lent.egress === 'any' ? 'any' : [...new Set([...(lent.egress ?? []), ...ask.hosts])];
     const setups = ask.setup === undefined ? undefined : lent.setups === 'any' || anySetup ? 'any' : [...new Set([...(lent.setups ?? []), setupId(ask.setup)])];
-    next = { ...policy, projects: { ...projects, [ask.project]: { ...lent, ...(ask.hosts.length === 0 ? {} : { egress: reach }), ...(ask.image === undefined ? {} : { images: 'any' }), ...(setups === undefined ? {} : { setups }) } } };
+    next = { ...policy, queens: { ...queens, [ask.queen]: { ...lent, ...(ask.hosts.length === 0 ? {} : { egress: reach }), ...(ask.image === undefined ? {} : { images: 'any' }), ...(setups === undefined ? {} : { setups }) } } };
   }
   parsePolicy(next);
   return next;
@@ -97,11 +97,11 @@ export interface ApprovalsOptions {
   clock: Clock;
   /** Told once of each job that begins to wait for a leave. */
   onAsk: (ask: Ask) => void;
-  /** The policy was written: the donor takes it up now. */
+  /** The policy was written: the worker takes it up now. */
   onChange: (ask: Ask, how: Leave) => void;
 }
 
-/** Those that wait, as a donor that runs keeps them for its page. */
+/** Those that wait, as a worker that runs keeps them for its page. */
 export class Approvals {
   private readonly options: ApprovalsOptions;
   private asks: Ask[] = [];
@@ -127,8 +127,8 @@ export class Approvals {
     this.looking = true;
     this.looked = this.options.clock.nowMs();
     try {
-      const { projects = {} } = this.policy() as { projects?: Json };
-      this.asks = asksIn(await this.options.asked()).filter(({ project }) => projects[project] !== undefined);
+      const { queens = {} } = this.policy() as { queens?: Json };
+      this.asks = asksIn(await this.options.asked()).filter(({ queen }) => queens[queen] !== undefined);
       for (const [mark, { at_ms }] of this.given) if (this.options.clock.nowMs() - at_ms > SETTLES_MS) this.given.delete(mark);
       const waiting = new Set(this.asks.map(markOf));
       for (const mark of this.told) if (!waiting.has(mark)) this.told.delete(mark);

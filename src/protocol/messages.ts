@@ -4,7 +4,7 @@
 // Rules for changing them:
 // - Adding an optional field is safe: receivers ignore fields they do not know.
 // - Anything else (rename, remove, new required field, new enum value a receiver must act on)
-//   needs a new envelope type ("nectary/job.v2"), not an edit here.
+//   needs a new envelope type ("nectary/job.v4"), not an edit here.
 // - Nothing here may assume that a job is about code.
 
 import { z } from 'zod';
@@ -94,9 +94,9 @@ export type Input = z.infer<typeof InputSchema>;
 
 /**
  * What an agent is to work by: its project's rules, the skills the task needs. Each is the path of an input the job
- * itself carries, a file or a folder. Not of a git tree nor of a URL: the donor reads these outside any sandbox to
+ * itself carries, a file or a folder. Not of a git tree nor of a URL: the worker reads these outside any sandbox to
  * hand them to the agent, and a git tree may hold links to anywhere on its disk. A receiver that does not know the
- * field would run the agent without them: a bridge sends such a job only to a donor that says it takes context.
+ * field would run the agent without them: a bridge sends such a job only to a worker that says it takes context.
  */
 const contextPaths = z.array(safePath).min(1).max(MAX_INPUTS);
 
@@ -112,7 +112,7 @@ export const RunSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('agent'),
     instructions: text.min(1),
-    /** Agent CLIs the project accepts, in order of preference. */
+    /** Agent CLIs the queen accepts, in order of preference. */
     adapters: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).min(1).max(16),
     model: z.string().max(128).optional(),
     context: contextPaths.optional(),
@@ -134,11 +134,11 @@ export const SYSTEMS = ['linux', 'macos', 'windows'] as const;
 const NeedsSchema = z.object({
   image: pinnedImage.optional(),
   /**
-   * What the job needs put in its image before it runs: a shell script. A donor that takes it runs it once over
+   * What the job needs put in its image before it runs: a shell script. A worker that takes it runs it once over
    * the image, with the rights to install, and keeps what comes out for every job that asks for the same over the
-   * same image. In the clear, as the image and the hosts are: the node matches on it, and the donor's owner is
-   * shown it whole before the donor takes it. A receiver that does not know it would run the job without: a node
-   * hands such a job only to a donor that says it takes setups.
+   * same image. In the clear, as the image and the hosts are: the node matches on it, and the worker's owner is
+   * shown it whole before the worker takes it. A receiver that does not know it would run the job without: a node
+   * hands such a job only to a worker that says it takes setups.
    */
   setup: z.string().min(1).max(MAX_SETUP_CHARS).optional(),
   sandbox: z.enum(SANDBOX_REQUESTS).default('docker'),
@@ -178,13 +178,13 @@ const NeedsSchema = z.object({
   /**
    * `true`: the job starts containers of its own, and needs a Docker daemon to ask: one of its own, that ends with it.
    * In the clear, as the rest of what it needs: the node matches on it. A receiver that does not know it would run the
-   * job with none: a node hands such a job only to a donor that says it gives one to the project.
+   * job with none: a node hands such a job only to a worker that says it gives one to the queen.
    */
   docker: z.boolean().optional(),
 });
 
-const DonorFilterSchema = z.object({
-  /** Empty means "any donor the node admits". Trust by default is the bridge filling this in. */
+const WorkerFilterSchema = z.object({
+  /** Empty means "any worker the node admits". Trust by default is the bridge filling this in. */
   allow: z.array(keyId).max(1024).default([]),
   deny: z.array(keyId).max(1024).default([]),
 });
@@ -192,14 +192,14 @@ const DonorFilterSchema = z.object({
 export const JobSchema = z
   .object({
     job_id: jobId,
-    project: keyId,
+    queen: keyId,
     created_at_ms: timeMs,
     expires_at_ms: timeMs,
     run: RunSchema,
     inputs: z.array(InputSchema).max(MAX_INPUTS).default([]),
     needs: NeedsSchema.default({}),
-    donors: DonorFilterSchema.default({}),
-    /** How many donors may try, one after another, if a donor is lost or refuses. */
+    workers: WorkerFilterSchema.default({}),
+    /** How many workers may try, one after another, if a worker is lost or refuses. */
     attempts: z.number().int().min(1).max(MAX_ATTEMPTS).default(1),
   })
   .superRefine((job, ctx) => {
@@ -222,19 +222,19 @@ export const JobSchema = z
       ctx.addIssue({ code: 'custom', path: ['needs', 'caches'], message: 'duplicate cache name' });
     }
   });
-/** A job in clear: what the queen asks for and the donor opens. It never travels like this: see `SealedJobSchema`. */
+/** A job in clear: what the queen asks for and the worker opens. It never travels like this: see `SealedJobSchema`. */
 export type Job = z.infer<typeof JobSchema>;
 /** What a caller writes: fields with defaults may be left out. */
 export type JobDraft = z.input<typeof JobSchema>;
 
 // ---- followup and cancel ---------------------------------------------------------------------
 
-/** A follow-up as the donor reads it, once opened. */
+/** A follow-up as the worker reads it, once opened. */
 export type Followup = Omit<SealedFollowup, 'sealed'> & FollowupSecret;
 
 export const CancelSchema = z.object({
   job_id: jobId,
-  project: keyId,
+  queen: keyId,
   reason: z.string().max(1000).default(''),
 });
 export type Cancel = z.infer<typeof CancelSchema>;
@@ -246,12 +246,12 @@ export type ResultStatus = (typeof RESULT_STATUSES)[number];
 
 /**
  * Why a job did not end in `done`. Closed list, grouped by the status it belongs to.
- * `refused`: the donor never started the work. `failed`: it started and could not finish.
+ * `refused`: the worker never started the work. `failed`: it started and could not finish.
  */
 export const REASONS_BY_STATUS = {
   done: [],
   refused: [
-    'policy_project',
+    'policy_queen',
     'policy_kind',
     'policy_adapter',
     'policy_image',
@@ -271,7 +271,7 @@ export const REASONS_BY_STATUS = {
     'cli_not_logged_in',
     'provider_rate_limited',
     'cancelled',
-    'donor_error',
+    'worker_error',
   ],
   timeout: ['wall_time'],
 } as const satisfies Record<ResultStatus, readonly string[]>;
@@ -284,7 +284,7 @@ const durationMs = z.number().int().nonnegative();
 // ---- sealed messages -------------------------------------------------------------------------
 //
 // A job, a follow-up and a result, with what the node has no need to read out of its sight. Each has
-// a clear part, signed, and a `sealed` part that only the project and the donors named
+// a clear part, signed, and a `sealed` part that only the queen and the workers named
 // in `keys` can open (see sealing.ts). What stays clear is what the node works with: who, when,
 // what kind, what the job needs, how big, how it ended. A cancel says nothing worth sealing.
 
@@ -297,7 +297,7 @@ const sealedPart = z.string().min(1).max(400_000).regex(base64Url, 'must be base
 const storedBlob = z.object({ sha256, size: z.number().int().nonnegative() });
 
 export const KeyWrapSchema = z.object({
-  donor: keyId,
+  worker: keyId,
   epk: rawKey,
   box: z.string().regex(/^[A-Za-z0-9_-]{64}$/, 'must be 48 bytes in base64url'),
 });
@@ -306,11 +306,11 @@ function addDuplicateIssue(ctx: z.RefinementCtx, values: readonly string[], path
   if (new Set(values).size !== values.length) ctx.addIssue({ code: 'custom', path, message });
 }
 
-/** The clear part of a job. `run` keeps only what a node needs to find a donor for it. */
+/** The clear part of a job. `run` keeps only what a node needs to find a worker for it. */
 export const SealedJobSchema = z
   .object({
     job_id: jobId,
-    project: keyId,
+    queen: keyId,
     created_at_ms: timeMs,
     expires_at_ms: timeMs,
     run: z.discriminatedUnion('kind', [
@@ -320,9 +320,9 @@ export const SealedJobSchema = z
     /** The sealed blobs the job's inputs are in. Which file each is, only the sealed part says. */
     blobs: z.array(storedBlob).max(MAX_INPUTS).default([]),
     needs: NeedsSchema.default({}),
-    donors: DonorFilterSchema.default({}),
+    workers: WorkerFilterSchema.default({}),
     attempts: z.number().int().min(1).max(MAX_ATTEMPTS).default(1),
-    /** The job key, wrapped for each donor that may run the job. A donor with none cannot run it. */
+    /** The job key, wrapped for each worker that may run the job. A worker with none cannot run it. */
     keys: z.array(KeyWrapSchema).min(1).max(MAX_KEY_WRAPS),
     /** Opens to a `JobSecret`, under `PART.job(job_id)`. */
     sealed: sealedPart,
@@ -331,13 +331,13 @@ export const SealedJobSchema = z
     if (job.expires_at_ms <= job.created_at_ms) {
       ctx.addIssue({ code: 'custom', path: ['expires_at_ms'], message: 'must be after created_at_ms' });
     }
-    addDuplicateIssue(ctx, job.keys.map((wrap) => wrap.donor), ['keys'], 'two wraps for the same donor');
+    addDuplicateIssue(ctx, job.keys.map((wrap) => wrap.worker), ['keys'], 'two wraps for the same worker');
     addDuplicateIssue(ctx, job.blobs.map((blob) => blob.sha256), ['blobs'], 'duplicate blob');
     addDuplicateIssue(ctx, job.needs.caches.map((cache) => cache.name), ['needs', 'caches'], 'duplicate cache name');
     job.keys.forEach((wrap, index) => {
-      const allowed = job.donors.allow.length === 0 || job.donors.allow.includes(wrap.donor);
-      if (!allowed || job.donors.deny.includes(wrap.donor)) {
-        ctx.addIssue({ code: 'custom', path: ['keys', index, 'donor'], message: 'a wrap for a donor the job does not go to' });
+      const allowed = job.workers.allow.length === 0 || job.workers.allow.includes(wrap.worker);
+      if (!allowed || job.workers.deny.includes(wrap.worker)) {
+        ctx.addIssue({ code: 'custom', path: ['keys', index, 'worker'], message: 'a wrap for a worker the job does not go to' });
       }
     });
   });
@@ -405,8 +405,8 @@ function blobsProblem(
 }
 
 /**
- * Why a job's sealed part does not belong to its clear part, or null. Both are the project's
- * word, so a mismatch is a fault of whoever made the job, found by the donor before it runs.
+ * Why a job's sealed part does not belong to its clear part, or null. Both are the queen's
+ * word, so a mismatch is a fault of whoever made the job, found by the worker before it runs.
  */
 export function jobSecretProblem(job: SealedJob, secret: JobSecret): string | null {
   if (job.run.kind !== secret.run.kind) return 'the sealed part is of another kind of job';
@@ -415,7 +415,7 @@ export function jobSecretProblem(job: SealedJob, secret: JobSecret): string | nu
 
 export const SealedFollowupSchema = z.object({
   job_id: jobId,
-  project: keyId,
+  queen: keyId,
   seq: z.number().int().min(1).max(10_000),
   prev_result: sha256,
   /** Opens to a `FollowupSecret`, under `PART.followup(job_id, seq)`. */
@@ -427,7 +427,7 @@ export type SealedFollowup = z.infer<typeof SealedFollowupSchema>;
 export const FollowupSecretSchema = z.object({ instructions: text.min(1) });
 export type FollowupSecret = z.infer<typeof FollowupSecretSchema>;
 
-/** As `REASONS_BY_STATUS`, and one more: the donor was handed a job it has no key for. */
+/** As `REASONS_BY_STATUS`, and one more: the worker was handed a job it has no key for. */
 export const SEALED_REASONS_BY_STATUS = {
   ...REASONS_BY_STATUS,
   refused: [...REASONS_BY_STATUS.refused, 'sealed_unreadable'],
@@ -442,7 +442,7 @@ export const SealedResultSchema = z
     seq: z.number().int().min(0).max(10_000),
     /** SHA-256 of the follow-up payload this answers: every message of a job names the one before. */
     followup_sha256: sha256.optional(),
-    donor: keyId,
+    worker: keyId,
     status: z.enum(RESULT_STATUSES),
     reason: z.enum(ALL_SEALED_REASONS as [SealedReason, ...SealedReason[]]).optional(),
     exit_code: z.number().int().optional(),
@@ -461,8 +461,8 @@ export const SealedResultSchema = z
     started_at_ms: timeMs,
     finished_at_ms: timeMs,
     /**
-     * Opens to a `ResultSecret`, under `PART.result(job_id, seq, donor)`. Left out when there is
-     * nothing to say, and by a donor that could not open the job: it has no key to seal with.
+     * Opens to a `ResultSecret`, under `PART.result(job_id, seq, worker)`. Left out when there is
+     * nothing to say, and by a worker that could not open the job: it has no key to seal with.
      */
     sealed: sealedPart.optional(),
   })
@@ -494,7 +494,7 @@ export const SealedResultSchema = z
       ctx.addIssue({ code: 'custom', path: ['blobs'], message: 'blobs with no sealed part to say what they are' });
     }
     if (result.reason === 'sealed_unreadable' && result.sealed !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['sealed'], message: 'a donor that could not open the job seals nothing' });
+      ctx.addIssue({ code: 'custom', path: ['sealed'], message: 'a worker that could not open the job seals nothing' });
     }
   });
 export type SealedResult = z.infer<typeof SealedResultSchema>;
@@ -510,7 +510,7 @@ export const ResultSecretSchema = z
       .max(MAX_RESULT_FILES)
       .default([]),
     refs: z.array(z.object({ kind: z.string().max(64) }).passthrough()).max(64).default([]),
-    /** The donor's word. Recorded, never trusted. */
+    /** The worker's word. Recorded, never trusted. */
     claimed: z
       .object({
         adapter: z.string().max(64).optional(),
@@ -527,9 +527,9 @@ export type ResultSecret = z.infer<typeof ResultSecretSchema>;
 export type ResultSecretDraft = z.input<typeof ResultSecretSchema>;
 
 type ClearFile = { name: string; size: number; sha256: string };
-/** A result in clear, as the project reads it once opened. */
+/** A result in clear, as the queen reads it once opened. */
 export type Result = Omit<SealedResult, 'blobs' | 'sealed' | 'followup_sha256'> & Omit<ResultSecret, 'files'> & { files: ClearFile[] };
-/** What a donor writes of a result before it is sealed: fields with defaults may be left out. */
+/** What a worker writes of a result before it is sealed: fields with defaults may be left out. */
 export type ResultDraft = Omit<SealedResultDraft, 'blobs' | 'sealed' | 'followup_sha256'> & Omit<ResultSecretDraft, 'files'> & { files?: ClearFile[] };
 
 /** Why a result's sealed part does not belong to its clear part, or null. */

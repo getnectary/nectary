@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const beside = (name: string): string => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const HERE = '/* face */';
 
-export function pageHtml(name: 'queen-page.html' | 'node-page.html' | 'donor-page.html'): string {
+export function pageHtml(name: 'queen-page.html' | 'node-page.html' | 'worker-page.html'): string {
   const [head, style, rest, ...more] = beside(name).split(HERE);
   if (style === undefined || rest === undefined || more.length > 0) throw new Error(`${name} must take the face once in its style and once in its script`);
   return `${head}${beside('face.css')}${style}${beside('face.js')}${rest}`;

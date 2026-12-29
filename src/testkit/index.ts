@@ -3,7 +3,7 @@ export * from './seeded-random.ts';
 export * from './virtual-clock.ts';
 export * from './fake-runner.ts';
 export * from './direct-link.ts';
-export * from './project-link.ts';
+export * from './queen-link.ts';
 export * from './transport.ts';
 export * from './scenario.ts';
 export * from './hosting.ts';

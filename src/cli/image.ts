@@ -2,9 +2,9 @@
 // `node src/cli/image.ts save <file> [--policy ...]`     writes the policy's general image to a file
 // `node src/cli/image.ts load <file> [--policy ...]`     takes one from such a file, and puts it first in the policy
 // The general image is what a command job runs in when it names none: images/general/Dockerfile. It is
-// built on each donor and published nowhere. The donor does `build` by itself when it starts, if the image
+// built on each worker and published nowhere. The worker does `build` by itself when it starts, if the image
 // is missing or the Dockerfile is newer. That takes minutes, so it goes on behind the work: until it is there, a job
-// that names none runs in a small image that is there in seconds. A running donor takes an edited policy up by itself.
+// that names none runs in a small image that is there in seconds. A running worker takes an edited policy up by itself.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,12 +12,13 @@ import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { DEFAULT_RELAY_IMAGE, dockerProblem, parsePolicy, type Policy } from '../donor/index.ts';
+import { DEFAULT_RELAY_IMAGE, dockerProblem, parsePolicy, type Policy } from '../worker/index.ts';
 import { MAX_IMAGE_NOTES } from '../node/index.ts';
 import { fail, isMain } from './common.ts';
+import { takeUpPolicy } from './old-names.ts';
 
 const NAME = 'nectary-general';
-/** The one that ties a job to the donor's proxy: a machine that lends itself needs it anyway, and it comes in seconds. */
+/** The one that ties a job to the worker's proxy: a machine that lends itself needs it anyway, and it comes in seconds. */
 const SMALL = DEFAULT_RELAY_IMAGE;
 export const SMALL_NOTES = 'small: Alpine with node 24 and npm; no compiler, git nor python';
 const FOLDER = fileURLToPath(new URL('../../images/general', import.meta.url));
@@ -62,13 +63,13 @@ function inspect(docker: Docker, name: string): Image {
 const short = (image: Image): string => image.digest.slice('sha256:'.length, 'sha256:'.length + 12);
 
 /**
- * How the tags of one donor end, known by its policy. A machine may have several donors, and docker keeps an
- * image while a tag names it: each donor has a tag of its own on the image it uses, and takes away no other's.
+ * How the tags of one worker end, known by its policy. A machine may have several workers, and docker keeps an
+ * image while a tag names it: each worker has a tag of its own on the image it uses, and takes away no other's.
  */
 const ownEnd = (policy: string): string => `-${createHash('sha256').update(realpathSync(policy)).digest('hex').slice(0, 8)}`;
 const ownTag = (image: Image, policy: string): string => `${NAME}:${image.version}-${short(image)}${ownEnd(policy)}`;
 
-/** Gives the image under `from`, a tag of the moment, this donor's own tag in its place. */
+/** Gives the image under `from`, a tag of the moment, this worker's own tag in its place. */
 function keep(docker: Docker, from: string, image: Image, policy: string): void {
   docker(['tag', from, ownTag(image, policy)]);
   docker(['image', 'rm', from]);
@@ -91,7 +92,7 @@ export function saveImage(file: string, command: ImageCommand): void {
   const pinned = generalIn(readPolicy(command.policy))[0];
   if (pinned === undefined) throw new Error(`${command.policy} lists no general image: run build first`);
   const image = inspect(docker, pinned);
-  // The file goes to other donors: it carries a tag that is nobody's.
+  // The file goes to other workers: it carries a tag that is nobody's.
   const passed = `${NAME}:saved-${short(image)}`;
   docker(['tag', pinned, passed]);
   try {
@@ -119,7 +120,7 @@ export function loadImage(file: string, command: ImageCommand): void {
 }
 
 /**
- * What a donor does before it takes work: sees that a job that names no image has one to run in. `problem`: why there
+ * What a worker does before it takes work: sees that a job that names no image has one to run in. `problem`: why there
  * is none. `behind`: the general image is missing, or older than the Dockerfile, and is still to be built.
  */
 export async function readyImages(command: ImageCommand): Promise<{ problem: string | null; behind: boolean }> {
@@ -133,7 +134,7 @@ export async function readyImages(command: ImageCommand): Promise<{ problem: str
     // Whoever reads the policy next says what is wrong with it.
     return NOTHING;
   }
-  const wanted = Object.values(policy.projects).some((project) => project.kinds.includes('command') && project.sandboxes.includes('docker'));
+  const wanted = Object.values(policy.queens).some((queen) => queen.kinds.includes('command') && queen.sandboxes.includes('docker'));
   if (!wanted || policy.general_image === false || dockerProblem(command.docker) !== null) return NOTHING;
   const docker = dockerOf(command);
   const general = generalIn(raw);
@@ -168,7 +169,7 @@ export async function readyImages(command: ImageCommand): Promise<{ problem: str
   return { problem: null, behind };
 }
 
-/** Takes images of the donor's own out of the policy as it is by now: what its owner wrote meanwhile stays. */
+/** Takes images of the worker's own out of the policy as it is by now: what its owner wrote meanwhile stays. */
 function forget(path: string, gone: string[]): void {
   const { image_notes: _of, ...now } = readPolicy(path);
   replace(path, `${JSON.stringify({ ...now, images: (now.images ?? []).filter((name) => !gone.includes(name)) }, null, 2)}\n`);
@@ -201,7 +202,7 @@ function whyIn(printed: string): string {
 }
 
 /**
- * Builds the general image while the donor works, in a process of its own: docker is waited for with nothing else going
+ * Builds the general image while the worker works, in a process of its own: docker is waited for with nothing else going
  * on. `at` is told what it is at, and null at the end. One that fails is tried again at the next start.
  */
 export function buildBehind(command: ImageCommand, at: (line: string | null) => void): { stop: () => void; done: Promise<void> } {
@@ -253,7 +254,7 @@ function readPolicy(path: string): RawPolicy {
 
 const generalIn = (policy: RawPolicy): string[] => (policy.images ?? []).filter((image) => image.startsWith(`${NAME}@`));
 
-/** Puts the image first in the policy, then lets go of this donor's earlier ones. In that order: a job that starts meanwhile finds its image. */
+/** Puts the image first in the policy, then lets go of this worker's earlier ones. In that order: a job that starts meanwhile finds its image. */
 function adopt(docker: Docker, image: Image, { policy: path, say }: ImageCommand): void {
   const policy = readPolicy(path);
   const before = generalIn(policy);
@@ -294,7 +295,7 @@ function notesFor(docker: Docker, image: Image, before: string | undefined, writ
   return `general ${image.version}${said === '' ? '' : `: ${said}`}`.slice(0, MAX_IMAGE_NOTES);
 }
 
-/** Whole or not at all: a donor may read it at any moment. */
+/** Whole or not at all: a worker may read it at any moment. */
 function replace(path: string, text: string): void {
   const real = realpathSync(path);
   const temp = `${real}.${process.pid}.tmp`;
@@ -312,6 +313,7 @@ export function main(argv: string[]): void {
   try {
     const { values, positionals } = parseArgs({ args: argv, strict: true, allowPositionals: true, options: { policy: { type: 'string', default: 'policy.json' }, docker: { type: 'string', default: 'docker' }, folder: { type: 'string' } } });
     const [what, file, ...more] = positionals;
+    takeUpPolicy(values.policy);
     const command: ImageCommand = { policy: values.policy, docker: values.docker, ...(values.folder === undefined ? {} : { folder: values.folder }), say: (line) => void process.stdout.write(`${line}\n`) };
     if (what === 'build' && file === undefined) return buildImage(command);
     if (what === 'save' && file !== undefined && more.length === 0) return saveImage(resolve(file), command);

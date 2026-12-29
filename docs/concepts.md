@@ -10,7 +10,7 @@ The words Nectary uses, each for one thing, and how a job lives and ends.
 
 - **Queen.** The machine that sends work, and whoever sends it from there: your agent, through MCP, or you, with `nectary jobs`.
   To the node and to the workers a queen *is* the key that signs her jobs. It says who sends, and nothing about what code. A machine has
-  one such key for all its folders, kept in `~/.nectary/project`. A folder can have one of its own, in its `.nectary` (`--here`), and is
+  one such key for all its folders, kept in `~/.nectary/queen-key`. A folder can have one of its own, in its `.nectary` (`--here`), and is
   then a queen apart: for work that other workers are to do, or that is to have other permissions.
 - **Bridge.** The program beside the queen. It holds her key, signs and seals each job, and checks every result against
   the signature of the worker that made it. It is what the MCP tools and `nectary jobs` speak to.
@@ -26,9 +26,9 @@ The words Nectary uses, each for one thing, and how a job lives and ends.
 
 One machine can be all three. Each is known to the others by its key and by nothing else.
 
-Files on disk, and what programs read and write, name the same two in another way: `project` is a queen (`project.key`,
-`"projects"` in a policy, `--project`), and `donor` is a worker (`donor.key`, `~/.nectary/donor`, `donor_said`). The commands and flags
-`nectary donor`, `nectary invite donor` and `--donor` are still understood, and do the same as those that say worker.
+The two were called `project` and `donor` before. The commands and flags `nectary donor`, `nectary invite donor`, `--donor` and
+`--project` are still understood, and do the same as those of today. Files by those names are taken up under the new ones by the first
+command that runs. In messages they are not read: [A newer version](install.md#a-newer-version).
 
 ## Keys
 
@@ -43,7 +43,7 @@ Files on disk, and what programs read and write, name the same two in another wa
 ## Joining
 
 - **Invitation, and its line.** A line to paste on a new machine, made by a page or by `nectary invite`. It ends in a code that
-  begins with `nectary1.`. A line is good for one machine and, unless you say otherwise, for an hour.
+  begins with `nectary2.`. A line is good for one machine and, unless you say otherwise, for an hour.
   - The line *of a queen* is made at the node. It gives access to the node, and no more.
   - The line *of a worker* is made by its queen. It gives access to the node for one worker, and it carries a secret that
     the node never sees: with it the worker learns whose jobs to take, and proves to that queen that it had the code.
@@ -90,7 +90,7 @@ waits, and its status says for which worker and for which need.
 
 ## Policy and approvals
 
-- **Policy.** A file on the worker's machine, `~/.nectary/donor/policy.json`: which queens it works for, what kind of jobs, in
+- **Policy.** A file on the worker's machine, `~/.nectary/worker/policy.json`: which queens it works for, what kind of jobs, in
   which sandbox, with how much of the machine, reaching which hosts. Only its owner changes it. Every job is checked against it
   after its signature, whatever the node said. Field by field: [The worker and its policy](policy.md).
 - **Approval.** When a job waits for a host, an image or a setup that the policy does not give, the worker's owner can say yes, on
@@ -122,11 +122,11 @@ keeps, so no job stays stuck: a queued one expires, and one whose worker is sile
 
 A job that did not end `done` has a **reason**, one of a closed list:
 
-- The worker refused it before starting: `policy_project`, `policy_kind`, `policy_adapter`, `policy_image`, `policy_sandbox`,
+- The worker refused it before starting: `policy_queen`, `policy_kind`, `policy_adapter`, `policy_image`, `policy_sandbox`,
   `policy_egress`, `policy_resources`, `policy_limits`, `sealed_unreadable`. Another worker may then try.
 - The work started and could not finish: `input_fetch_failed`, `input_hash_mismatch`, `agent_crashed`, `agent_no_output`,
   `command_exit_nonzero`, `out_too_large`, `secret_in_output`, `cli_not_logged_in`, `provider_rate_limited`, `cancelled`,
-  `donor_error`.
+  `worker_error`.
 - It ran past its time: `wall_time`.
 
 What each means, and what to do: [Trouble](troubleshooting.md#a-job-failed).

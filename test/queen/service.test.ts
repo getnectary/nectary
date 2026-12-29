@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DirJournal, JobTasks, runCommand, tools, type Bridge } from '../../src/bridge/index.ts';
-import { exchange, hello, Projects, QueenClient, QueenService, retire, ticketFor } from '../../src/queen/index.ts';
+import { exchange, hello, Queens, QueenClient, QueenService, retire, ticketFor } from '../../src/queen/index.ts';
 import { sha256Hex } from '../../src/protocol/index.ts';
 import { SeededRandom } from '../../src/testkit/index.ts';
-import { donorA, folderOf, project, SUMMARISE, world } from '../bridge/world.ts';
+import { workerA, folderOf, queen, SUMMARISE, world } from '../bridge/world.ts';
 
 const dirs: string[] = [];
 const running: QueenService[] = [];
@@ -28,14 +28,14 @@ async function served(options: Parameters<typeof world>[0] = {}) {
   let bridge: Bridge = w.bridge;
   let count = 0;
   const log: string[] = [];
-  const serve = async (): Promise<{ service: QueenService; socket: string; projects: Projects; passing: string }> => {
+  const serve = async (): Promise<{ service: QueenService; socket: string; queens: Queens; passing: string }> => {
     count += 1;
     const n = count;
-    const projects = new Projects({
+    const queens = new Queens({
       open: (at, say) => {
-        if (at !== '/p') throw new Error(`no project in ${at}`);
+        if (at !== '/p') throw new Error(`no queen in ${at}`);
         say(`opened by ${n}`);
-        return { bridge, project: project.id, node: 'https://node.example', own: ['/p'] };
+        return { bridge, queen: queen.id, node: 'https://node.example', own: ['/p'] };
       },
       stamp: () => 'same',
       dirs: [],
@@ -44,7 +44,7 @@ async function served(options: Parameters<typeof world>[0] = {}) {
     });
     const passing = join(dir, `passing-${n}`);
     const service = new QueenService({
-      projects,
+      queens,
       print: `code ${n}`,
       pid: n,
       passing,
@@ -57,11 +57,11 @@ async function served(options: Parameters<typeof world>[0] = {}) {
     running.push(service);
     const socket = join(dir, `s${n}`);
     await service.listen(socket);
-    return { service, socket, projects, passing };
+    return { service, socket, queens, passing };
   };
   let now = await serve();
   const said: string[] = [];
-  const client = (at = '/p', reach = async () => now.socket) => new QueenClient({ project: at, reach, random: new SeededRandom(9), say: (line) => void said.push(line) });
+  const client = (at = '/p', reach = async () => now.socket) => new QueenClient({ queen: at, reach, random: new SeededRandom(9), say: (line) => void said.push(line) });
   return {
     ...w,
     dir,
@@ -78,18 +78,18 @@ async function served(options: Parameters<typeof world>[0] = {}) {
 }
 
 describe('the service of who sends work', () => {
-  it('says which code it runs, which projects it holds and where its page is, and gives a ticket for it', async () => {
+  it('says which code it runs, which queens it holds and where its page is, and gives a ticket for it', async () => {
     const w = await served();
-    expect(await hello(w.now().socket)).toMatchObject({ print: 'code 1', pid: 1, page: { url: 'http://127.0.0.1:7077' }, projects: [] });
-    expect(await w.client().project()).toEqual({ id: project.id, own: ['/p'] });
-    expect((await hello(w.now().socket))!.projects).toEqual([{ dir: '/p', id: project.id, node: 'https://node.example' }]);
+    expect(await hello(w.now().socket)).toMatchObject({ print: 'code 1', pid: 1, page: { url: 'http://127.0.0.1:7077' }, queens: [] });
+    expect(await w.client().queen()).toEqual({ id: queen.id, own: ['/p'] });
+    expect((await hello(w.now().socket))!.queens).toEqual([{ dir: '/p', id: queen.id, node: 'https://node.example' }]);
     expect(await ticketFor(w.now().socket)).toEqual({ ticket: 'a ticket', page: { url: 'http://127.0.0.1:7077' } });
     expect(await hello(join(w.dir, 'nobody'))).toBeNull();
   });
 
   it('a client answers as the bridge does: the whole of a job through it, files in and out', async () => {
     const w = await served();
-    w.donor(donorA);
+    w.worker(workerA);
     const client = w.client();
     const big = new Uint8Array(3 * 1024 * 1024).map((_, at) => at % 251);
     const { job_id } = await client.start({ run: SUMMARISE, files: [{ path: 'notes.md', bytes: new TextEncoder().encode('some notes') }, { path: 'empty', bytes: new Uint8Array(0) }, { path: 'big.bin', bytes: big }] });
@@ -158,7 +158,7 @@ describe('the service of who sends work', () => {
 
   it('every write sent twice is one: start with its id, stop, send, close', async () => {
     const w = await served();
-    w.donor(donorA);
+    w.worker(workerA);
     const client = w.client();
     const first = await client.start({ run: SUMMARISE, requestId: 'mine' });
     expect(await client.start({ run: SUMMARISE, requestId: 'mine' })).toEqual(first);
@@ -180,10 +180,14 @@ describe('the service of who sends work', () => {
     await w.client().workers();
     expect(w.said).toEqual(['opened by 1']);
     expect(w.log).toEqual(['/p: opened by 1']);
-    await expect(w.client('/other').status('x')).rejects.toThrow('no project in /other');
+    await expect(w.client('/other').status('x')).rejects.toThrow('no queen in /other');
     // What is not a call is refused, and the service goes on.
-    const { line } = await exchange(w.now().socket, '/call', { project: '/p', call: 'format the disk' });
+    const { line } = await exchange(w.now().socket, '/call', { queen: '/p', call: 'format the disk' });
     expect(line).toMatchObject({ error: { code: 'bad_request' } });
+    // One that was left running since before it was updated names its queen by another field: it is told so, each time.
+    for (let time = 0; time < 2; time += 1) {
+      expect((await exchange(w.now().socket, '/call', { project: '/p', call: 'workers' })).line).toMatchObject({ error: { code: 'unsupported_version', message: expect.stringContaining('start it again') } });
+    }
     expect((await exchange(w.now().socket, '/elsewhere', {})).line).toMatchObject({ error: { code: 'not_found' } });
     // A first line that is not JSON is refused by its code, not by hanging up as a service that left would.
     const { request } = await import('node:http');
@@ -261,17 +265,17 @@ describe('a service that another takes the place of', () => {
   });
 });
 
-describe('the projects of a service', () => {
-  const held = (over: Partial<ConstructorParameters<typeof Projects>[0]> = {}) => {
+describe('the queens of a service', () => {
+  const held = (over: Partial<ConstructorParameters<typeof Queens>[0]> = {}) => {
     const w = world();
     const opened: string[] = [];
     const remembered: string[][] = [];
     let stamp = 'a';
-    const projects = new Projects({
+    const queens = new Queens({
       open: (dir) => {
         if (dir === '/broken') throw new Error('no key');
         opened.push(dir);
-        return { bridge: w.bridge, project: project.id, node: 'https://n', own: [] };
+        return { bridge: w.bridge, queen: queen.id, node: 'https://n', own: [] };
       },
       stamp: () => stamp,
       dirs: ['/broken'],
@@ -279,32 +283,32 @@ describe('the projects of a service', () => {
       say: () => undefined,
       ...over,
     });
-    return { projects, opened, remembered, change: () => (stamp = 'b') };
+    return { queens, opened, remembered, change: () => (stamp = 'b') };
   };
 
   it('each is opened once, again when its node or its key changed, and kept for the next service', () => {
-    const { projects, opened, remembered, change } = held();
-    projects.at('/one');
-    projects.at('/one');
-    projects.at('/two');
+    const { queens, opened, remembered, change } = held();
+    queens.at('/one');
+    queens.at('/one');
+    queens.at('/two');
     expect(opened).toEqual(['/one', '/two']);
     change();
-    projects.at('/one');
+    queens.at('/one');
     expect(opened).toEqual(['/one', '/two', '/one']);
     expect(remembered).toEqual([['/broken', '/one'], ['/broken', '/one', '/two']]);
   });
 
   it('one that does not open is told with why, and costs the others nothing', () => {
-    const { projects } = held();
-    projects.at('/one');
-    expect(projects.all().map((one) => ('error' in one ? one : one.dir))).toEqual([{ dir: '/broken', error: 'no key' }, '/one']);
+    const { queens } = held();
+    queens.at('/one');
+    expect(queens.all().map((one) => ('error' in one ? one : one.dir))).toEqual([{ dir: '/broken', error: 'no key' }, '/one']);
   });
 
   it('who joined while only the page looked is told to who gives the work, once', async () => {
     const news = [['linux joined'], [], ['mac joined'], []];
     const w = world();
-    const { projects } = held({ open: () => ({ bridge: Object.assign(Object.create(w.bridge) as Bridge, { meet: async () => news.shift() ?? [] }), project: project.id, node: 'https://n', own: [] }) });
-    const { project: one } = projects.at('/one');
+    const { queens } = held({ open: () => ({ bridge: Object.assign(Object.create(w.bridge) as Bridge, { meet: async () => news.shift() ?? [] }), queen: queen.id, node: 'https://n', own: [] }) });
+    const { queen: one } = queens.at('/one');
     await one.takeIn();
     await one.takeIn();
     expect(await one.meet()).toEqual(['linux joined', 'mac joined']);

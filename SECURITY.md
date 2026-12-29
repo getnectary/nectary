@@ -35,7 +35,7 @@ A hole is anything that breaks what the README promises. Above all:
 - A job with `"sandbox":"host"` doing what the worker's user can do: that is what `host` means.
 - An agent following text that it read in the files of a job.
 - A worker that answers falsely. Its signature says who did the work, not that the work is good.
-- Somebody who already holds a queen's key, in `~/.nectary/project`, running what the workers' policies allow.
+- Somebody who already holds a queen's key, in `~/.nectary/queen-key`, running what the workers' policies allow.
 - The node losing or delaying jobs: it can, and the job says so.
 
 ## Versions

@@ -20,7 +20,7 @@ This is the usual way for every machine but the node's. The page of the node giv
 queen gives the line for a worker, with `nectary invite worker` ([Several machines](office.md)). It looks like this:
 
 ```sh
-sh -c 's=$(curl -sSfk --pinnedpubkey "<the keys of the node>" "$0") && [ "$(printf "%s\n" "$s" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "${0##*/}" ] || { echo "nectary: the node did not give the script this line names: nothing was run" >&2; exit 1; }; printf "%s\n" "$s" | sh -s -- "$@"' https://<node>:7443/install/<the sum of the script> nectary1.<code>
+sh -c 's=$(curl -sSfk --pinnedpubkey "<the keys of the node>" "$0") && [ "$(printf "%s\n" "$s" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "${0##*/}" ] || { echo "nectary: the node did not give the script this line names: nothing was run" >&2; exit 1; }; printf "%s\n" "$s" | sh -s -- "$@"' https://<node>:7443/install/<the sum of the script> nectary2.<code>
 ```
 
 It needs `curl`, `tar`, `sh` and `sha256sum` or `shasum`. What it does, in order:
@@ -105,10 +105,10 @@ queen on the same machine, with nothing in common with the first.
 | --- | --- |
 | `~/.nectary/bin/nectary`, `app/`, `runtime/` | The command, the program, and the Node that came with it. Only with the line of a page or the public line. |
 | `~/.local/bin/nectary` or `~/bin/nectary` | A link to the command, when that folder is in your `PATH`. |
-| `~/.nectary/project/` | A queen: `project.key`, the node and the accepted workers in `bridge.json`, and the journal of its jobs. |
+| `~/.nectary/queen-key/` | A queen: `queen.key`, the node and the accepted workers in `bridge.json`, and the journal of its jobs. |
 | `<folder>/.nectary/` | The same for one folder, when it was set up with `--here`. It ignores itself for git. |
 | `~/.nectary/queen/` | The queen's service: the address of its page, its log (`queen.log`), its socket. |
-| `~/.nectary/donor/` | A worker: `donor.key`, `policy.json`, the flags it was started with in `donor.json`, the folders of its jobs and its cache in `work/`, its log (`donor.log`). |
+| `~/.nectary/worker/` | A worker: `worker.key`, `policy.json`, the flags it was started with in `worker.json`, the folders of its jobs and its cache in `work/`, its log (`worker.log`). |
 | `~/.nectary/node/` | A node outside a container: its database `node.db`, who is let in (`admitted.json`), its flags (`node.json`), the key of its certificate (`tls.key`), the key of its page (`page.json`). |
 | the volume at `/data` | The same, for a node in a container. |
 
@@ -118,7 +118,7 @@ Besides that folder:
 - **Docker, on a worker,** gets the images that the worker builds or pulls: `nectary-general`, `nectary-setup`, the images that jobs
   name, and a small `node:24-alpine` for the way out of a job's container.
 
-The files that are keys (`project.key`, `donor.key`, `tls.key`, `page.json`) are what to look after. Whoever reads `project.key`
+The files that are keys (`queen.key`, `worker.key`, `tls.key`, `page.json`) are what to look after. Whoever reads `queen.key`
 can send work to your workers as you.
 
 ## What runs, and when
@@ -162,9 +162,9 @@ Also the `.nectary` of each folder that had a queen's key of its own. On a worke
 The node in a container: `docker rm -f nectary`, and `docker volume rm nectary` for everything it knew.
 
 The others do not hear that a machine is gone. To take its key out: `nectary node block <key id>` on the machine of the node, and
-for a worker, delete it from `"donors"` in the `bridge.json` of whoever sent it work.
+for a worker, delete it from `"workers"` in the `bridge.json` of whoever sent it work.
 
-Deleting `project.key` or `donor.key` makes the machine a new one to everybody: it joins again with a new line.
+Deleting `queen.key` or `worker.key` makes the machine a new one to everybody: it joins again with a new line.
 
 ## A newer version
 
@@ -185,3 +185,17 @@ line of a page does by itself, and the only arrangement that has been used. The 
 peer ignores a field it does not know, a bridge sends a job with a context only to a worker that says it takes one, and a message of
 a kind that a peer does not know is refused with `unsupported_version` and never guessed at. Nothing more is promised yet. If
 something stops working after only one side was updated, update the other first.
+
+**From a copy older than 0.1.0.** The messages, the files and the fields say `queen` and `worker` where they said `project` and `donor`, and a node, a
+queen and a worker of the two versions do not understand each other: the older one is told to update. The keys stay, and nobody joins
+again.
+
+1. Collect the results you want and let the jobs that run end. A job of before cannot be taken up: each piece names it, once it starts,
+   and leaves it out. Start it again.
+2. Update the node and start it. Then each queen; close the sessions of Claude Code on her machine first, and open them after. Then each
+   worker: `nectary worker start` ends the one that runs and starts it as it is now.
+3. A line of `nectary invite` that nobody used yet is to be made again.
+
+The first command moves the files: `~/.nectary/project` to `~/.nectary/queen-key`, `~/.nectary/donor` to `~/.nectary/worker`,
+`project.key` and `donor.key` to `queen.key` and `worker.key`, and the fields in `policy.json`, `admitted.json` and `bridge.json`. Where both
+names are there, the new one counts and the other is left alone, which is said. To go back to the older version, move them back by hand.

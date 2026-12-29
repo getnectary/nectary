@@ -1,7 +1,7 @@
-// What the queen of this machine knows now, gathered from the same calls that `nectary jobs` makes: for each of her
-// projects, whether the node answers, her workers, the jobs that wait or run and those that ended lately.
+// What this machine, as one that sends work, knows now, gathered from the same calls that `nectary jobs` makes: for each
+// of its queens, whether the node answers, her workers, the jobs that wait or run and those that ended lately.
 //
-// Each project is read by itself, so that one whose node is slow keeps nobody waiting; and what was known of one that
+// Each queen is read by itself, so that one whose node is slow keeps nobody waiting; and what was known of one that
 // does not answer stays, with since when. All that somebody else wrote is cleaned here, before anything is made of it.
 
 import { type BridgeCalls, type JobView, type LogsAnswer, type OpenJob, type OpenMark, type WorkerView } from '../../bridge/index.ts';
@@ -22,7 +22,7 @@ export const SLOW_MS = 5_000;
 
 export interface JobRow {
   id: string;
-  /** The command, or the first line of the instructions; missing when another bridge of the project started it. */
+  /** The command, or the first line of the instructions; missing when another bridge of the queen started it. */
   what?: string;
   kind?: Job['run']['kind'];
   state: JobState;
@@ -32,7 +32,7 @@ export interface JobRow {
   /** In its state for so long at `at_ms`. */
   in_state_ms: number;
   at_ms: number;
-  /** The worker that has it, or had it last, as this project calls it. */
+  /** The worker that has it, or had it last, as this queen calls it. */
   worker?: string;
   worker_key?: string;
   step?: string;
@@ -52,11 +52,11 @@ export interface WorkerRow {
   offers: string[];
   /** What it leaves out for now. */
   paused: string[];
-  /** The jobs of this project that it has. */
+  /** The jobs of this queen that it has. */
   busy_with: string[];
 }
 
-export interface ProjectRow {
+export interface QueenRow {
   dir: string;
   name: string;
   node?: string;
@@ -64,7 +64,7 @@ export interface ProjectRow {
   answers: boolean | null;
   /** Since when it answers, or does not. */
   since_ms: number;
-  /** Why it does not answer, or why the project cannot be read at all. */
+  /** Why it does not answer, or why the queen cannot be read at all. */
   why?: string;
   /** Of when what follows is, once it cannot be known any more how it is now. */
   as_of_ms?: number;
@@ -81,11 +81,11 @@ export interface QueenNow {
   problem?: string;
   /** Whether it was asked at all yet. */
   read: boolean;
-  projects: ProjectRow[];
+  queens: QueenRow[];
 }
 
 export interface JobNow {
-  project: string;
+  queen: string;
   row: JobRow;
   attempts: number;
   timeline: Array<{ ago_ms: number; event: string; to: JobState }>;
@@ -93,7 +93,7 @@ export interface JobNow {
   lines: string[];
 }
 
-/** One project, as whoever holds it gives it. */
+/** One queen, as whoever holds it gives it. */
 export interface Held {
   dir: string;
   name: string;
@@ -106,8 +106,8 @@ export interface Held {
 }
 
 export interface QueenSource {
-  /** Every project of this machine; one that cannot be read says why. */
-  projects(): Promise<Array<Held | { dir: string; name: string; error: string }>>;
+  /** Every queen of this machine; one that cannot be read says why. */
+  queens(): Promise<Array<Held | { dir: string; name: string; error: string }>>;
 }
 
 const WHAT = 200;
@@ -118,15 +118,15 @@ function whatOf(job: Job): string {
 }
 
 /** The bridge gives a name with the key after it, as it goes in a sentence. */
-function nameOf({ donor, name }: Pick<WorkerView, 'donor' | 'name'>): string {
-  const key = fingerprint(donor);
-  const called = clean(name).replace(/,$/, '').replace(new RegExp(`(, )?(?:donor|worker) ${key}$`), '').trim();
+function nameOf({ worker, name }: Pick<WorkerView, 'worker' | 'name'>): string {
+  const key = fingerprint(worker);
+  const called = clean(name).replace(/,$/, '').replace(new RegExp(`(, )?worker ${key}$`), '').trim();
   return called === '' ? key : called;
 }
 
 function workerRow(view: WorkerView, nowMs: number, jobs: JobRow[]): WorkerRow {
   const { resources: has } = view;
-  const key = fingerprint(view.donor);
+  const key = fingerprint(view.worker);
   const models = (adapter: string): string => (view.models?.[adapter] === undefined ? '' : ` (${view.models[adapter].join(', ')})`);
   const setup = view.setup === undefined ? [] : [view.setup === 'any' ? 'any job setup' : 'job setups its owner says yes to'];
   return {
@@ -153,7 +153,7 @@ function workerRow(view: WorkerView, nowMs: number, jobs: JobRow[]): WorkerRow {
 }
 
 interface Kept {
-  row: ProjectRow;
+  row: QueenRow;
   mark?: { mark: OpenMark; from_ms: number };
   ended: Map<string, { view: JobView; at_ms: number }>;
   names: Map<KeyId, string>;
@@ -168,7 +168,7 @@ export class QueenReader {
   private readonly source: QueenSource;
   private readonly clock: Clock;
   private readonly kept = new Map<string, Kept>();
-  private held: Awaited<ReturnType<QueenSource['projects']>> = [];
+  private held: Awaited<ReturnType<QueenSource['queens']>> = [];
   private problem: string | undefined;
   private read = false;
   private listing: Promise<void> | null = null;
@@ -181,17 +181,17 @@ export class QueenReader {
   /** As far as it is known: asks nobody. */
   now(): QueenNow {
     const now = this.clock.nowMs();
-    const projects = this.held.map((one): ProjectRow => {
+    const queens = this.held.map((one): QueenRow => {
       if ('error' in one) return { dir: one.dir, name: clean(one.name), answers: null, since_ms: now, why: clean(one.error), workers: [], open: [], ended: [] };
       const { row, asked_ms, read_ms } = this.keep(one);
       const slow = asked_ms !== null && now - asked_ms >= SLOW_MS && row.answers !== false;
       const shown = slow ? { ...row, answers: false, since_ms: asked_ms, why: 'no answer yet' } : row;
       return read_ms === null || (shown.answers === true && this.problem === undefined) ? shown : { ...shown, as_of_ms: read_ms };
     });
-    return { now_ms: now, ...(this.problem === undefined ? {} : { problem: this.problem }), read: this.read, projects };
+    return { now_ms: now, ...(this.problem === undefined ? {} : { problem: this.problem }), read: this.read, queens };
   }
 
-  /** Looks again at everything. `changed` is told as each project is read; one still being read is left to it. */
+  /** Looks again at everything. `changed` is told as each queen is read; one still being read is left to it. */
   async refresh(changed: () => void = () => undefined): Promise<void> {
     this.listing ??= this.list().finally(() => (this.listing = null));
     await this.listing;
@@ -210,7 +210,7 @@ export class QueenReader {
 
   private async list(): Promise<void> {
     try {
-      this.held = await this.source.projects();
+      this.held = await this.source.queens();
       this.problem = undefined;
     } catch (thrown) {
       this.problem = why(thrown);
@@ -232,7 +232,7 @@ export class QueenReader {
     // Both by the node's clock, which may not be this machine's.
     const nodeNow = view.since_ms + view.in_state_ms;
     return {
-      project: dir,
+      queen: dir,
       row,
       attempts: view.attempts_used,
       timeline: view.timeline.map(({ at_ms, event, to }) => ({ ago_ms: Math.max(0, nodeNow - at_ms), event: clean(event).replaceAll('_', ' '), to })),
@@ -265,7 +265,7 @@ export class QueenReader {
     return kept;
   }
 
-  /** One look at a project: what it finds is put in place whole. */
+  /** One look at a queen: what it finds is put in place whole. */
   private async look(one: Held, kept: Kept): Promise<void> {
     const { calls } = one;
     const now = this.clock.nowMs();
@@ -276,7 +276,7 @@ export class QueenReader {
       const { jobs, mark: next, cut } = await calls.open(mark?.mark);
       kept.mark = { mark: next, from_ms: mark?.from_ms ?? now };
       const workers = await calls.workers();
-      for (const worker of workers) kept.names.set(worker.donor, nameOf(worker));
+      for (const worker of workers) kept.names.set(worker.worker, nameOf(worker));
       let known: Job[] = [];
       let unread = '';
       try {
@@ -341,10 +341,10 @@ export class QueenReader {
       reason: view.reason,
       in_state_ms: view.in_state_ms,
       at_ms: this.clock.nowMs(),
-      ...(view.donor === undefined ? {} : { worker: kept.names.get(view.donor) ?? fingerprint(view.donor), worker_key: fingerprint(view.donor) }),
+      ...(view.worker === undefined ? {} : { worker: kept.names.get(view.worker) ?? fingerprint(view.worker), worker_key: fingerprint(view.worker) }),
       ...(logs?.phase == null || isSettled(view.state) ? {} : { step: logs.phase }),
       ...(last === '' ? {} : { last_line: last }),
-      ...(view.donor_said === undefined ? {} : { worker_said: clean(view.donor_said) }),
+      ...(view.worker_said === undefined ? {} : { worker_said: clean(view.worker_said) }),
       ...(view.node_said === undefined ? {} : { node_said: clean(view.node_said) }),
     };
   }

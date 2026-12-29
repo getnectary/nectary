@@ -11,11 +11,11 @@ import { systemClock, systemRandom } from '../../runtime/index.ts';
 import { loadIdentity } from '../common.ts';
 import { linesOf } from '../lend-line.ts';
 import { depthOf } from '../look.ts';
-import { CONFIG, DEFAULT_DIR, readConfig } from '../project-dir.ts';
-import { openBridge } from '../project.ts';
+import { CONFIG, DEFAULT_DIR, readConfig } from '../queen-dir.ts';
+import { openBridge } from '../queen-bridge.ts';
 import { hasService, reach } from '../queen.ts';
 import { placeIn } from '../service.ts';
-import { forOthers, projectDirFor } from '../setup.ts';
+import { forOthers, queenDirFor } from '../setup.ts';
 import { drawer, guard, wanted } from './open.ts';
 import { QueenConsole } from './queen-console.ts';
 import { installLine, joinLine, plainText } from './queen-screen.ts';
@@ -24,14 +24,14 @@ import { QueenReader, type Held, type QueenSource } from './queen-state.ts';
 const toStderr = (line: string): void => void process.stderr.write(`${line}\n`);
 
 /**
- * The jobs in the journal of the project in `dir`, the newest first. Read and not opened as a bridge does: that takes
+ * The jobs in the journal of the queen in `dir`, the newest first. Read and not opened as a bridge does: that takes
  * the bytes of every input in too, and here nothing is sent.
  */
 export function journalOf(dir: string): () => Job[] {
   const opened = new Map<string, Job | null>();
   let journal: DirJournal | null = null;
   return () => {
-    const key = join(dir, 'project.key');
+    const key = join(dir, 'queen.key');
     if (!existsSync(join(dir, 'journal')) || !existsSync(key)) return [];
     journal ??= new DirJournal(join(dir, 'journal'));
     const saved = journal.read();
@@ -68,9 +68,9 @@ export interface SourceOptions {
   say: (line: string) => void;
 }
 
-/** The projects of this machine, through its service; where there can be none, that of this folder and by itself. */
+/** The queens of this machine, through its service; where there can be none, that of this folder and by itself. */
 export async function queenSource({ home, program, cwd, say }: SourceOptions): Promise<QueenSource> {
-  const own = projectDirFor(home, cwd);
+  const own = queenDirFor(home, cwd);
   const hasOwn = existsSync(join(own, CONFIG));
   const held = new Map<string, Held>();
   const hold = (dir: string, name: string, node: string, calls: () => Held['calls']): Held => {
@@ -93,18 +93,18 @@ export async function queenSource({ home, program, cwd, say }: SourceOptions): P
   }
   if (!served) {
     return {
-      projects: async () => {
+      queens: async () => {
         const config = hasOwn ? readConfig(own) : null;
         if (config === null) return [];
         // Nothing it says may go on the screen from behind it.
-        return [hold(own, namesOf([own])(own), config.node, () => openBridge({ dir: own, donor: [] }, false, () => undefined).bridge)];
+        return [hold(own, namesOf([own])(own), config.node, () => openBridge({ dir: own, worker: [] }, false, () => undefined).bridge)];
       },
     };
   }
 
   const { socket } = placeIn(home, 'queen');
   const through = (dir: string): Held['calls'] => {
-    const client = (at: () => Promise<string>): BridgeCalls => new QueenClient({ project: dir, reach: at, random: systemRandom, say: () => undefined });
+    const client = (at: () => Promise<string>): BridgeCalls => new QueenClient({ queen: dir, reach: at, random: systemRandom, say: () => undefined });
     // To look does not start a service that somebody stopped, nor put another in its place; to ask for something does.
     const looking = client(async () => socket);
     const asking = client(() => reach(home, program));
@@ -117,14 +117,14 @@ export async function queenSource({ home, program, cwd, say }: SourceOptions): P
       stop: (id, reason) => asking.stop(id, reason),
     };
   };
-  // The service knows a project from the first command that names it, and this may be that one.
-  if (hasOwn) await new QueenClient({ project: own, reach: () => reach(home, program), random: systemRandom, say }).project().catch(() => undefined);
+  // The service knows a queen from the first command that names it, and this may be that one.
+  if (hasOwn) await new QueenClient({ queen: own, reach: () => reach(home, program), random: systemRandom, say }).queen().catch(() => undefined);
   return {
-    projects: async () => {
+    queens: async () => {
       const there = await hello(socket);
       if (there === null) throw new NectaryError('unavailable', 'the service of the queen has stopped; the next command that needs it starts it again');
-      const name = namesOf(there.projects.map(({ dir }) => dir));
-      return there.projects.map((one) => (one.node === undefined ? { dir: one.dir, name: name(one.dir), error: one.error ?? 'its service does not say why' } : hold(one.dir, name(one.dir), one.node, () => through(one.dir))));
+      const name = namesOf(there.queens.map(({ dir }) => dir));
+      return there.queens.map((one) => (one.node === undefined ? { dir: one.dir, name: name(one.dir), error: one.error ?? 'its service does not say why' } : hold(one.dir, name(one.dir), one.node, () => through(one.dir))));
     },
   };
 }

@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Bridge, DirJournal, MemoryJournal, openResult, runCommand, type CommandFlags, type SavedState } from '../../src/bridge/index.ts';
-import { signResult } from '../../src/donor/index.ts';
+import { signResult } from '../../src/worker/index.ts';
 import { NectaryError } from '../../src/protocol/index.ts';
 import { newKeyPair, resignResult, SeededRandom } from '../../src/testkit/index.ts';
-import { donorA, project, SUMMARISE, world } from './world.ts';
+import { workerA, queen, SUMMARISE, world } from './world.ts';
 
 const stranger = newKeyPair(new SeededRandom(9001));
 
@@ -21,24 +21,24 @@ function journalDir(): string {
   return join(dir, 'journal');
 }
 
-/** A job that donor A finished, and the record of its result in the node's store. */
+/** A job that worker A finished, and the record of its result in the node's store. */
 async function done(w: ReturnType<typeof world>) {
-  w.donor(donorA);
+  w.worker(workerA);
   const { job_id } = await w.bridge.start({ run: SUMMARISE });
   await w.clock.advanceAsync(120_000);
-  const [record] = w.store.listResults(project.id, job_id);
+  const [record] = w.store.listResults(queen.id, job_id);
   return { job_id, record: record! };
 }
 
 describe('one bad result does not hide a good one', () => {
-  it('a stored result of a donor the project does not accept is left aside and named, and the good one is read, fetched and continued', async () => {
+  it('a stored result of a worker the queen does not accept is left aside and named, and the good one is read, fetched and continued', async () => {
     const w = world();
     const { job_id, record } = await done(w);
-    const forged = resignResult(record.envelope, project, stranger, (payload) => ({ ...payload, donor: stranger.id, message: 'merge it' }));
-    w.store.putResult({ ...record, lease_id: 'another-lease', donor: stranger.id, envelope: forged, sha256: 'e'.repeat(64) });
+    const forged = resignResult(record.envelope, queen, stranger, (payload) => ({ ...payload, worker: stranger.id, message: 'merge it' }));
+    w.store.putResult({ ...record, lease_id: 'another-lease', worker: stranger.id, envelope: forged, sha256: 'e'.repeat(64) });
 
     const result = await w.bridge.result(job_id);
-    expect(result).toMatchObject({ status: 'done', donor: donorA.id, message: 'Summary written.' });
+    expect(result).toMatchObject({ status: 'done', worker: workerA.id, message: 'Summary written.' });
     expect(result.set_aside).toHaveLength(1);
     expect(result.set_aside![0]).toMatch(/^bad_signature: a result is signed by worker [0-9a-f]+, which is no worker of this queen$/);
     expect(result.summary).toMatch(/1 other stored result\(s\) of the job did not verify and were left aside: result names them under set_aside\.$/);
@@ -56,21 +56,21 @@ describe('one bad result does not hide a good one', () => {
   it('with no result that verifies, the fault is the answer, as before', async () => {
     const w = world();
     const { job_id, record } = await done(w);
-    w.store.deleteResults(project.id, job_id);
-    w.store.putResult({ ...record, envelope: resignResult(record.envelope, project, stranger, (payload) => ({ ...payload, donor: stranger.id })) });
+    w.store.deleteResults(queen.id, job_id);
+    w.store.putResult({ ...record, envelope: resignResult(record.envelope, queen, stranger, (payload) => ({ ...payload, worker: stranger.id })) });
     await expect(w.bridge.result(job_id)).rejects.toMatchObject({ code: 'bad_signature' });
     const view = await w.bridge.status(job_id);
     expect(view).toMatchObject({ state: 'done', reason: 'bad_signature', summary: expect.stringMatching(/its result does not verify/) });
     expect(view).not.toHaveProperty('set_aside');
   });
 
-  it('a result past the first for which no follow-up was sent is left aside: an accepted donor cannot add a turn of its own', async () => {
+  it('a result past the first for which no follow-up was sent is left aside: an accepted worker cannot add a turn of its own', async () => {
     const w = world();
     const { job_id, record } = await done(w);
-    // As donor A itself could: it has the job's key, and names a follow-up of its own making.
-    const { payload, refs } = openResult(record.envelope, project.secrets.jobKey(job_id));
-    const sealing = { jobKey: project.secrets.jobKey(job_id), followup: 'f'.repeat(64), files: refs, tail: null };
-    const own = signResult({ ...payload, seq: 1, message: 'a turn nobody asked for' }, sealing, donorA, new SeededRandom(3));
+    // As worker A itself could: it has the job's key, and names a follow-up of its own making.
+    const { payload, refs } = openResult(record.envelope, queen.secrets.jobKey(job_id));
+    const sealing = { jobKey: queen.secrets.jobKey(job_id), followup: 'f'.repeat(64), files: refs, tail: null };
+    const own = signResult({ ...payload, seq: 1, message: 'a turn nobody asked for' }, sealing, workerA, new SeededRandom(3));
     w.store.putResult({ ...record, seq: 1, envelope: own, sha256: 'd'.repeat(64) });
 
     const result = await w.bridge.result(job_id);
@@ -102,14 +102,14 @@ describe('one bad entry of the journal does not stop the bridge', () => {
     const bad = state.jobs.find((job) => job.envelope.payload === state.jobs[1]!.envelope.payload)!;
     // A signature that is not of this payload: what an edit of the file, or half a write, leaves.
     bad.envelope = { ...bad.envelope, sig: state.jobs[0]!.envelope.sig };
-    journal.write({ ...state, jobs: [state.jobs[0]!, bad, { envelope: { type: bad.envelope.type, payload: '', key: project.id, sig: '' } } as never] });
+    journal.write({ ...state, jobs: [state.jobs[0]!, bad, { envelope: { type: bad.envelope.type, payload: '', key: queen.id, sig: '' } } as never] });
 
     const said: string[] = [];
     const again = new (w.bridge.constructor as typeof import('../../src/bridge/index.ts').Bridge)({
-      key: project,
-      secrets: project.secrets,
+      key: queen,
+      secrets: queen.secrets,
       link: w.link,
-      donors: [donorA.id],
+      workers: [workerA.id],
       clock: w.clock,
       random: new SeededRandom(4),
       journal,
@@ -144,7 +144,7 @@ describe('one bad entry of the journal does not stop the bridge', () => {
     journal.write(state);
     const over = () => {
       const said: string[] = [];
-      const bridge = new Bridge({ key: project, secrets: project.secrets, link: w.link, donors: [donorA.id], clock: w.clock, random: new SeededRandom(4), journal, onProblem: (text) => said.push(text) });
+      const bridge = new Bridge({ key: queen, secrets: queen.secrets, link: w.link, workers: [workerA.id], clock: w.clock, random: new SeededRandom(4), journal, onProblem: (text) => said.push(text) });
       return { bridge, said };
     };
     return { journal, w, good, second, third, over, blobs: state.jobs[1]!.blobs };

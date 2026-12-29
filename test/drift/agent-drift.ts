@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ANY_COMMAND, CodexAdapter, codexVersionProblem, KimiAdapter, parseClaudeEnv, type AgentAdapter, type RunOutcome } from '../../src/donor/index.ts';
+import { ANY_COMMAND, CodexAdapter, codexVersionProblem, KimiAdapter, parseClaudeEnv, type AgentAdapter, type RunOutcome } from '../../src/worker/index.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -39,7 +39,7 @@ const summary = (): string => (existsSync(join(work, 'out', 'summary.md')) ? rea
 function turn(label: string, instructions: string, session: string | null): { outcome: RunOutcome; session: string | null } {
   const spec = { instructions, session, tools: [ANY_COMMAND] };
   const [bin, ...args] = adapter.command(spec);
-  // The environment a donor gives it, and nothing else.
+  // The environment a worker gives it, and nothing else.
   const ran = spawnSync(bin!, args, {
     cwd: work,
     input: adapter.stdin?.(spec) ?? instructions,

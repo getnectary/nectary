@@ -35,8 +35,8 @@ if (existsSync(out)) {
   rmSync(out, { recursive: true });
 }
 
-/** Read as text by the donor and sent to a container (src/donor/docker-runner.ts): it goes as it is, too. */
-const SENT_AS_TEXT = 'donor/relay.ts';
+/** Read as text by the worker and sent to a container (src/worker/docker-runner.ts): it goes as it is, too. */
+const SENT_AS_TEXT = 'worker/relay.ts';
 
 const compilerOptions = {
   target: ts.ScriptTarget.ES2023,

@@ -7,9 +7,9 @@ import { seal } from '../../src/protocol/index.ts';
 import { commandJob, newKeyPair, SeededRandom, T0, VirtualClock, sealerFor } from '../../src/testkit/index.ts';
 
 const keys = new SeededRandom(4949);
-const project = newKeyPair(keys);
-const donor = newKeyPair(keys);
-const sealed = sealerFor(donor);
+const queen = newKeyPair(keys);
+const worker = newKeyPair(keys);
+const sealed = sealerFor(worker);
 
 class FullDisk extends MemoryStore {
   full = false;
@@ -43,21 +43,21 @@ function setup() {
   const start = () => new Node(store, clock, new SeededRandom(3), { onProblem: (text) => problems.push(text) });
   const node = start();
   const submit = (overrides = {}) => {
-    const draft = commandJob(project, keys, overrides);
-    node.jobs.submit(sealed('job', draft, project));
+    const draft = commandJob(queen, keys, overrides);
+    node.jobs.submit(sealed('job', draft, queen));
     return draft.job_id;
   };
   const claim = () =>
-    node.leases.claim(donor.id, `c${clock.nowMs()}-${problems.length}-${store.listJobs(project.id).filter((job) => job.state === 'leased').length}`, {
+    node.leases.claim(worker.id, `c${clock.nowMs()}-${problems.length}-${store.listJobs(queen.id).filter((job) => job.state === 'leased').length}`, {
       kinds: ['command'],
       adapters: [],
       sandboxes: ['docker', 'host'],
       images: [],
       resources: {},
-      projects: [project.id],
+      queens: [queen.id],
       free_slots: 1,
     }).lease!;
-  const stateOf = (jobId: string) => node.jobs.status(project.id, jobId).state;
+  const stateOf = (jobId: string) => node.jobs.status(queen.id, jobId).state;
   return { store, clock, node, start, submit, claim, stateOf, problems };
 }
 
@@ -82,7 +82,7 @@ describe('node: a store that fails to write', () => {
     w.store.full = true;
     w.clock.advance(DEFAULT_LEASE_MS + 1_000);
     w.store.full = false;
-    w.node.leases.heartbeat(donor.id, lease.lease_id, { counter: 1, progress: { phase: 'running' } });
+    w.node.leases.heartbeat(worker.id, lease.lease_id, { counter: 1, progress: { phase: 'running' } });
     w.clock.advance(DEFAULT_LEASE_MS - 1_000);
     expect(w.stateOf(job)).toBe('running');
   });
@@ -94,7 +94,7 @@ describe('node: a store that fails to write', () => {
     const queued = w.submit();
     let counter = 0;
     for (let at = 0; at < 100_000; at += 20_000) {
-      w.node.leases.heartbeat(donor.id, lease.lease_id, { counter: (counter += 1), progress: { phase: 'running' } });
+      w.node.leases.heartbeat(worker.id, lease.lease_id, { counter: (counter += 1), progress: { phase: 'running' } });
       w.clock.advance(20_000);
     }
     w.store.full = true;
@@ -125,26 +125,26 @@ describe('node: a store that fails to write', () => {
     expect(problems).toHaveLength(1);
     w.store.full = false;
     clock.advance(DEFAULT_LEASE_MS + 1_000);
-    expect(again.jobs.status(project.id, first).state).toBe('lost');
-    expect(again.jobs.status(project.id, second).state).toBe('lost');
+    expect(again.jobs.status(queen.id, first).state).toBe('lost');
+    expect(again.jobs.status(queen.id, second).state).toBe('lost');
   });
 
   it('a prune that fails on one job goes on with the rest, and with the next pass', () => {
     const w = setup();
     const [first, second] = [w.submit(), w.submit()];
     for (const job of [first, second]) {
-      w.node.jobs.cancel(seal('cancel', { project: project.id, job_id: job }, project));
-      w.node.jobs.close(project.id, job);
+      w.node.jobs.cancel(seal('cancel', { queen: queen.id, job_id: job }, queen));
+      w.node.jobs.close(queen.id, job);
     }
     w.clock.advance(DEFAULT_RETENTION_MS + 1);
     w.store.full = true;
     w.store.only = first;
     const stop = w.node.startPruning();
-    expect(w.store.getJob(project.id, first)).not.toBeNull();
-    expect(w.store.getJob(project.id, second)).toBeNull();
+    expect(w.store.getJob(queen.id, first)).not.toBeNull();
+    expect(w.store.getJob(queen.id, second)).toBeNull();
     w.store.full = false;
     w.clock.advance(DEFAULT_PRUNE_EVERY_MS);
-    expect(w.store.getJob(project.id, first)).toBeNull();
+    expect(w.store.getJob(queen.id, first)).toBeNull();
     stop();
   });
 });

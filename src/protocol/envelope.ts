@@ -29,10 +29,10 @@ import { openPart, sealPart } from './sealing.ts';
 
 /** `signer` names the payload field that must equal the key that signed the envelope. */
 const KINDS = {
-  cancel: { type: 'nectary/cancel.v1', schema: CancelSchema, signer: 'project' },
-  sealed_job: { type: 'nectary/job.v2', schema: SealedJobSchema, signer: 'project' },
-  sealed_followup: { type: 'nectary/followup.v2', schema: SealedFollowupSchema, signer: 'project' },
-  sealed_result: { type: 'nectary/result.v2', schema: SealedResultSchema, signer: 'donor' },
+  cancel: { type: 'nectary/cancel.v2', schema: CancelSchema, signer: 'queen' },
+  sealed_job: { type: 'nectary/job.v3', schema: SealedJobSchema, signer: 'queen' },
+  sealed_followup: { type: 'nectary/followup.v3', schema: SealedFollowupSchema, signer: 'queen' },
+  sealed_result: { type: 'nectary/result.v3', schema: SealedResultSchema, signer: 'worker' },
 } as const;
 
 export type EnvelopeKind = keyof typeof KINDS;
@@ -119,6 +119,13 @@ function kindOfType(type: string): EnvelopeKind | null {
   return ENVELOPE_KINDS.find((kind) => KINDS[kind].type === type) ?? null;
 }
 
+/** True for a type spoken here in a later version: whoever sent it can be told what to do about it. */
+function isOlderType(type: string): boolean {
+  const [name, version] = type.split('.v');
+  if (!/^\d{1,4}$/.test(version ?? '')) return false;
+  return SUPPORTED_TYPES.some((ours) => ours.startsWith(`${name}.v`) && Number(version) < Number(ours.split('.v')[1]));
+}
+
 /**
  * Checks an envelope received from anyone and returns its message.
  * Throws only NectaryError: `bad_request`, `unsupported_version`, `too_large`, `bad_signature`.
@@ -137,7 +144,8 @@ export function open(raw: unknown): Opened {
   }
   const kind = kindOfType(type);
   if (kind === null) {
-    throw new NectaryError('unsupported_version', `unknown envelope type: ${type.slice(0, 64)}`, {
+    const older = isOlderType(type) ? ': the Nectary that made it is older than this one and must be updated' : '';
+    throw new NectaryError('unsupported_version', `unknown envelope type: ${type.slice(0, 64)}${older}`, {
       details: { supported: SUPPORTED_TYPES },
     });
   }
