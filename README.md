@@ -9,7 +9,7 @@ tests that need `docker compose` included, so nobody runs it again on the laptop
 Files go in, what the job leaves in `out/` comes back. The job goes on while your laptop is closed, and at any moment you can
 ask what it is doing, why, and since when.
 
-**Early.** It is one person's work and has run on two machines. Nobody from outside has audited it. Read
+**An early version.** So far it has run on two machines, and it has had no outside audit. Read
 [Who it is not for](#who-it-is-not-for) before you let anybody in, and [what has been tried](#what-has-been-tried) before you count
 on an agent that is not Claude Code.
 
@@ -263,7 +263,7 @@ adds: an empty job took about a second from start to result on the same network.
 - Windows.
 - More than a handful of machines on one node.
 - A node reached through a tunnel service such as cloudflared or ngrok.
-- More people than one: every machine so far belonged to whoever wrote this.
+- Several different people on one node.
 - A job's own Docker and `auto` beyond one Linux machine and one Mac: they are days old. Rootless Docker and Podman on the
   worker.
 - Testcontainers beyond one Java project, which needed two settings by hand: `localhost` in `-Dhttp.nonProxyHosts`, and

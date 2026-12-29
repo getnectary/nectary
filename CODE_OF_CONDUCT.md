@@ -1,6 +1,6 @@
 # Code of conduct
 
-This is a small project that people work on in their free time. A few plain rules keep it a place worth coming to.
+A few plain rules keep this project a place worth coming to.
 
 ## What is asked
 

@@ -1,8 +1,7 @@
 # Security
 
 What Nectary defends, what it does not, and who can do what when one of the three goes bad: a queen, the machine that sends work; a worker, a machine that runs jobs; the node, which hands jobs
-on between them. It is one person's work. Nobody
-from outside has audited it, and nothing here says otherwise. Read it before you let anybody in.
+on between them. It is an early version with no outside audit, and nothing here says otherwise. Read it before you let anybody in.
 
 To report a hole: [at the end](#report-a-vulnerability).
 
@@ -176,4 +175,4 @@ who ask to come in.
 On GitHub, in the repository's **Security** tab, use **Report a vulnerability**. It opens a private report that only the
 maintainers see. Do not open an issue for a hole, and there is no address to write to.
 
-Say what you did, what you expected and what happened, and on which system. One person reads them; an answer may take some days.
+Say what you did, what you expected and what happened, and on which system. An answer may take some days.

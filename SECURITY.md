@@ -1,8 +1,8 @@
 # Security
 
-Nectary is early: one person's work, and nobody from outside has audited it. What it defends and what it does not is said plainly
-in the README, under [Who it is not for](README.md#who-it-is-not-for), and at length in [docs/security.md](docs/security.md). Read
-them before you let a machine in.
+Nectary is an early version and has had no outside audit. What it defends and what it does not is said plainly in the README,
+under [Who it is not for](README.md#who-it-is-not-for), and at length in [docs/security.md](docs/security.md). Read them before you
+let a machine in.
 
 ## Reporting a hole
 
@@ -16,8 +16,8 @@ Say, as far as you can:
 - what somebody has to hold to use it: nothing, a place on the node, a worker's key, a queen's key;
 - the steps, or a small program, that show it.
 
-It is one person's free time, so there is no promised time for an answer. You will be told that the report arrived, what was found,
-and when a fix is out; your name goes with the fix if you want it there.
+You will be told that the report arrived, what was found, and when a fix is out. There is no promised time for an answer.
+Your name goes with the fix if you want it there.
 
 ## What counts
 

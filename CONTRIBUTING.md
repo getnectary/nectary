@@ -1,6 +1,6 @@
 # Contributing
 
-Nectary is one person's work, kept small on purpose. Help is welcome, and the most useful kind costs no code: say where you got
+Nectary is kept small on purpose. Help is welcome, and the most useful kind costs no code: say where you got
 stuck setting it up, or what a job did that you did not expect. There is no telemetry, so an issue is the only way it is known.
 
 ## Before you write code
