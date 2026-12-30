@@ -45,6 +45,7 @@ import { fullImageName, GuestImages, type DockerCall, type Ran, type Taken } fro
 import { DEFAULT_GRACE_MS, MESSAGE_CHARS } from './host-runner.ts';
 import { bytesSaid, DEFAULT_JOB_CACHE_BYTES, isCachePlace, JobCaches } from './job-caches.ts';
 import { agentToolsFor, DEFAULT_MAX_PULL_S, dockerAdaptersFor, getsDocker, hostsFor, isGuestImage, type Policy } from './policy.ts';
+import { LentLogin, LOGIN_FOLDER, loginFolder } from './lent-login.ts';
 import { Mux } from './relay.ts';
 import type { RunHandle, RunOutcome, Runner, Workspace } from './runner.ts';
 import { SecretGuard } from './secret-guard.ts';
@@ -81,7 +82,7 @@ const DOCKER_ASK_EVERY_MS = 250;
 const MAX_REFUSED_SAID = 20;
 
 /** Where the job's container has something of its own mounted already. */
-const OWN_MOUNTS = ['/tmp', '/var/tmp', '/job', '/job/work', '/job/home'];
+const OWN_MOUNTS = ['/tmp', '/var/tmp', '/job', '/job/work', '/job/home', LOGIN_FOLDER];
 
 const LABEL = 'nectary.work';
 const MAX_PROCESSES = 4096;
@@ -129,6 +130,7 @@ export class DockerRunner implements Runner {
   private readonly policy: () => Policy;
   private readonly docker: string;
   private readonly graceMs: number;
+  private readonly onProblem: (text: string) => void;
   private readonly egress: Pick<EgressProxyOptions, 'lookup' | 'reachable'>;
   private readonly adapters: () => AgentAdapter[];
   private readonly guests: GuestImages;
@@ -142,6 +144,7 @@ export class DockerRunner implements Runner {
     this.policy = options.policy;
     this.docker = options.docker ?? 'docker';
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
+    this.onProblem = options.onProblem ?? (() => undefined);
     this.egress = options.egress ?? {};
     const adapters = options.adapters ?? [];
     this.adapters = typeof adapters === 'function' ? adapters : () => adapters;
@@ -170,6 +173,8 @@ export class DockerRunner implements Runner {
     let guest: string | null = null;
     let prepared: string | null = null;
     let guard: SecretGuard | null = null;
+    let lent: LentLogin | null = null;
+    let guarding: string[] = [];
     let daemon = false;
     const ownDocker = getsDocker(job, policy);
     const [uid, gid] = [process.getuid?.() ?? 1000, process.getgid?.() ?? 1000];
@@ -203,7 +208,7 @@ export class DockerRunner implements Runner {
       const planned = this.plan(job, workspace, policy, followup);
       const { image } = planned;
       const login = planned.contained !== null && 'secrets' in planned.contained ? planned.contained : null;
-      if (login !== null) guard = new SecretGuard(Object.values(login.secrets));
+      if (login !== null) guard = new SecretGuard((guarding = Object.values(login.secrets)));
       if (!PINNED.test(image)) throw new Error('no image pinned by digest to run the job in');
 
       // A follow-up continues in the folder as the work left it: inputs are put in place once.
@@ -305,6 +310,12 @@ export class DockerRunner implements Runner {
       const caches = this.mountCaches(job, workspace, kept, onOutput);
       const [command, ...args] = plan.argv;
       const secrets = login?.secrets ?? {};
+      const file = login?.file;
+      if (file !== undefined) {
+        // At the last moment: another run may have renewed it since this one began.
+        lent = new LentLogin(file, loginFolder(workspace.dir));
+        guard = new SecretGuard((guarding = [...guarding, ...lent.secrets]));
+      }
       const made = await this.call([
         'create',
         '--name', name,
@@ -331,6 +342,7 @@ export class DockerRunner implements Runner {
         '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
         '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
         '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
+        ...(file === undefined ? [] : ['--mount', `type=bind,src=${loginFolder(workspace.dir)},dst=${LOGIN_FOLDER}`, '--env', `${file.variable}=${LOGIN_FOLDER}`]),
         // After the job's own folders: one may be inside them.
         ...caches.flatMap((mount) => ['--mount', mount]),
         ...(ownDocker ? ['--mount', `type=volume,src=${name}-docker,dst=${DOCKER_SOCKET.slice(0, DOCKER_SOCKET.lastIndexOf('/'))}`, '--env', `DOCKER_HOST=unix://${DOCKER_SOCKET}`] : []),
@@ -397,6 +409,13 @@ export class DockerRunner implements Runner {
         if (guest !== null) await this.guests.release(guest).catch(() => undefined);
         // Not waited for: to measure a large one takes a while, and the job is over.
         if (kept.length > 0) void this.caches.release(job.queen, kept);
+        if (lent !== null) {
+          try {
+            guard = new SecretGuard([...guarding, ...lent.takeBack()]);
+          } catch (thrown) {
+            this.onProblem(`the login that job ${job.job_id.slice(0, 8)} was lent could not be brought back, and may have to be made again: ${messageOf(thrown)}`);
+          }
+        }
         const said = guard === null ? result : guarded(result, guard, workspace, job.needs.max_out_bytes);
         return created ? said : { ...said, unbegun: true as const };
       });

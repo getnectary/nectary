@@ -218,6 +218,7 @@ describe('claude adapter: the worker\'s env file', () => {
       expect(() => parseClaudeEnv(`A=1\n${name}=secret-value\n`)).toThrow(new RegExp(`line 2: ${name}`));
     }
     expect(() => parseClaudeEnv('not a pair secret-value')).toThrow(/line 1: not NAME=value/);
+    for (const folder of ['~/codex', 'codex', '']) expect(() => parseClaudeEnv(`CODEX_HOME=${folder}`)).toThrow(/line 1: CODEX_HOME must be a whole path/);
     expect(() => parseClaudeEnv('1A=x')).toThrow(/line 1/);
     expect(() => parseClaudeEnv('A=1\nA=secret-value')).toThrow(/line 2: A is given twice/);
     for (const bad of ['HOME=secret-value', 'nope secret-value', 'A=1\nA=secret-value']) {

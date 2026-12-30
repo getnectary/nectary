@@ -521,6 +521,12 @@ describe('where a job runs', () => {
     expect(login.policy.agent_images).toEqual({ claude: [FAKE_IMAGE] });
     expect(login.notes[0]).toMatch(/claude in Docker is given CLAUDE_CODE_OAUTH_TOKEN: a job can read it/);
     expect(login.notes.join('')).not.toMatch(/secret-token/);
+    const folder = root();
+    writeFileSync(join(folder, 'auth.json'), JSON.stringify({ tokens: { id_token: 'secret-1', access_token: 'secret-2', refresh_token: 'secret-3' } }));
+    const noted = (slots: number) => containable({ ...rules, slots }, hostAdapters({ codex: { env: { CODEX_HOME: folder } } })).notes.filter((note) => note.startsWith('codex')).join('\n');
+    expect(noted(1)).toMatch(/^codex in Docker is given .*auth\.json: a job can read it[^\n]*$/);
+    expect(noted(2)).toMatch(/two jobs that do so at once end it for each other: give this worker 1 slot/);
+    expect(noted(2)).not.toMatch(/secret-/);
   });
 });
 

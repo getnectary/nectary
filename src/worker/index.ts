@@ -16,6 +16,7 @@ export * from './job-caches.ts';
 export * from './egress-proxy.ts';
 export * from './credential-proxy.ts';
 export * from './secret-guard.ts';
+export * from './lent-login.ts';
 export { Mux } from './relay.ts';
 export { MAX_RULES_BYTES, withContext } from './context.ts';
 export * from './adapters/adapter.ts';

@@ -2,8 +2,8 @@
 
 An agent job runs in Docker only when the policy of the worker, the machine that runs jobs, names an image that carries the agent's CLI,
 and only when that CLI has its key in an env file (`--claude-env`, `--codex-env` and the like: [what each holds](agent-clis.md)). A Claude
-subscription works too, with the token of `claude setup-token` (see the end). Any other login runs on
-`host` only; the worker says so at start.
+subscription works too, with the token of `claude setup-token`, and so does a ChatGPT plan for Codex, with a login made for the
+worker (see the end of both). Any other login runs on `host` only; the worker says so at start.
 
 1. A `Dockerfile` with the CLIs you want, versions fixed:
 

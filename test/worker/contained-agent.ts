@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ClaudeAdapter, type AgentAdapter, type InsideContainer } from '../../src/worker/index.ts';
+import { ClaudeAdapter, CodexAdapter, type AgentAdapter, type AgentTurn, type InsideContainer } from '../../src/worker/index.ts';
 
 const SOURCE = readFileSync(join(import.meta.dirname, 'fake-agent.mjs'), 'utf8');
 
@@ -18,6 +18,27 @@ export function loggedInAgent(login: string): AgentAdapter {
     env: () => claude.env(),
     reader: () => claude.reader(),
     contained: () => ({ ...contained, inside: ({ home }: { home: string }) => asFake(contained.inside({ home })) }),
+  };
+}
+
+/** Codex with the ChatGPT login of `folder`; in a container, `fake-codex.mjs`. */
+export function codexWithLogin(folder: string): AgentAdapter {
+  const codex = new CodexAdapter({ home: '/nonexistent', env: { CODEX_HOME: folder } });
+  const contained = codex.contained();
+  if (typeof contained === 'string' || !('secrets' in contained)) throw new Error('not given its login');
+  const source = readFileSync(join(import.meta.dirname, 'fake-codex.mjs'), 'utf8');
+  return {
+    name: 'codex',
+    command: (turn) => codex.command(turn),
+    env: () => codex.env(),
+    reader: () => codex.reader(),
+    contained: () => ({
+      ...contained,
+      inside: (at: Pick<InsideContainer, 'home'>) => {
+        const inside = contained.inside(at);
+        return { name: 'codex', command: (turn: AgentTurn) => ['node', '--input-type=module', '--eval', source, '--', ...inside.command(turn).slice(1)], env: () => inside.env(), stdin: (turn: AgentTurn) => inside.stdin!(turn), reader: () => inside.reader() };
+      },
+    }),
   };
 }
 

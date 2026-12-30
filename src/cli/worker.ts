@@ -136,7 +136,9 @@ export function containable(policy: Policy, adapters: AgentAdapter[]): { policy:
     for (const { called, contained } of each) {
       if (contained === undefined || typeof contained === 'string') continue;
       if ('secrets' in contained) {
-        notes.push(`${called} in Docker is given ${Object.keys(contained.secrets).join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for queens you trust`);
+        const { file } = contained;
+        notes.push(`${called} in Docker is given ${[...Object.keys(contained.secrets), ...(file === undefined ? [] : [file.path])].join(', ')}: a job can read it. It is not sent back as it is, but a job could disguise it: only for queens you trust`);
+        if (file !== undefined && policy.slots > 1) notes.push(`${called} renews its login as it works, and two jobs that do so at once end it for each other: give this worker 1 slot`);
       }
       if (contained.left.length > 0) notes.push(`${called} in Docker does not get these variables of yours: ${contained.left.join(', ')}`);
     }
@@ -227,7 +229,8 @@ export function hostPolicyProblem(policy: Policy): string | null {
 export function installedProblem(policy: Policy, codex: string): string | null {
   const docker = offersDocker(policy) ? dockerProblem() : null;
   if (docker !== null) return `sandboxes offers docker: ${docker}`;
-  if (!policy.adapters.includes('codex')) return null;
+  // In Docker it is the one of the image.
+  if (!policy.adapters.includes('codex') || !Object.values(policy.queens).some(({ sandboxes }) => sandboxes.includes('host'))) return null;
   const ran = spawnSync(codex, ['--version'], { encoding: 'utf8', timeout: 15_000 });
   if (ran.error !== undefined) return `adapters: cannot run ${codex}: ${ran.error.message}`;
   const problem = codexVersionProblem(ran.stdout);

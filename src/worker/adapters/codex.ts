@@ -9,11 +9,14 @@
 // The worker's config.toml, rules, hooks and MCP servers stay out, and so does an AGENTS.md among
 // the inputs. The worker's own ~/.codex/AGENTS.md stays in: it lives where the login does and no
 // flag leaves it out.
+//
+// In a container it goes with a key that stays outside, or with the login of a ChatGPT plan, which goes in: a file that
+// the CLI renews, made for this worker alone in the folder that CODEX_HOME of its env file names.
 
-import { readdirSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Claimed, RunOutcome } from '../runner.ts';
-import { splitEnv, type AgentAdapter, type AgentTurn, type Contained } from './adapter.ts';
+import { splitEnv, type AgentAdapter, type AgentTurn, type Contained, type ContainedLogin, type InsideContainer } from './adapter.ts';
 import { failureReason, hint, JsonLinesReader, mustAllowAnyCommand, text, withNote, type FailureWords } from './json-lines.ts';
 
 export interface CodexAdapterOptions {
@@ -23,13 +26,17 @@ export interface CodexAdapterOptions {
   home: string;
   /** Variables the worker adds, e.g. `CODEX_API_KEY`. */
   env?: Record<string, string>;
-  /** Set where a container holds the CLI: the provider's base URL. Its own sandbox does not start in one. */
+  /** Set where a container holds the CLI: its own sandbox does not start in one. */
+  contained?: boolean;
+  /** The provider's base URL, where it is not the CLI's own. */
   containedAt?: string;
   /** The models it serves this way, the default first. Default: any, and the CLI's own default. */
   models?: string[];
 }
 
 const PROVIDER = 'https://api.openai.com/v1';
+/** Where a ChatGPT login works, and where it is renewed. */
+const LOGIN_HOSTS = ['chatgpt.com', 'auth.openai.com'];
 
 const FLAGS = [
   '--json',
@@ -57,6 +64,7 @@ export class CodexAdapter implements AgentAdapter {
   private readonly bin: string;
   private readonly home: string;
   private readonly extraEnv: Record<string, string>;
+  private readonly isContained: boolean;
   private readonly containedAt: string | null;
 
   constructor(options: CodexAdapterOptions) {
@@ -64,13 +72,14 @@ export class CodexAdapter implements AgentAdapter {
     this.home = options.home;
     if (options.models !== undefined) this.models = options.models;
     this.extraEnv = { ...options.env };
+    this.isContained = options.contained === true;
     this.containedAt = options.containedAt ?? null;
   }
 
   command(turn: AgentTurn): string[] {
     mustAllowAnyCommand('codex', turn.tools);
     // `resume` takes no --sandbox: every flag goes before it.
-    const argv = [this.bin, 'exec', ...FLAGS, '--sandbox', this.containedAt === null ? 'workspace-write' : 'danger-full-access'];
+    const argv = [this.bin, 'exec', ...FLAGS, '--sandbox', this.isContained ? 'danger-full-access' : 'workspace-write'];
     if (this.containedAt !== null) argv.push('-c', `openai_base_url=${JSON.stringify(this.containedAt)}`);
     if (turn.model !== undefined) argv.push(`--model=${turn.model}`);
     if (turn.session !== null) argv.push('resume', turn.session);
@@ -85,14 +94,26 @@ export class CodexAdapter implements AgentAdapter {
     return { ...this.extraEnv, HOME: this.home };
   }
 
-  contained(): Contained | string {
-    const credential = this.extraEnv.CODEX_API_KEY;
-    if (!credential) return 'codex uses a login of its own, which stays on this machine: give it CODEX_API_KEY in --codex-env';
+  contained(): Contained | ContainedLogin | string {
+    const { CODEX_API_KEY: credential, CODEX_HOME: folder } = this.extraEnv;
+    if (credential && folder) return '--codex-env has CODEX_API_KEY and CODEX_HOME both: keep one';
+    if (folder) {
+      const path = join(folder, 'auth.json');
+      if (tokensOf(readIf(path)) === null) return `no ChatGPT login in ${folder}, the CODEX_HOME of --codex-env: make one there with "codex login --device-auth"`;
+      return {
+        secrets: {},
+        file: { path, variable: 'CODEX_HOME', secrets: loginSecrets, renews },
+        hosts: LOGIN_HOSTS,
+        left: splitEnv(this.extraEnv, /^$/, ['CODEX_HOME']).left,
+        inside: ({ home }: Pick<InsideContainer, 'home'>) => new CodexAdapter({ home, contained: true }),
+      };
+    }
+    if (!credential) return 'codex uses a login of its own, which stays on this machine: give it CODEX_API_KEY in --codex-env, or CODEX_HOME, a folder with a login made for this worker';
     return {
       provider: PROVIDER,
       credential,
       left: splitEnv(this.extraEnv, /^$/, ['CODEX_API_KEY']).left,
-      inside: ({ home, address, token }) => new CodexAdapter({ home, env: { CODEX_API_KEY: token }, containedAt: address }),
+      inside: ({ home, address, token }: InsideContainer) => new CodexAdapter({ home, env: { CODEX_API_KEY: token }, contained: true, containedAt: address }),
     };
   }
 
@@ -100,10 +121,10 @@ export class CodexAdapter implements AgentAdapter {
     return new CodexReader();
   }
 
-  /** Threads are `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`. */
+  /** Threads are, in its folder, `sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`. */
   forget(session: string): void {
     if (!/^[0-9a-f-]{36}$/.test(session)) return;
-    const root = join(this.home, '.codex', 'sessions');
+    const root = join(this.extraEnv.CODEX_HOME || join(this.home, '.codex'), 'sessions');
     let names: string[];
     try {
       names = readdirSync(root, { recursive: true, encoding: 'utf8' });
@@ -111,6 +132,48 @@ export class CodexAdapter implements AgentAdapter {
       return;
     }
     for (const name of names) if (name.endsWith(`-${session}.jsonl`)) rmSync(join(root, name), { force: true });
+  }
+}
+
+interface Tokens {
+  id_token: string;
+  access_token: string;
+  refresh_token: string;
+  account_id: string | null;
+}
+
+/** The tokens of a ChatGPT login, whole, as `auth.json` has them; null when there is none in `text`. */
+function tokensOf(text: string): Tokens | null {
+  let tokens: Partial<Record<keyof Tokens, unknown>> | null | undefined;
+  try {
+    tokens = (JSON.parse(text) as { tokens?: typeof tokens } | null)?.tokens;
+  } catch {
+    return null;
+  }
+  const { id_token, access_token, refresh_token, account_id } = tokens ?? {};
+  if (typeof id_token !== 'string' || typeof access_token !== 'string' || typeof refresh_token !== 'string') return null;
+  if (id_token === '' || access_token === '' || refresh_token === '') return null;
+  return { id_token, access_token, refresh_token, account_id: typeof account_id === 'string' ? account_id : null };
+}
+
+/** Of a signed token only the signature: without it the rest is worth nothing, and it begins as any other token of the same kind does. */
+function loginSecrets(text: string): string[] {
+  const tokens = tokensOf(text);
+  if (tokens === null) return [];
+  return [tokens.refresh_token, ...[tokens.access_token, tokens.id_token].map((token) => token.split('.')[2] || token)];
+}
+
+/** The same account: a job that put another there would have the next ones work, and be read, in it. */
+function renews(before: string, after: string): boolean {
+  const [was, is] = [tokensOf(before), tokensOf(after)];
+  return was !== null && is !== null && was.account_id === is.account_id;
+}
+
+function readIf(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return '';
   }
 }
 
@@ -124,7 +187,7 @@ interface CodexEvent {
 }
 
 const WORDS: FailureWords = {
-  notLoggedIn: /not logged in|401 unauthorized|run `codex login`/i,
+  notLoggedIn: /not logged in|401 unauthorized|run `codex login`|(log out and|please) sign in again/i,
   rateLimited: /usage limit|rate[ _-]?limit|too many requests|quota exceeded|out of credits|spend (cap|limit)|to use codex with your chatgpt plan/i,
 };
 

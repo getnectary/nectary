@@ -11,6 +11,7 @@ import {
   ClaudeAdapter,
   CodexAdapter,
   codexVersionProblem,
+  parseClaudeEnv,
   DiskWorkspaces,
   HostRunner,
   KimiAdapter,
@@ -172,6 +173,10 @@ describe('a policy that lists a CLI that runs any command', () => {
     expect(codexVersionProblem('0.1.2505172129\n')).toMatch(/update it/);
     expect(installedProblem(policy(['codex'], [ANY_COMMAND]), '/nonexistent/codex')).toMatch(/cannot run/);
     expect(installedProblem(policy(['kimi'], [ANY_COMMAND]), '/nonexistent/codex')).toBeNull();
+    // In Docker it is the one of the image, and this machine may have none. Docker itself is asked for first.
+    const inDocker = policy(['codex'], [ANY_COMMAND]);
+    for (const own of Object.values(inDocker.queens)) own.sandboxes = ['docker'];
+    expect(installedProblem(inDocker, '/nonexistent/codex') ?? '').not.toMatch(/codex/);
   });
 });
 
@@ -206,6 +211,36 @@ describe('an agent CLI in a container', () => {
     expect(JSON.stringify([inside.env(), inside.command(turn)])).not.toMatch(/real|\/home\/worker|\/opt\//);
     expect(new ClaudeAdapter({ home, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_API_KEY: 'b' } }).contained()).toMatch(/both/);
     expect(new ClaudeAdapter({ home, env: { CLAUDE_CODE_OAUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'https://p.example' } }).contained()).toMatch(/for Anthropic only/);
+  });
+
+  it('codex with a login made for this worker has it lent in its file, and goes to ChatGPT only', () => {
+    const folder = tempDir();
+    const codex = (env: Record<string, string>) => new CodexAdapter({ home: '/home/worker', bin: '/opt/codex', env }).contained();
+    expect(codex({ CODEX_HOME: folder })).toMatch(/no ChatGPT login in .*codex login --device-auth/);
+    writeFileSync(join(folder, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-1', tokens: null }));
+    expect(codex({ CODEX_HOME: folder })).toMatch(/no ChatGPT login in/);
+    writeFileSync(join(folder, 'auth.json'), JSON.stringify({ tokens: { id_token: 'real-id', access_token: 'real-access', refresh_token: 'real-refresh', account_id: 'a' } }));
+    const contained = codex({ CODEX_HOME: folder, OTHER: 'real-too' });
+    if (typeof contained === 'string' || !('secrets' in contained)) throw new Error('not a login');
+    expect(contained).toMatchObject({ secrets: {}, file: { path: join(folder, 'auth.json'), variable: 'CODEX_HOME' }, hosts: ['chatgpt.com', 'auth.openai.com'], left: ['OTHER'] });
+    const inside = contained.inside({ home: '/job/home' });
+    expect(inside.env()).toEqual({ HOME: '/job/home' });
+    expect(inside.command(turn)).toContain('danger-full-access');
+    expect(JSON.stringify([inside.env(), inside.command(turn)])).not.toMatch(/real|openai_base_url|\/home\/worker|\/opt\//);
+    expect(codex({ CODEX_HOME: folder, CODEX_API_KEY: 'k' })).toMatch(/both/);
+  });
+
+  it('codex finds that login by what its owner writes in the env file, and forgets a session of that folder', () => {
+    const folder = tempDir();
+    writeFileSync(join(folder, 'auth.json'), JSON.stringify({ tokens: { id_token: 'a', access_token: 'b', refresh_token: 'c' } }));
+    const adapter = hostAdapters({ codex: { env: parseClaudeEnv(`CODEX_HOME=${folder}\n`) } }).find(({ name }) => name === 'codex')!;
+    expect(adapter.contained!()).toMatchObject({ file: { path: join(folder, 'auth.json') } });
+    const id = '01a29ca4-da92-7652-860e-ac440af585a6';
+    const kept = join(folder, 'sessions/2026/12/30', `rollout-2026-12-30T08-00-00-${id}.jsonl`);
+    mkdirSync(dirname(kept), { recursive: true });
+    writeFileSync(kept, '{}');
+    adapter.forget!(id, '/work');
+    expect(existsSync(kept)).toBe(false);
   });
 
   it('one with a login of its own, or a way to its provider the proxy cannot take, says it cannot', () => {

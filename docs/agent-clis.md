@@ -24,6 +24,7 @@ can also run in Docker, from [an image that carries it](agent-image.md), with th
 
 | CLI | In its env file, for Docker | Notes |
 | --- | --- | --- |
+| `codex` | `CODEX_API_KEY`, or `CODEX_HOME` for [a ChatGPT plan](#codex-with-a-chatgpt-plan) | One of the two. |
 | `gemini` | `GEMINI_API_KEY`; `GOOGLE_GEMINI_BASE_URL` for another provider | A Google login and Vertex AI work on `host` only. |
 | `opencode` | `OPENCODE_CONFIG_CONTENT`, one line of JSON with one provider, its `options.baseURL` and `options.apiKey` | On `host`, a key by the provider's usual name (`ANTHROPIC_API_KEY`) or the login of `opencode auth login` is enough. |
 | `qwen` | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Any provider that speaks the OpenAI chat interface. |
@@ -37,6 +38,29 @@ OPENCODE_CONFIG_CONTENT={"provider":{"anthropic":{"options":{"baseURL":"https://
 
 A provider OpenCode does not know by name also needs `"npm":"@ai-sdk/openai-compatible"` and `"models":{"<id>":{}}`. Its models
 are named `provider/model`.
+
+## Codex with a ChatGPT plan
+
+Codex keeps this login in a file and renews it as it works, and the one before is then worth nothing. So the worker needs a login of
+its own, which no other Codex uses, that of the same person on the same machine included. Make it in a folder only for that:
+
+```sh
+mkdir -m 700 ~/.nectary/worker/codex
+CODEX_HOME=~/.nectary/worker/codex codex login --device-auth
+```
+
+With no Codex on that machine, the one of the image does: `docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/tmp -e CODEX_HOME=/login
+-v ~/.nectary/worker/codex:/login <image> codex login --device-auth`. Then, in the worker's `codex.env`, that folder by its whole path:
+
+```
+CODEX_HOME=/home/me/.nectary/worker/codex
+```
+
+Each run in Docker gets a copy, and one that Codex renewed comes back to that folder. Give the worker one slot: two jobs that renew the
+login at once end it for each other. If it ends, a job says that it is not logged in: make it again in the same folder.
+
+Unlike a key, this login is inside the container, where a job can read it. The worker sends back nothing that has it as it is, in base64 or
+in hex, but a job could disguise it: lend it only to queens you trust that far.
 
 ## What each brings of its owner's own setup
 
@@ -60,8 +84,9 @@ of the machine. In Docker the key is not there to be sent. Lend them on `host` o
 
 Claude Code is the one in real use: with a subscription, in Docker, and tried with DeepSeek behind it. The rest is less than that.
 
-Codex and Kimi ran only against a provider scripted on the same machine, with no account: a turn and a follow-up, on `host` and in a
-container with a key. With a real account, or a login of their own, nobody has run them through Nectary. Kimi does not say that its
+Codex ran with a ChatGPT plan, in a container on Linux: a turn that reads and writes files, and a follow-up on the same session. That its
+login is brought back once renewed was seen only with a stand-in. With an API key it ran only against a provider scripted on the same
+machine, and so did Kimi, with no account: a turn and a follow-up, on `host` and in a container. Kimi does not say that its
 quota ran out, so such a job ends `agent_crashed` and that CLI is not paused on the worker.
 
 OpenCode and Qwen Code ran through the worker's code against one real provider (DeepSeek, by its OpenAI interface, on Linux): a

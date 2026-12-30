@@ -37,9 +37,9 @@ others are written and tested, and most have not met a real account yet:
 | | As a queen: it sends the work | As a worker: it runs the job |
 |---|---|---|
 | **Claude Code** | ✅ In real use | ✅ In real use, with a subscription, in Docker. Tried with DeepSeek behind it too |
+| **Codex** | ❌ Not tried | 🟡 Tried with a ChatGPT plan, in Docker. With an API key, a simulated provider only |
 | **OpenCode** | ❌ Not tried | 🟡 Tried with one real provider, DeepSeek, on `host` |
 | **Qwen Code** | ❌ Not tried | 🟡 Tried with one real provider, DeepSeek, on `host` |
-| **Codex** | ❌ Not tried | ⚪ Simulated provider only, on `host` and in Docker |
 | **Kimi** | ❌ Not tried | ⚪ Simulated provider only, on `host` and in Docker |
 | **Gemini CLI** | ❌ Not tried | ⚪ Simulated provider only, on `host` |
 | No agent: a terminal, a command | ✅ In real use, with `nectary jobs` | ✅ In real use: builds and whole test suites |
@@ -269,8 +269,8 @@ adds: an empty job took about a second from start to result on the same network.
 - Testcontainers beyond one Java project, which needed two settings by hand: `localhost` in `-Dhttp.nonProxyHosts`, and
   `TESTCONTAINERS_HOST_OVERRIDE=localhost`.
 - An agent other than Claude Code as a queen.
-- Codex, Kimi and Gemini CLI with a real account, and OpenCode and Qwen Code beyond one provider: what a provider says when a
-  limit is hit is from their source or their documentation ([docs/agent-clis.md](docs/agent-clis.md)).
+- Kimi and Gemini CLI with a real account, Codex with an API key, and OpenCode and Qwen Code beyond one provider: what a provider
+  says when a limit is hit is from their source or their documentation, for Codex too ([docs/agent-clis.md](docs/agent-clis.md)).
 - The public line that installs with no node ([docs/install.md](docs/install.md#the-public-line)): it has no address yet.
 
 There is no telemetry, so the only way to know that you use it, or where you got stuck, is that you say so: open an issue. For a

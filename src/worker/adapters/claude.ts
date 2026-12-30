@@ -11,7 +11,7 @@
 // another config dir names it with `configDir`; the same flags keep that dir's setup out.
 
 import { realpathSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { MAX_TEXT_CHARS } from '../../protocol/index.ts';
 import type { Claimed, FailedReason, RunOutcome } from '../runner.ts';
 import { splitEnv, type AgentAdapter, type AgentReader, type AgentTurn, type Contained, type ContainedLogin, type InsideContainer } from './adapter.ts';
@@ -49,7 +49,7 @@ const OTHER_WAYS = ['ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAU
 const PASSES = /^(ANTHROPIC_(MODEL|SMALL_FAST_MODEL|DEFAULT_[A-Z]+_MODEL)|API_TIMEOUT_MS|CLAUDE_CODE_(MAX_OUTPUT_TOKENS|SUBAGENT_MODEL|EFFORT_LEVEL|DISABLE_[A-Z_]+))$/;
 
 /** Set by the runner or tied to where the CLI keeps its login and sessions: not the worker's to change. */
-const RESERVED_ENV = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'KIMI_CODE_HOME', 'CODEX_HOME', 'QWEN_HOME', 'QWEN_RUNTIME_DIR'];
+const RESERVED_ENV = ['HOME', 'PATH', 'TMPDIR', 'CLAUDE_CONFIG_DIR', 'KIMI_CODE_HOME', 'QWEN_HOME', 'QWEN_RUNTIME_DIR'];
 
 /**
  * The worker's env file for an agent CLI, whichever it is: `NAME=value` lines; blank lines and `#` comments skipped;
@@ -68,6 +68,8 @@ export function parseClaudeEnv(text: string): Record<string, string> {
     if (Object.hasOwn(env, name)) throw new Error(`${at}: ${name} is given twice`);
     const quoted = /^(["'])(.*)\1$/.exec(rest);
     env[name] = quoted === null ? rest : quoted[2]!;
+    // From a job's folder, where the CLI starts, it would be a folder that the job brought.
+    if (name === 'CODEX_HOME' && !isAbsolute(env[name])) throw new Error(`${at}: CODEX_HOME must be a whole path, from /`);
   });
   return env;
 }

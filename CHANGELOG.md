@@ -16,6 +16,8 @@ asks is told to update, and says so.
   an agent reads it before its instructions.
 - In a job with a GPU and a Docker of its own, the containers it starts may have the card: `docker run --gpus all`, or `devices` in a compose
   file. Only NVIDIA cards.
+- Codex works in Docker with a ChatGPT plan too, by a login made for the worker ([how](docs/agent-clis.md#codex-with-a-chatgpt-plan)). Before,
+  only with an API key.
 - `workers` says, beside the most a job may ask for, what one that does not say gets: 1 hour, and 50 MiB of `out/`. The skills have an
   agent ask for both, and say how to take back a result that was too large.
 

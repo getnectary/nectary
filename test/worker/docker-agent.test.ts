@@ -4,7 +4,7 @@
 // loopback, the CLI `fake-agent.mjs`.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ import { type AgentAdapter, DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspa
 import { JobSchema, sha256Hex, utf8, type Job } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
-import { containedAgent, LOGIN, loggedInAgent } from './contained-agent.ts';
+import { codexWithLogin, containedAgent, LOGIN, loggedInAgent } from './contained-agent.ts';
 
 const KEY = 'sk-the-real-credential-of-the-worker';
 const keys = new SeededRandom(5959);
@@ -80,7 +80,7 @@ if (args[0] === 'start') {
   const src = (dst) => all(made, '--mount').find((mount) => mount.endsWith('dst=' + dst)).split('src=')[1].split(',')[0];
   const env = Object.fromEntries(all(made, '--env').map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
   const image = made.findIndex((arg) => arg.startsWith('--entrypoint=')) + 1;
-  const ran = spawnSync(process.execPath, made.slice(image + 1), { stdio: 'inherit', cwd: src('/job/work'), env: { ...env, HOME: src('/job/home') } });
+  const ran = spawnSync(process.execPath, made.slice(image + 1), { stdio: 'inherit', cwd: src('/job/work'), env: { ...env, HOME: src('/job/home'), ...(env.CODEX_HOME === '/job/login' ? { CODEX_HOME: src('/job/login') } : {}) } });
   fs.writeFileSync(file('ended'), String(ran.status));
 }
 if (args[0] === 'inspect') console.log(JSON.stringify({ Status: 'exited', ExitCode: Number(fs.readFileSync(file('ended'), 'utf8')), OOMKilled: false, Error: '' }));
@@ -100,8 +100,8 @@ describe.each([
     const provider = await site('forty-two');
     const policy = parsePolicy({
       queens: { [queen.id]: { kinds: ['agent'], sandboxes: ['docker'], ...lent } },
-      adapters: ['claude'],
-      agent_images: { claude: [DEFAULT_RELAY_IMAGE] },
+      adapters: ['claude', 'codex'],
+      agent_images: { claude: [DEFAULT_RELAY_IMAGE], codex: [DEFAULT_RELAY_IMAGE] },
       resources: { cpu: 2, memory_mb: 512 },
       egress: ['files.example'],
       max_wall_s: 3600,
@@ -130,7 +130,7 @@ describe.each([
       return { outcome, output: output.join('') };
     };
     const jobOf = (instructions: string, egress: string[] = []): Job =>
-      JobSchema.parse(agentJob(queen, keys, { run: { kind: 'agent', instructions, adapters: ['claude'] }, inputs: [], needs: { egress } }));
+      JobSchema.parse(agentJob(queen, keys, { run: { kind: 'agent', instructions, adapters: [agent?.name ?? 'claude'] }, inputs: [], needs: { egress } }));
     return { provider, workspaces, turn, start, jobOf, dir, docker };
   }
 
@@ -279,6 +279,44 @@ describe.each([
       for (let waited = 0; !output.includes('my login') && waited < 30_000; waited += 50) await new Promise<void>((resolve) => systemClock.after(50, resolve));
       handle.stop();
       expect(await handle.outcome).toMatchObject({ kind: 'crashed', reason: 'secret_in_output', withheld: true });
+    });
+  });
+
+  describe('with a login that its CLI renews in a file', () => {
+    const text = (which: string) => JSON.stringify({ tokens: { id_token: `h.p.id-${which}-0123456789`, access_token: `h.p.access-${which}-0123456789`, refresh_token: `rt-refresh-${which}-0123456789-0123456789-0123456789`, account_id: 'account-1' } });
+    const go = async (instructions: string) => {
+      const own = root();
+      writeFileSync(join(own, 'auth.json'), text('old'), { mode: 0o600 });
+      const w = await world(codexWithLogin(own), undefined, { agent_tools: ['Bash'] });
+      const job = w.jobOf(instructions);
+      const space = w.workspaces.create(job.job_id) as DiskWorkspace;
+      return { w, job, space, login: () => readFileSync(join(own, 'auth.json'), 'utf8'), ...(await w.turn(job, space)) };
+    };
+    const seen = (space: DiskWorkspace) => JSON.parse(Buffer.from(space.readOut('seen.json')!).toString()) as { refresh: number; home: string[]; proxy: boolean; args: string[] };
+
+    it.skipIf(!here)('the CLI has it, outside its HOME, and a way out; renewed, it is there for the follow-up and for the worker, and not in what stays of the job', async () => {
+      const r = await go('[renew]');
+      expect(r.outcome).toMatchObject({ kind: 'exited', code: 0, message: 'done' });
+      expect(seen(r.space)).toMatchObject({ refresh: JSON.parse(text('old')).tokens.refresh_token.length, home: [], proxy: true });
+      expect(r.login()).toBe(text('new'));
+      expect(existsSync(join(r.space.dir, 'login', 'auth.json'))).toBe(false);
+      expect(everything(r.space.dir)).not.toMatch(/refresh-(old|new)/);
+      if (r.w.docker !== undefined) expect(readFileSync(join(r.w.docker, '..', 'argv.json'), 'utf8')).not.toMatch(/refresh-(old|new)/);
+      const more = await r.w.turn(r.job, r.space, 'and now?');
+      expect(more.outcome).toMatchObject({ kind: 'exited', code: 0 });
+      expect(seen(r.space).args).toContain('resume');
+      expect(r.login()).toBe(text('new'));
+    });
+
+    it.skipIf(!here)('what a job leaves in its place is not taken for it', async () => {
+      expect((await go('[other]')).login()).toBe(text('old'));
+      expect((await go('[link /etc/hosts]')).login()).toBe(text('old'));
+    });
+
+    it.skipIf(!here).each(['[tell]', '[renew] [tell]'])('in out/, as it was or renewed, it is not sent (%s)', async (instructions) => {
+      const { outcome, output } = await go(instructions);
+      expect(outcome).toMatchObject({ kind: 'crashed', reason: 'secret_in_output', withheld: true, error: expect.stringMatching(/out\/answer\.txt/) });
+      expect(JSON.stringify(outcome) + output).not.toMatch(/refresh-(old|new)/);
     });
   });
 });

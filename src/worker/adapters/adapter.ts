@@ -49,11 +49,24 @@ export interface Contained {
 export interface ContainedLogin {
   /** The variables that carry it, with their values: kept out of docker's arguments and of what the job sends back. */
   secrets: Record<string, string>;
+  /** The file that carries it, for a CLI that keeps it in one and renews it. */
+  file?: LoginFile;
   /** Where the CLI goes with it: reached by the job on top of the hosts it asks for. */
   hosts: string[];
   left: string[];
   /** Its `env()` leaves `secrets` out: the runner adds them. */
   inside(at: Pick<InsideContainer, 'home'>): AgentAdapter;
+}
+
+export interface LoginFile {
+  /** Where the worker keeps it: a login made for this worker, since two programs that renew the same one end it for each other. */
+  path: string;
+  /** The variable that names its folder to the CLI, which keeps its sessions there too. */
+  variable: string;
+  /** What of its text must not come out with the work. */
+  secrets(text: string): string[];
+  /** Whether `after` is the login that `before` was, renewed. */
+  renews(before: string, after: string): boolean;
 }
 
 export interface InsideContainer {
