@@ -36,7 +36,7 @@ A piece that needs something only this machine has (MCP, a device, a login) stay
   edit and run the tests here or in a command job. Tests that start containers: `needs.docker` and the registry's
   hosts, all of them: Docker Hub is `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` and
   `production.cloudfront.docker.com`, and with one missing no image is pulled (`nectary-agent` says the rest). An agent that came back without testing for lack of a host is an entry
-  for section 6.
+  for section 6. A program its image lacks: `needs.setup` installs it before the agent starts (`nectary-agent` says how).
 
 As many pieces at once as there are free slots. The rest wait in the queue; that is fine.
 

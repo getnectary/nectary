@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type AgentAdapter, DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspaces, DockerRunner, parsePolicy, type RunOutcome } from '../../src/worker/index.ts';
+import { type AgentAdapter, DEFAULT_RELAY_IMAGE, type DiskWorkspace, DiskWorkspaces, DockerRunner, fullImageName, parsePolicy, type RunOutcome } from '../../src/worker/index.ts';
 import { JobSchema, sha256Hex, utf8, type Job } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
 import { agentJob, newKeyPair, SeededRandom } from '../../src/testkit/index.ts';
@@ -64,6 +64,16 @@ if (args[0] === 'create') {
   fs.appendFileSync(file('argv'), args.join(' '));
   fs.writeFileSync(file(all(args, '--name')[0]), JSON.stringify(args.map((arg, index) => (args[index - 1] === '--env' && !arg.includes('=') ? arg + '=' + process.env[arg] : arg))));
 }
+// What a setup makes is there once it is kept. The setup itself is not run: it would be on this machine.
+if (args[0] === 'image' && args[1] === 'inspect' && args.at(-1).startsWith('nectary-setup:')) {
+  if (!fs.existsSync(file(args.at(-1)))) process.exit(1);
+  console.log('1000');
+}
+if (args[0] === 'commit') fs.writeFileSync(file(args.at(-1)), '');
+if (args[0] === 'start' && args.at(-1).endsWith('-setup')) {
+  fs.writeFileSync(file('ended'), '0');
+  process.exit(0);
+}
 if (args[0] === 'run') spawnSync(process.execPath, args.slice(args.indexOf('--input-type=module-typescript')), { stdio: 'inherit' });
 if (args[0] === 'start') {
   const made = JSON.parse(fs.readFileSync(file(args.at(-1))));
@@ -86,10 +96,10 @@ describe.each([
   { name: 'a stand-in docker', here: true, docker: standIn },
   { name: 'the real docker', here: RELAY_HERE, docker: () => undefined },
 ])('an agent job in a container, with $name', { timeout: 60_000 }, ({ here, docker: makeDocker }) => {
-  async function world(agent?: AgentAdapter, blobs = (): Promise<Uint8Array> => Promise.reject(new Error('no blobs'))) {
+  async function world(agent?: AgentAdapter, blobs = (): Promise<Uint8Array> => Promise.reject(new Error('no blobs')), lent: Record<string, unknown> = {}) {
     const provider = await site('forty-two');
     const policy = parsePolicy({
-      queens: { [queen.id]: { kinds: ['agent'], sandboxes: ['docker'] } },
+      queens: { [queen.id]: { kinds: ['agent'], sandboxes: ['docker'], ...lent } },
       adapters: ['claude'],
       agent_images: { claude: [DEFAULT_RELAY_IMAGE] },
       resources: { cpu: 2, memory_mb: 512 },
@@ -161,6 +171,34 @@ describe.each([
     expect((await w.turn(job, space, 'And then?')).outcome).toMatchObject({ kind: 'exited', code: 0 });
     expect(w.provider.seen[0]!.body).toMatch(/--- context\/AGENTS\.md ---\nUse Vuetify\.\n[^]*The work:\n\nWhat is it\?$/);
     expect(w.provider.seen[1]!.body).toBe('And then?');
+  });
+
+  it.skipIf(!here)('with a setup, runs in what it made of the image of its CLI, in a follow-up too; the setup is given none of its keys', async () => {
+    const w = await world(undefined, undefined, { setups: 'any' });
+    const setup = 'env > /opt/tool; echo installed >> /opt/tool';
+    const plain = w.jobOf('look /opt/tool');
+    const job = JobSchema.parse({ ...plain, needs: { ...plain.needs, setup } });
+    const made = `nectary-setup:${sha256Hex(utf8(`${fullImageName(DEFAULT_RELAY_IMAGE)}\n${setup}`)).slice(0, 40)}`;
+    const space = w.workspaces.create(job.job_id) as DiskWorkspace;
+    try {
+      const first = await w.turn(job, space);
+      expect(first.outcome).toMatchObject({ kind: 'exited', code: 0, message: 'provider said forty-two' });
+      expect(first.output).toContain('nectary: running the setup, once');
+      const second = await w.turn(job, space, 'And now? look /opt/tool');
+      expect(second.outcome).toMatchObject({ kind: 'exited', code: 0 });
+      expect(second.output).not.toContain('running the setup');
+      if (w.docker === undefined) {
+        const tool = Buffer.from(space.readOut('look.txt')!).toString();
+        expect(tool).toMatch(/installed\n$/);
+        expect(tool).not.toMatch(/ANTHROPIC|HOME=\/job/);
+      } else {
+        const argv = readFileSync(join(w.docker, '..', 'argv.json'), 'utf8');
+        expect(argv.split(`--entrypoint=node ${made} `)).toHaveLength(3);
+        expect(argv.split('--entrypoint=/bin/sh').length).toBe(2);
+      }
+    } finally {
+      if (w.docker === undefined) spawnSync('docker', ['image', 'rm', '--force', made], { stdio: 'ignore', timeout: 30_000 });
+    }
   });
 
   it.skipIf(!here)('an agent talked into sending its keys away sends a token that opens nothing once the run is over', async () => {

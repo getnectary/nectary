@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DiskWorkspaces, DockerRunner, misfitReason, offerFrom, parsePolicy, type Policy, type RunOutcome } from '../../src/worker/index.ts';
+import { DiskWorkspaces, DockerRunner, misfitReason, offerFrom, parsePolicy, sandboxFor, type Policy, type RunOutcome } from '../../src/worker/index.ts';
 import { setupId } from '../../src/node/index.ts';
 import { JobSchema, type Job, type JobDraft } from '../../src/protocol/index.ts';
 import { systemClock, systemRandom } from '../../src/runtime/index.ts';
@@ -102,19 +102,33 @@ describe('a setup in the policy', () => {
     expect(misfitReason(job, rules({ grants: { [job.job_id]: { queen: other.id, setup: setupId(VLC) } } }, {}))).toBe('policy_image');
   });
 
-  it('never outside Docker, nor for an agent, nor with a GPU', () => {
+  it('never outside Docker', () => {
     expect(misfitReason(brings(VLC, { sandbox: 'host' }), rules())).toBe('policy_sandbox');
     expect(misfitReason(brings(VLC), rules({}, { setups: 'any', sandboxes: ['host'] }))).toBe('policy_sandbox');
     expect(misfitReason(brings(VLC, { sandbox: 'any' }), rules())).toBeNull();
-    expect(misfitReason(JobSchema.parse(agentJob(queen, keys, { needs: { setup: VLC, sandbox: 'any' } })), rules())).not.toBeNull();
-    expect(misfitReason(brings(VLC, { resources: { gpu: true } }), rules({ resources: { cpu: 2, memory_mb: 512, gpu: true } }))).not.toBeNull();
   });
 
-  it('is offered per queen that runs commands in Docker: those said yes to, or any; a hash that is none is refused in the file', () => {
+  it('of an agent job is run by the same yes, over the image of its CLI and so in Docker, and one with a GPU is as any', () => {
+    const agent = JobSchema.parse(agentJob(queen, keys, { needs: { setup: VLC, sandbox: 'any' } }));
+    const images = { agent_images: { fake: [BASE] } };
+    expect(misfitReason(agent, rules(images))).toBeNull();
+    expect(sandboxFor(agent, rules(images))).toBe('docker');
+    expect(misfitReason(agent, rules(images, {}))).toBe('policy_image');
+    expect(misfitReason(agent, rules(images, { setups: [setupId(VLC)] }))).toBeNull();
+    // Its CLI runs on the machine alone there: nothing to run the setup over.
+    expect(misfitReason(agent, rules())).toBe('policy_sandbox');
+    const cards = { resources: { cpu: 2, memory_mb: 512, os: 'linux', gpu: true } };
+    expect(misfitReason(brings(VLC, { resources: { gpu: true } }), rules(cards))).toBeNull();
+    expect(misfitReason(brings(VLC, { resources: { gpu: true } }), rules(cards, {}))).toBe('policy_image');
+    expect(misfitReason(JobSchema.parse(agentJob(queen, keys, { needs: { setup: VLC, resources: { gpu: true } } })), rules({ ...images, ...cards }))).toBeNull();
+  });
+
+  it('is offered per queen with jobs in Docker: those said yes to, or any; a hash that is none is refused in the file', () => {
     expect(offerFrom(rules(), 1, []).setups_for).toEqual({ [queen.id]: 'any' });
     expect(offerFrom(rules({}, {}), 1, []).setups_for).toEqual({ [queen.id]: [] });
     expect(offerFrom(rules({}, { setups: [setupId(VLC)] }), 1, []).setups_for).toEqual({ [queen.id]: [setupId(VLC)] });
     expect(offerFrom(rules({}, { sandboxes: ['host'] }), 1, [])).not.toHaveProperty('setups_for');
+    expect(offerFrom(rules({}, { kinds: ['agent'], setups: 'any' }), 1, []).setups_for).toEqual({ [queen.id]: 'any' });
     const job = brings(VLC);
     expect(offerFrom(rules({ grants: { [job.job_id]: { queen: queen.id, setup: setupId(VLC) } } }, {}), 1, []).grants).toEqual({ [job.job_id]: { setup: setupId(VLC) } });
     expect(() => rules({}, { setups: ['vlc'] })).toThrow(/setups/);
@@ -153,6 +167,15 @@ describe('a setup, on the worker', { timeout: 30_000 }, () => {
     expect(job.slice(-3)).toEqual(['--entrypoint=make', commit[2], 'test']);
     // Nothing of the setup stays but the image.
     expect(d.calls('rm').some((call) => call.includes(after(made, '--name')!))).toBe(true);
+  });
+
+  it('of a job with a GPU is run without the cards, and the job has them', async () => {
+    const d = worker({ resources: { cpu: 2, memory_mb: 512, os: 'linux', gpu: true } });
+    expect(await d.run(brings(VLC, { resources: { gpu: true } }))).toMatchObject({ kind: 'exited', code: 0 });
+    const [made, job] = d.calls('create') as [string[], string[]];
+    expect(made).not.toContain('--gpus');
+    expect(after(job, '--gpus')).toBe('all');
+    expect(job.at(-2)).toMatch(/^nectary-setup:/);
   });
 
   it('is not run again for a job that brings the same over the same image; another setup, or another image, makes another', async () => {

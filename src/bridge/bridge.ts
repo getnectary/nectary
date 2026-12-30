@@ -215,7 +215,7 @@ export interface WorkerView {
   models?: Record<string, string[]>;
   /** A command job may name any public image there, pinned by digest. */
   any_image?: true;
-  /** It runs the setup a command job brings: `any`, or `ask`, once its owner has read it and said yes. */
+  /** It runs the setup a job brings: `any`, or `ask`, once its owner has read it and said yes. */
   setup?: 'any' | 'ask';
   /** An agent there gets the context its job brings. A worker that does not say it gets no job that brings one. */
   context?: true;
@@ -1154,7 +1154,7 @@ export class Bridge {
         ...(agent_tools === undefined || agent_tools.length === 0 ? [] : [`its agents may run: ${agent_tools.join(', ')}`]),
       ].join('; ');
       const summary = known.online
-        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A command job may bring a setup, and it is run.' : ' A command job may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${limitWords(known.limits)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under worker_said.'}`
+        ? `${name} is online with ${known.free_slots} free slot(s); runs ${runs}.${machineWords(known.resources)}${known.caches === true ? ' A job in Docker finds again the folders it names in needs.caches.' : ''}${known.docker === true ? ' A job in Docker that says needs.docker gets a Docker of its own.' : ''}${known.any_image === true ? ' A command job may name any public image, pinned by digest.' : ''}${known.setup === undefined ? '' : known.setup === 'any' ? ' A job in Docker may bring a setup, and it is run.' : ' A job in Docker may bring a setup: a new one waits until its owner has read it and said yes.'}${egressWords(known.egress)}${limitWords(known.limits)}${(known.env ?? []).length === 0 ? '' : ' A command job there finds the variables under env, which its owner lends: their values stay there.'}${pauses}${declared === '' ? '' : ' What it declares of itself (cards, models, default image, what its agents may run) is under worker_said.'}`
         : `${name} is offline, last seen ${ago} ago.`;
       return {
         worker,

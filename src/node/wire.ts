@@ -98,7 +98,7 @@ export const OfferSchema = z.object({
   /** The names of the variables its owner lends to the `command` jobs of one queen: each queen is told of its own only. */
   env_for: z.record(z.string().refine(isKeyId, 'not a key id'), z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/)).max(64)).optional(),
   /**
-   * Per queen whose `command` jobs may bring a setup, which ones the worker runs: `any`, or those its owner said
+   * Per queen whose jobs may bring a setup, which ones the worker runs: `any`, or those its owner said
    * yes to, each by the hash of its text (`setupId`). A queen that is not here gets none run: so does a worker of before.
    */
   setups_for: z.record(z.string().refine(isKeyId, 'not a key id'), z.union([z.literal('any'), z.array(sha256).max(MAX_LIST)])).optional(),

@@ -137,11 +137,10 @@ export function setupId(setup: string): string {
   return sha256Hex(utf8(setup));
 }
 
-/** The worker runs the setups of this queen, all of them or this one, or let this job have its own; never for a job with a GPU. */
+/** The worker runs the setups of this queen, all of them or this one, or let this job have its own. */
 function runsSetup(job: JobView, offer: CheckedOffer): boolean {
-  const { setup, resources } = job.needs;
+  const { setup } = job.needs;
   if (setup === undefined) return true;
-  if (job.run.kind !== 'command' || resources.gpu === true || (resources.gpus ?? []).length > 0) return false;
   const taken = offer.setups_for?.[job.queen];
   const id = setupId(setup);
   return taken === 'any' || taken?.includes(id) === true || offer.grants?.[job.job_id]?.setup === id;

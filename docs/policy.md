@@ -116,7 +116,7 @@ Taking it out puts every queen back to what her entry says.
 | `sandboxes` | required | `"docker"`, `"host"` or both. With both, a job that takes any goes to Docker. `host` runs her jobs directly on this machine, as you: only for a queen you trust that far. |
 | `agent_tools` | none | What an agent working for her may run without asking, in the CLI's own rule syntax: `"Bash(npm test:*)"`. `"Bash"` alone is any command, which Codex and Kimi require. With none, an agent reads and writes files and runs no command. |
 | `images` | absent | `"any"`: her command jobs may name any public image pinned by digest, and this worker pulls it. |
-| `setups` | absent | The setups her command jobs may bring: `"any"`, or a list of those you said yes to, each by the SHA-256 of its text, as `nectary allow` writes them. |
+| `setups` | absent | The setups her jobs may bring: `"any"`, or a list of those you said yes to, each by the SHA-256 of its text, as `nectary allow` writes them. That of an agent job runs over the image with the agent's CLI and can change it, so for a queen you hold to some `agent_tools`, say yes to each and not to `"any"`. |
 | `egress` | none | Hosts her jobs may reach, besides those every queen may. `"any"`, or a list. |
 | `docker` | `false` | `true`: a job of hers in Docker that asks for it gets a Docker daemon of its own, to start containers with. It is this machine in her hands: [below](#a-job-with-a-docker-of-its-own). |
 

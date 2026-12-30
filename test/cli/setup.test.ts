@@ -211,7 +211,7 @@ describe('a node that made its own certificate', () => {
     const [hers, lends] = Object.entries(policy().queens)[0]!;
     writeFileSync(file, JSON.stringify({ ...policy(), general_image: false, images: [`busybox@sha256:${'0'.repeat(64)}`], queens: { [hers]: { ...(lends as object), sandboxes: ['docker', 'host'] } } }));
     await expect.poll(() => jobs('workers', '--json').out, { timeout: 10_000 }).toMatch(/"setup":\s*"ask"/);
-    expect(jobs('workers').out).toContain('A command job may bring a setup: a new one waits until its owner has read it and said yes.');
+    expect(jobs('workers').out).toContain('A job in Docker may bring a setup: a new one waits until its owner has read it and said yes.');
     const script = 'apt-get update\napt-get install -y vlc\x1b[2J';
     const bringing = (setup: string) => jobs('start', '--needs', JSON.stringify({ setup }), '--', 'echo', 'out').out.trim();
     const third = bringing(script);

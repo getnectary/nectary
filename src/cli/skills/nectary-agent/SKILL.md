@@ -87,6 +87,14 @@ Where it may not run commands, or has no git, ask instead for each changed file 
 - `start` with `run: { kind: "agent", adapters: ["claude"], instructions }`, `context`, `files` and a `request_id`. Name a `model`
   only if it matters, as `workers` shows it.
 - `needs.sandbox: "docker"`. `host` gives the agent all that the worker's user can do there: only if the person asks for it.
+- **The work needs a program that the agent's image may not have** (a renderer, a compiler, a system library)? The image carries the
+  agent's CLI and little else, and the agent cannot install into the system once it runs: left alone it unpacks packages by hand.
+  Where `workers` says `setup` for the worker, bring it: `needs.setup: "apt-get update && apt-get install -y blender"`, and in
+  `needs.egress` the hosts it downloads from (`deb.debian.org` for the images made from Debian). It runs once, before the agent, and is kept
+  for the jobs with the very same script. Say in the instructions what is installed.
+- **The work wants a graphics card?** `workers` shows those lent under `resources`, and the job asks: `needs.resources: { "gpu": true }`.
+  None shown is none lent: the machine may have one all the same, and its owner can lend it. The driver comes with the card, the
+  programs do not, and the one of a distribution may be built without it: in the setup, download the maker's own.
 - **The work starts containers** (`docker compose`, Testcontainers, a database for the tests)? Then, where `workers` says
   `docker` for the worker, all three, or the agent will lose its time making do without:
   - `needs.docker: true`.

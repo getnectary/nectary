@@ -194,14 +194,15 @@ describe('a job that brings a setup', () => {
     expect([second.job_id, third.job_id]).toHaveLength(2);
   });
 
-  it('never outside Docker, nor to an agent, nor with a GPU; and what it asks is shown with the hosts and the image it lacks', () => {
+  it('never outside Docker; an agent job and one with a GPU bring theirs as any; and what it asks is shown with the hosts and the image it lacks', () => {
     const { node } = setup();
     const any = { setups_for: { [queen.id]: 'any' as const } };
     meet(node, workerA, { ...any, sandboxes: ['docker', 'host'], resources: { gpu: true } });
     expect(reasonsOf(node, submit(node, { run, needs: { setup: setup_, sandbox: 'host' } }).job_id)).toEqual({ [workerA.id]: 'sandbox_not_offered' });
-    expect(reasonsOf(node, submit(node, { needs: { setup: setup_ } }).job_id)).toEqual({ [workerA.id]: 'setup_not_allowed' });
-    expect(reasonsOf(node, submit(node, { run, needs: { setup: setup_, resources: { gpu: true } } }).job_id)).toEqual({ [workerA.id]: 'setup_not_allowed' });
     expect(node.leases.asks(workerA.id)).toEqual([]);
+    const agent = submit(node, { needs: { setup: setup_, resources: { gpu: true } } }).job_id;
+    expect(reasonsOf(node, agent)).toEqual({ [workerA.id]: 'ready' });
+    expect(node.leases.claim(workerA.id, 'an agent with a card', offer({ ...any, resources: { gpu: true } })).lease!.job).toBeDefined();
 
     const image = `rust@sha256:${'a'.repeat(64)}`;
     meet(node, workerB, { setups_for: { [queen.id]: [] } });
@@ -210,6 +211,9 @@ describe('a job that brings a setup', () => {
     const let_ = (grant: { egress?: string[]; image?: string; setup?: string }) => offer({ setups_for: { [queen.id]: [] }, grants: { [job_id]: grant } });
     expect(node.leases.claim(workerB.id, 'not the setup', let_({ egress: ['deb.example'], image })).lease).toBeNull();
     expect(node.leases.claim(workerB.id, 'all of it', let_({ egress: ['deb.example'], image, setup: setupId(setup_) })).lease!.job).toBeDefined();
+
+    const waits = submit(node, { needs: { setup: setup_ } }).job_id;
+    expect(node.leases.asks(workerB.id)).toEqual([{ job_id: waits, queen: queen.id, hosts: [], setup: setup_ }]);
   });
 });
 

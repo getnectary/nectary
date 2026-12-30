@@ -14,7 +14,8 @@ subscription works too, with the token of `claude setup-token` (see the end). An
 
    The others: `@google/gemini-cli@0.74.1`, `opencode-ai@1.19.6`, `@qwen-code/qwen-code@0.31.1`.
 
-   Add the tools the jobs need (git, a compiler): the container's disk is read-only while a job runs.
+   Add the tools that most jobs need (git, a compiler): the container's disk is read-only while a job runs. What one job needs, it
+   can bring by itself, as [a setup](general-image.md#what-a-job-installs-by-itself).
 
 2. Build it and read its digest:
 

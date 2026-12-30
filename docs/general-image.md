@@ -89,7 +89,7 @@ pulled for such jobs.
 ## What a job installs by itself
 
 A tool that unpacks in a folder comes as an input ([A toolchain as an input](toolchains.md)). A system package does not: the job
-runs with no root and the image closed to writing. For that, a `command` job brings a **setup** (`needs.setup`): a shell script.
+runs with no root and the image closed to writing. For that, a job brings a **setup** (`needs.setup`): a shell script.
 
 ```sh
 nectary jobs start --needs '{"setup":"apt-get update && apt-get install -y vlc","egress":["deb.debian.org"]}' -- ./run-tests.sh
@@ -100,13 +100,23 @@ The worker runs it once, as root, over the job's image, and keeps what comes out
 script over the same image starts in it at once; a script changed by one character makes another image. So a setup is
 kept small and the same from job to job.
 
+An agent job brings one in the same way, and it runs over the image that carries the agent's CLI:
+
+```sh
+nectary jobs start --agent claude --instructions task.md \
+  --needs '{"setup":"apt-get update && apt-get install -y blender","egress":["deb.debian.org"]}'
+```
+
+With `"resources": {"gpu": true}` the job has the worker's cards too, where it lends them. The driver comes with them; whether a program
+uses the card is up to how it was built, and the one of a distribution may not: then the setup downloads the maker's own.
+
 - It sees none of the job's files, and nothing of the worker's disk.
 - Its network is the job's: the hosts in `needs.egress` that the worker lets it reach, through the proxy.
 - It is not sealed: the node sees it, as it sees the image and the hosts. No secret goes in it.
 - If it fails, the job ends `failed` (`command_exit_nonzero`), with what it printed in the logs. Nothing is kept.
 - The images it makes count with those pulled: `max_image_bytes` for one, `image_cache_bytes` for all, the least
   used removed first. It may run for `max_pull_s` at most.
-- Never for an agent job, nor for one with a GPU, nor outside Docker.
+- Never outside Docker. For a job that asks for a GPU it runs without the cards: the job has them, once it starts.
 
 **The owner of the worker says yes first.** A job with a setup nobody said yes to waits. The page of that machine shows it whole, with a
 button for that job alone and one for that setup from now on. In a terminal there:

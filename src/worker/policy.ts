@@ -29,10 +29,12 @@ export interface QueenPolicy {
    */
   images?: 'any';
   /**
-   * The setups its `command` jobs may bring, each by the hash of its text: those the owner read and said yes to
+   * The setups its jobs may bring, each by the hash of its text: those the owner read and said yes to
    * (`nectary allow`), or `any`. A setup runs once over the job's image with the rights to install, and what comes
    * out is kept as an image for the jobs that ask for the same; the job itself runs in it as any other, with none
-   * of those rights. A job with a setup nobody said yes to waits, and is shown to the owner.
+   * of those rights. A job with a setup nobody said yes to waits, and is shown to the owner. That of an agent job runs
+   * over the image that carries the CLI, and may change it: with `any`, `agent_tools` holds back only an agent whose
+   * queen does not set out to get round it.
    */
   setups?: 'any' | string[];
   /** Hosts the jobs of this queen may reach, besides those every queen may: `egress` of the policy. */
@@ -234,14 +236,10 @@ export function isGuestImage(job: Job, policy: Policy): boolean {
   return named && !wantsGpu(job) && mayComeFrom(image, policy);
 }
 
-/**
- * Whether the worker runs the setup the job brings: its owner said yes to it, for the queen or for this job. Never
- * for an agent, which runs in the owner's images, nor with a GPU, whose image is the owner's to choose.
- */
+/** Whether the worker runs the setup the job brings: its owner said yes to it, for the queen or for this job. */
 export function runsSetup(job: Job, policy: Policy): boolean {
   const { setup } = job.needs;
   if (setup === undefined) return true;
-  if (job.run.kind !== 'command' || wantsGpu(job)) return false;
   const taken = policy.queens[job.queen]?.setups;
   const id = setupId(setup);
   return taken === 'any' || taken?.includes(id) === true || grantFor(job, policy)?.setup === id;
@@ -366,7 +364,7 @@ export function offerFrom(policy: Policy, freeSlots: number, holding: string[], 
   // The node matches on it, so it has to know of them; it learns what the job itself already told it.
   const grants = Object.entries(policy.grants ?? {}).map(([id, { egress, image, setup }]): [string, Omit<Grant, 'queen'>] => [id, { ...(egress === undefined ? {} : { egress: [...egress] }), ...(image === undefined ? {} : { image }), ...(setup === undefined ? {} : { setup }) }]);
   // Every queen that could have one run, with none said yes to yet: its jobs wait, and the owner is shown them.
-  const setups = Object.entries(policy.queens).flatMap(([id, queen]): Array<[string, 'any' | string[]]> => (queen.kinds.includes('command') && queen.sandboxes.includes('docker') ? [[id, queen.setups === 'any' ? 'any' : [...(queen.setups ?? [])]]] : []));
+  const setups = Object.entries(policy.queens).flatMap(([id, queen]): Array<[string, 'any' | string[]]> => (queen.sandboxes.includes('docker') ? [[id, queen.setups === 'any' ? 'any' : [...(queen.setups ?? [])]]] : []));
   return {
     kinds: unique(queens.flatMap((queen) => queen.kinds)),
     adapters: up,

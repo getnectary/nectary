@@ -7,6 +7,12 @@ something, which is said here when it does.
 Keep the node, the queens and the workers of one node on the same version. When two do not understand each other, the one that
 asks is told to update, and says so.
 
+## Unreleased
+
+- An agent job may bring a setup (`needs.setup`), as a command job does: a script that installs what the image lacks, run once over the
+  image that carries the agent's CLI. So may a job that asks for a GPU. The worker's owner says yes to it in the same way, and
+  a queen of a worker on `auto`, or with `"setups": "any"`, needs no other yes. Node and worker must both be of this version.
+
 ## 0.1.0
 
 The first public version. A **queen** is a machine that sends work, a **worker** one that runs it, and the **node** keeps jobs and

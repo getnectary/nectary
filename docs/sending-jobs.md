@@ -114,7 +114,7 @@ A compiler or a JDK brought this way: [A toolchain as an input](toolchains.md).
 | --- | --- | --- |
 | `sandbox` | `"any"` | `"docker"`, `"host"` or `"any"`. `any`: wherever the worker's policy allows, Docker first. `host` runs the job directly on the worker's machine, as the user who started the worker, and only where its owner said so. |
 | `image` | the worker's default image | A Docker image pinned by digest, `name@sha256:<64 hex>`. One that the worker lists; or, for a command job, any public one where `workers` says so. Never with `host`. |
-| `setup` | none | A shell script, at most 16 384 characters, that installs what the image lacks. For a command job in Docker, where `workers` says `setup`. The worker runs it once, as root, over the image, and keeps what comes out. It is **not sealed**: the node and the worker's owner read it, so no secret goes in it. See [The general image](general-image.md#what-a-job-installs-by-itself). |
+| `setup` | none | A shell script, at most 16 384 characters, that installs what the image lacks. For a job in Docker, of a command or of an agent, where `workers` says `setup`. The worker runs it once, as root, over the image, and keeps what comes out. It is **not sealed**: the node and the worker's owner read it, so no secret goes in it. See [The general image](general-image.md#what-a-job-installs-by-itself). |
 | `resources.cpu` | what the worker gives one job | Whole cores. |
 | `resources.memory_mb` | what the worker gives one job | |
 | `resources.arch` | any | `"amd64"` or `"arm64"`. |

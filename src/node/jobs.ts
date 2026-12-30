@@ -106,7 +106,7 @@ export interface WorkerInfo {
   models?: Record<string, string | string[]>;
   /** This queen's `command` jobs may name any public image there. */
   any_image?: true;
-  /** It runs the setup a `command` job of this queen brings: `any` of them, or `ask`, once its owner has read it and said yes. */
+  /** It runs the setup a job of this queen brings: `any` of them, or `ask`, once its owner has read it and said yes. */
   setup?: 'any' | 'ask';
   /** Its agents get the context a job brings. Absent: the worker is of before, and would run one without saying so. */
   context?: true;
