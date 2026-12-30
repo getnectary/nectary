@@ -73,13 +73,26 @@ function askedSoFar(dir: string, { seq, instructions }: Followup): string[] {
   return asked.map(({ text }) => text);
 }
 
+/** The most a container lets its work use. */
+export interface Room {
+  cpu: number;
+  memory_mb: number;
+}
+
+/** From inside a container most programs still see every processor of the machine, and an agent would plan its work by those. */
+function roomNote({ cpu, memory_mb }: Room): string {
+  return `You have ${cpu} CPU${cpu === 1 ? '' : 's'} and ${memory_mb} MB of memory here. Programs that count the processors of the machine may find more: tell them ${cpu} (-j, --threads), and start no more than that at once.`;
+}
+
 /**
- * The turn with what the job brings to work by. Only once its inputs are in place, and only where a session starts: a
- * follow-up that goes on in one has it already, and by then the agent may have put anything in that folder.
+ * The turn with what the job brings to work by, and with the `room` it has when it is in a container. Only once its
+ * inputs are in place, and only where a session starts: a follow-up that goes on in one has it already, and by then the
+ * agent may have put anything in that folder.
  */
-export function contextTurn(turn: AgentTurn, job: Job, space: DiskWorkspace): AgentTurn {
+export function contextTurn(turn: AgentTurn, job: Job, space: DiskWorkspace, room?: Room): AgentTurn {
   if (job.run.kind !== 'agent' || turn.session !== null) return turn;
-  return { ...turn, instructions: withContext(turn.instructions, job.run.context, space.work) };
+  const instructions = withContext(turn.instructions, job.run.context, space.work);
+  return { ...turn, instructions: room === undefined ? instructions : `${roomNote(room)}\n\n${instructions}` };
 }
 
 export function saveSession(space: DiskWorkspace, { adapter, turn }: { adapter: string; turn: AgentTurn }, session: string, where: Where): void {

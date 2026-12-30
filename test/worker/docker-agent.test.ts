@@ -148,13 +148,15 @@ describe.each([
     const first = await w.turn(job, space);
     expect(first.outcome).toMatchObject({ kind: 'exited', code: 0, message: 'provider said forty-two' });
     expect(Buffer.from(space.readOut('answer.txt')!).toString()).toBe('200 forty-two');
-    expect(w.provider.seen[0]).toMatchObject({ body: 'What is it?', headers: { 'x-api-key': KEY } });
+    // With what it may use of the machine, which it could not see for itself; its next turn goes on in the same session.
+    expect(w.provider.seen[0]).toMatchObject({ body: expect.stringMatching(/^You have 2 CPUs and 512 MB of memory here\. .*\n\nWhat is it\?$/), headers: { 'x-api-key': KEY } });
 
     const second = await w.turn(job, space, 'And then?');
     expect(second.outcome).toMatchObject({ kind: 'exited', code: 0 });
-    const seen = JSON.parse(Buffer.from(space.readOut('seen.json')!).toString()) as { args: string[]; turns: number };
+    const seen = JSON.parse(Buffer.from(space.readOut('seen.json')!).toString()) as { args: string[]; env: Record<string, string> };
+    expect(seen.env).toMatchObject({ OMP_NUM_THREADS: '2', PYTHON_CPU_COUNT: '2' });
     expect(seen.args).toEqual(expect.arrayContaining(['--resume', 'session-1']));
-    expect(seen.turns).toBe(2);
+    expect(w.provider.seen[1]!.body).toBe('And then?');
     expect(w.provider.seen.map(({ headers }) => headers['x-api-key'])).toEqual([KEY, KEY]);
 
     // It printed and wrote all of its environment, HOME included.
@@ -169,7 +171,7 @@ describe.each([
     const space = w.workspaces.create(job.job_id) as DiskWorkspace;
     expect((await w.turn(job, space)).outcome).toMatchObject({ kind: 'exited', code: 0 });
     expect((await w.turn(job, space, 'And then?')).outcome).toMatchObject({ kind: 'exited', code: 0 });
-    expect(w.provider.seen[0]!.body).toMatch(/--- context\/AGENTS\.md ---\nUse Vuetify\.\n[^]*The work:\n\nWhat is it\?$/);
+    expect(w.provider.seen[0]!.body).toMatch(/^You have 2 CPUs[^]*--- context\/AGENTS\.md ---\nUse Vuetify\.\n[^]*The work:\n\nWhat is it\?$/);
     expect(w.provider.seen[1]!.body).toBe('And then?');
   });
 

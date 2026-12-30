@@ -27,7 +27,7 @@ cp python ../out/python
 ```
 
 - `set -e`, or a build that fails half way ends `done` with an old or missing product.
-- `-j` as many as the `cpu` the job asks for, not `nproc`: that one may count the whole machine.
+- `-j` as many as the `cpu` the job asks for. In Docker, `nproc` of GNU says the same; what counts by other means may count the whole machine.
 - Do not silence it. What it prints is what `status` and `logs` show, and how a stall is told from work.
 - Only the product in `out/`, never the build folder.
 

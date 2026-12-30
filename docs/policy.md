@@ -220,7 +220,8 @@ Work that starts containers, as tests with a database do, needs a Docker to ask.
 hers that says so gets one: a daemon in a container beside the job's, started for it and removed with it, with all it ran.
 
 The job's own container stays as closed as any other. The daemon has the job's folders, the job's network and no other, and as
-much CPU and memory as the job, again. It sees nothing of the Docker of this machine: not its containers, not its images.
+much CPU and memory as the job, again. It sees nothing of the Docker of this machine: not its containers, not its images. If the job
+has the cards of the machine, the containers it starts may have them.
 
 **But that container is privileged, and the job tells it what to run.** A job that sets out to leave it can. So `docker` is for
 a queen you would also give `host`: it is off unless the policy says it, and what it gives over `host` is that the job still

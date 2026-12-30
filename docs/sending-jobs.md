@@ -140,6 +140,10 @@ nothing is installed into the system; writing only in its own folder, its `HOME`
 that ignores those variables reaches nothing. More: [what a job in Docker can and cannot
 do](policy.md#what-a-job-in-docker-can-and-cannot-do).
 
+It has the processors it asked for in `resources.cpu`, or what the worker gives one job, but some programs count all those of the
+machine and start too many threads. `OMP_NUM_THREADS` and `PYTHON_CPU_COUNT` are set to the right number, so `nproc` (that of GNU),
+OpenMP and Python 3.13 or later count well; an agent is told the number too. To anything else, give it yourself: `-j`, `--threads`.
+
 **A job that starts containers.** Tests that need a database, a `docker compose up` before the build: say `"docker": true` in
 `--needs`, for a worker of which `workers` says `docker`. The job finds `DOCKER_HOST` set, and `docker` and `docker compose` work
 as on your own machine, with your compose file as it is:
@@ -156,6 +160,8 @@ nectary jobs start --needs '{"docker": true, "egress": ["registry-1.docker.io", 
   the layers from one of the last two; a host that is missing is named in `logs`, as any host refused is.
 - The containers it runs reach each other and the job, and no host outside.
 - They get as much CPU and memory as the job has, again, between them all.
+- In a job that asked for a GPU they may have it too: `docker run --gpus all`, or `devices` in a compose file. The files of the driver
+  come with it, as on any machine, and CUDA is of the container's image. NVIDIA only. `--runtime nvidia` is not there: write `--gpus`.
 - Not with `"sandbox": "host"`: there a job finds whatever Docker the machine has.
 
 ## wait

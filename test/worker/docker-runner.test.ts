@@ -3,7 +3,7 @@
 // never pulls). Real processes on the real clock, every wait bounded.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ import {
   DEFAULT_RELAY_IMAGE,
   DiskWorkspaces,
   DockerRunner,
+  fullImageName,
   type DockerRunnerOptions,
   isPublicAddress,
   misfitReason,
@@ -191,6 +192,7 @@ describe('docker runner: how it calls docker', { timeout: 30_000 }, () => {
     expect(after(create, '--user')).toBe(`${process.getuid!()}:${process.getgid!()}`);
     // What the job asks for; else what the policy gives one job.
     expect(after(create, '--cpus')).toBe('1');
+    expect(create.filter((_, index) => create[index - 1] === '--env')).toEqual(expect.arrayContaining(['OMP_NUM_THREADS=1', 'PYTHON_CPU_COUNT=1']));
     expect(after(create, '--memory')).toBe('256m');
     expect(create.slice(-3)).toEqual(['--entrypoint=make', FAKE_IMAGE, 'all']);
     expect(create).not.toContain('--privileged');
@@ -329,6 +331,40 @@ if (args[0] === 'start') {
     expect(calls.filter((call) => call[0] === 'rm').flatMap((call) => call.slice(3))).toEqual([name, `${name}-net`, `${name}-docker`]);
     expect(calls.at(-1)).toEqual(['volume', 'rm', '--force', `${name}-docker`]);
     expect(r.output.join('')).toMatch(/starting a Docker of its own for this job/);
+  });
+
+  it('hands the cards of the machine on to its containers, in a job that has them, and in no other', async () => {
+    const told = join(root(), 'cards');
+    const docker = (said: string) => standIn(`if (args[0] === 'exec' && args.at(-1).includes('uname -m')) process.stdout.write(${JSON.stringify(said)});
+if (args[0] === 'exec' && args.includes('--interactive')) fs.writeFileSync(${JSON.stringify(told)}, fs.readFileSync(0));`);
+    const withCard = (job: Job): Job => ({ ...job, needs: { ...job.needs, resources: { ...job.needs.resources, gpu: true } } }) as Job;
+    const lent = dockerFor({}, { resources: { cpu: 2, memory_mb: 256, gpu: true } });
+
+    const card = docker('machine x86_64\nfile /usr/lib64/libcuda.so.1\ndevice /dev/nvidia0\n');
+    const r = setup(lent, card.bin).run(withCard(withDocker(command(['true']))));
+    expect(await r.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    const calls = card.calls();
+    const daemon = calls.find((call) => call[0] === 'run' && call.includes('--detach'))!;
+    expect(after(daemon, '--gpus')).toBe('all');
+    // Docker looks for this program as it starts, so it is there from the first; and where the job cannot write.
+    const hook = daemon.find((arg) => arg.endsWith(',dst=/usr/local/bin/nvidia-cdi-hook,readonly'))!;
+    expect(hook).toContain(`src=${r.workspace.dir}/nvidia-cdi-hook`);
+    expect(statSync(join(r.workspace.dir, 'nvidia-cdi-hook')).mode & 0o111).toBe(0o111);
+    // The daemon knows of them before there is a job to ask for them.
+    expect(JSON.parse(readFileSync(told, 'utf8'))).toMatchObject({ kind: 'nvidia.com/gpu', devices: [{ name: '0' }, { name: 'all' }] });
+    expect(calls.findIndex((call) => call[0] === 'exec' && call.includes('--interactive'))).toBeLessThan(calls.findIndex((call) => call[0] === 'create'));
+    expect(r.output.join('')).not.toMatch(/cannot have the card/);
+
+    // The job has it all the same: that its containers cannot is said, and does not end it.
+    const none = docker('machine x86_64\n');
+    const without = setup(lent, none.bin).run(withCard(withDocker(command(['true']))));
+    expect(await without.outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(without.output.join('')).toContain('nectary: the containers that this job starts cannot have the card: its Docker was given no NVIDIA device\n');
+
+    const other = docker('');
+    expect(await setup(lent, other.bin).run(withDocker(command(['true']))).outcome).toMatchObject({ kind: 'exited', code: 0 });
+    expect(other.calls().find((call) => call[0] === 'run' && call.includes('--detach'))!.join(' ')).not.toMatch(/gpus|nvidia/);
+    expect(other.calls().some((call) => call.at(-1)!.includes('uname -m'))).toBe(false);
   });
 
   it('gets none where the policy gives its queen none, nor when it does not ask: the job runs as any other', async () => {
@@ -511,8 +547,9 @@ describe.skipIf(BUSYBOX === null)('docker runner: with the real docker', { timeo
   });
 
   it('runs a setup once, as root over the image, and the job in what it made: not root, and the image closed to it', async () => {
-    const made = () => spawnSync('docker', ['images', '--filter', 'reference=nectary-setup', '--format', '{{.Repository}}:{{.Tag}}'], { encoding: 'utf8' }).stdout.split('\n').filter((tag) => tag !== '');
-    const before = made();
+    // By its own name: another test may be making one at the same time.
+    const imageOf = (setup: string) => `nectary-setup:${sha256Hex(utf8(`${fullImageName(BUSYBOX!)}\n${setup}`)).slice(0, 40)}`;
+    const isThere = (image: string) => spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore' }).status === 0;
     const s = setup(policy({ images: [BUSYBOX], queens: { [queen.id]: { kinds: ['command'], sandboxes: ['docker'], setups: 'any' } } }), undefined);
     // Unlike any other, so that an image left by a run before this one is not taken for it.
     const script = `id -u > /made-by; ls /job 2>/dev/null | wc -l >> /made-by; echo ${sha256Hex(systemRandom.bytes(8))} > /mark`;
@@ -524,11 +561,12 @@ describe.skipIf(BUSYBOX === null)('docker runner: with the real docker', { timeo
       const second = s.run(sh(look, { needs: { setup: script } }));
       expect(await second.outcome).toMatchObject({ kind: 'exited', code: 0 });
       expect(second.output.join('')).not.toContain('running the setup');
-      expect(await s.run(sh('true', { needs: { setup: 'echo no such luck; exit 7' } })).outcome).toMatchObject({ kind: 'crashed', reason: 'command_exit_nonzero', error: expect.stringContaining('code 7') });
-      expect(made().filter((tag) => !before.includes(tag))).toHaveLength(1);
+      const fails = 'echo no such luck; exit 7';
+      expect(await s.run(sh('true', { needs: { setup: fails } })).outcome).toMatchObject({ kind: 'crashed', reason: 'command_exit_nonzero', error: expect.stringContaining('code 7') });
+      expect([isThere(imageOf(script)), isThere(imageOf(fails))]).toEqual([true, false]);
       expect(containersOf(s.dir)).toEqual([]);
     } finally {
-      for (const tag of made().filter((each) => !before.includes(each))) spawnSync('docker', ['image', 'rm', tag], { stdio: 'ignore' });
+      spawnSync('docker', ['image', 'rm', imageOf(script)], { stdio: 'ignore' });
     }
   });
 
@@ -542,7 +580,7 @@ describe.skipIf(BUSYBOX === null)('docker runner: with the real docker', { timeo
     expect(text).not.toMatch(/eth0/);
     expect(text).toContain(`\n${process.getuid!()}\n`);
     expect(text).toMatch(/CapEff:\s+0+\n/);
-    expect(text).toMatch(/HOME HOSTNAME PATH PWD (SHLVL )?TMPDIR /);
+    expect(text).toMatch(/HOME HOSTNAME OMP_NUM_THREADS PATH PWD PYTHON_CPU_COUNT (SHLVL )?TMPDIR /);
   });
 
   it('writes nowhere but in its folders and in memory', async () => {

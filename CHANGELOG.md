@@ -12,6 +12,10 @@ asks is told to update, and says so.
 - An agent job may bring a setup (`needs.setup`), as a command job does: a script that installs what the image lacks, run once over the
   image that carries the agent's CLI. So may a job that asks for a GPU. The worker's owner says yes to it in the same way, and
   a queen of a worker on `auto`, or with `"setups": "any"`, needs no other yes. Node and worker must both be of this version.
+- A job in Docker is told how many processors it may use: `nproc`, OpenMP and Python 3.13 count those and not all of the machine, and
+  an agent reads it before its instructions.
+- In a job with a GPU and a Docker of its own, the containers it starts may have the card: `docker run --gpus all`, or `devices` in a compose
+  file. Only NVIDIA cards.
 
 ## 0.1.0
 

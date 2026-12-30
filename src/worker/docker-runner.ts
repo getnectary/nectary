@@ -30,13 +30,14 @@
 //
 // The docker CLI is driven, not its API: what the worker's owner can run by hand is what runs here.
 
-import { existsSync, mkdirSync, readFileSync, statfsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { NectaryError, sha256Hex, toHex, utf8, type Followup, type Job } from '../protocol/index.ts';
 import type { Clock, Random } from '../ports.ts';
 import type { AgentAdapter, AgentReader, AgentTurn, Contained, ContainedLogin, InsideContainer } from './adapters/adapter.ts';
-import { contextTurn, saveSession, turnFor } from './agent-turn.ts';
+import { contextTurn, type Room, saveSession, turnFor } from './agent-turn.ts';
+import { CARDS_FILE, CARDS_HOOK, CARDS_HOOK_PROGRAM, cardsFrom, LOOK_FOR_CARDS } from './cards.ts';
 import { CredentialProxy } from './credential-proxy.ts';
 import { DiskWorkspace } from './disk-workspace.ts';
 import { EgressProxy, type EgressProxyOptions } from './egress-proxy.ts';
@@ -269,11 +270,12 @@ export class DockerRunner implements Runner {
         relay = await this.openRelay(`${name}-net`, relayImage, { hosts, ...(own === null ? {} : { own: (req, res) => own.handle(req, res) }) }, onOutput, (child) => (current = child));
         if (stopped) return fetched({ kind: 'stopped' });
       }
-      const plan = planned.ready(relay === null ? null : { home: '/job/home', address: `http://127.0.0.1:${relay.port}`, token });
-      const limits = {
+      const cards = job.needs.resources.gpu === true || (job.needs.resources.gpus ?? []).length > 0;
+      const limits: Room = {
         cpu: job.needs.resources.cpu ?? policy.resources.cpu,
         memory_mb: job.needs.resources.memory_mb ?? policy.resources.memory_mb,
       };
+      const plan = planned.ready(relay === null ? null : { home: '/job/home', address: `http://127.0.0.1:${relay.port}`, token }, limits);
       const { setup } = job.needs;
       let runIn = image;
       if (setup !== undefined) {
@@ -295,7 +297,7 @@ export class DockerRunner implements Runner {
       if (stopped) return fetched({ kind: 'stopped' });
       if (ownDocker) {
         daemon = true;
-        const failed = await this.startDaemon({ name, image: dockerImage, relay: relay!, workspace, limits, gid }, onOutput, (child) => (current = child), () => stopped);
+        const failed = await this.startDaemon({ name, image: dockerImage, relay: relay!, workspace, limits, gid, cards }, onOutput, (child) => (current = child), () => stopped);
         fetch_ms = this.clock.nowMs() - from;
         if (stopped) return fetched({ kind: 'stopped' });
         if (failed !== null) return fetched({ kind: 'crashed', error: failed });
@@ -325,7 +327,7 @@ export class DockerRunner implements Runner {
         '--memory', `${limits.memory_mb}m`,
         // The same as the memory: no swap on top of it.
         '--memory-swap', `${limits.memory_mb}m`,
-        ...(job.needs.resources.gpu === true || (job.needs.resources.gpus ?? []).length > 0 ? ['--gpus', 'all'] : []),
+        ...(cards ? ['--gpus', 'all'] : []),
         '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
         '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
         '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
@@ -335,6 +337,9 @@ export class DockerRunner implements Runner {
         '--workdir', '/job/work',
         '--env', 'HOME=/job/home',
         '--env', 'TMPDIR=/tmp',
+        // `--cpus` limits the time and hides no processor: these are what nproc, OpenMP and Python count by before they look.
+        '--env', `OMP_NUM_THREADS=${limits.cpu}`,
+        '--env', `PYTHON_CPU_COUNT=${limits.cpu}`,
         ...(relay === null ? [] : proxyEnv(relay.port, ownDocker).flatMap((variable) => ['--env', variable])),
         ...Object.entries(plan.env).flatMap(([variable, value]) => ['--env', `${variable}=${value}`]),
         // By name: docker's arguments are in the process list, its environment is not.
@@ -427,7 +432,7 @@ export class DockerRunner implements Runner {
    * What the run needs settled before anything is fetched. `ready` gives the rest once the way out is
    * open: an agent's CLI is told of an address and a token that exist only then.
    */
-  private plan(job: Job, space: DiskWorkspace, policy: Policy, followup: Followup | undefined): { image: string; contained: Contained | ContainedLogin | null; ready: (at: InsideContainer | null) => Plan } {
+  private plan(job: Job, space: DiskWorkspace, policy: Policy, followup: Followup | undefined): { image: string; contained: Contained | ContainedLogin | null; ready: (at: InsideContainer | null, room: Room) => Plan } {
     if (job.run.kind === 'command') {
       const { argv } = job.run;
       const image = job.needs.image ?? policy.images[0] ?? '';
@@ -439,10 +444,10 @@ export class DockerRunner implements Runner {
     const contained = adapter.contained?.() ?? `${adapter.name} cannot run in a container`;
     if (typeof contained === 'string') throw new Error(contained);
     const image = job.needs.image ?? policy.agent_images?.[adapter.name]?.[0] ?? '';
-    const ready = (at: InsideContainer | null): Plan => {
+    const ready = (at: InsideContainer | null, room: Room): Plan => {
       if (at === null) throw new Error('no way to the provider');
       const inside = contained.inside(at);
-      const turn = contextTurn(asked, job, space);
+      const turn = contextTurn(asked, job, space, room);
       return { image, argv: inside.command(turn), env: inside.env(), stdin: inside.stdin?.(turn) ?? turn.instructions, agent: { adapter: adapter.name, turn, reader: inside.reader() } };
     };
     return { image, contained, ready };
@@ -509,16 +514,20 @@ export class DockerRunner implements Runner {
    * Starts the daemon of one job and waits until it answers. Null when it does; else why not. Privileged, as a daemon
    * must be to run containers; on the loopback of the relay, so it reaches what the job may and no more; within the
    * job's limits again, for what it runs. The job's folders are where the job has them: a path it gives the daemon is
-   * that same folder. `gid`: the group the job runs as, which may then use the socket.
+   * that same folder. `gid`: the group the job runs as, which may then use the socket. `cards`: whether the job has those
+   * of the machine, and so the containers it starts may.
    */
   private async startDaemon(
-    the: { name: string; image: string; relay: Relay; workspace: DiskWorkspace; limits: { cpu: number; memory_mb: number }; gid: number },
+    the: { name: string; image: string; relay: Relay; workspace: DiskWorkspace; limits: Room; gid: number; cards: boolean },
     onOutput: (chunk: string) => void,
     started: (child: ChildProcess) => void,
     stopped: () => boolean,
   ): Promise<string | null> {
     const box = `${the.name}-docker`;
     const { workspace, limits } = the;
+    // Beside the job's own folders, which it can write.
+    const hook = join(workspace.dir, 'nvidia-cdi-hook');
+    if (the.cards) writeFileSync(hook, CARDS_HOOK_PROGRAM, { mode: 0o755 });
     onOutput('nectary: starting a Docker of its own for this job: what it runs there ends with the job\n');
     const volume = await this.call(['volume', 'create', '--label', `${LABEL}=${this.root}`, box], started);
     if (stopped()) return null;
@@ -538,6 +547,7 @@ export class DockerRunner implements Runner {
       '--mount', `type=bind,src=${workspace.work},dst=/job/work`,
       '--mount', `type=bind,src=${workspace.home},dst=/job/home`,
       '--mount', `type=bind,src=${workspace.tmp},dst=/tmp`,
+      ...(the.cards ? ['--gpus', 'all', '--mount', `type=bind,src=${hook},dst=${CARDS_HOOK},readonly`] : []),
       // The entrypoint of the image would else make certificates for a port nobody opens.
       '--env', 'DOCKER_TLS_CERTDIR=',
       ...proxyEnv(the.relay.port).flatMap((variable) => ['--env', variable]),
@@ -556,6 +566,11 @@ export class DockerRunner implements Runner {
         // What the worker put there is for its own user alone, and a container the job starts often runs as another:
         // it must read what the job mounts into it. On the machine the folder above still lets nobody else in.
         await this.call(['exec', box, 'chmod', '-R', 'go+rX', '/job/work'], started, undefined, null, STUCK_MS).catch(() => undefined);
+        if (the.cards && !stopped()) {
+          // The job has the card all the same, and may start no container that wants it.
+          const why = await this.handOnCards(box, started).catch(messageOf);
+          if (why !== null && !stopped()) onOutput(`nectary: the containers that this job starts cannot have the card: ${why}\n`);
+        }
         return null;
       }
       const state = await this.state(box);
@@ -567,6 +582,16 @@ export class DockerRunner implements Runner {
       }
       await new Promise<void>((resolve) => this.clock.after(DOCKER_ASK_EVERY_MS, resolve));
     }
+  }
+
+  /** Tells the daemon in `box` of the cards it was given, so that `--gpus` works in it. Null when it did; else why not. */
+  private async handOnCards(box: string, started: (child: ChildProcess) => void): Promise<string | null> {
+    const seen = await this.call(['exec', box, 'sh', '-c', LOOK_FOR_CARDS], started, undefined, null, STUCK_MS);
+    if (seen.code !== 0) return `could not look for it: ${seen.stderr.trim().slice(-MESSAGE_CHARS)}`;
+    const cards = cardsFrom(seen.stdout);
+    if (cards === null) return 'its Docker was given no NVIDIA device';
+    const told = await this.call(['exec', '--interactive', box, 'sh', '-c', `mkdir -p ${dirname(CARDS_FILE)} && cat > ${CARDS_FILE}`], started, undefined, cards, STUCK_MS);
+    return told.code === 0 ? null : `could not write what it is: ${told.stderr.trim().slice(-MESSAGE_CHARS)}`;
   }
 
   /** Resolves once the relay listens; rejects with what docker said when it does not. */
