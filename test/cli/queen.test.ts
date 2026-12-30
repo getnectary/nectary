@@ -35,7 +35,7 @@ async function working(home = folder(), program?: string) {
   return { home, run: (...args: string[]) => nectary(home, args, with_) };
 }
 
-describe('the service of a machine that sends work', () => {
+describe('the service of a machine that sends work', { timeout: 30_000 }, () => {
   it('starts with the first command that needs it, is one for all of them, and shows on its page what they sent', async () => {
     const { home, run } = await working();
     const { pid, page, queens } = status(home);

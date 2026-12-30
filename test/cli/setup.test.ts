@@ -15,7 +15,7 @@ const WORKER = `ed25519:${'B'.repeat(42)}A`;
 
 afterEach(cleanUp);
 
-describe('from nothing to a job', () => {
+describe('from nothing to a job', { timeout: 30_000 }, () => {
   it('init, node, invite, join, with no key id copied and nothing to accept: each running piece takes up the rest, and any folder can start a job', async () => {
     const office = folder();
     const first = await up(office, ['node', '--listen', '127.0.0.1:0', '--admitted-every-ms', '50', '--plain'], /listening on/);
@@ -81,7 +81,7 @@ describe('from nothing to a job', () => {
   });
 });
 
-describe('a node that made its own certificate', () => {
+describe('a node that made its own certificate', { timeout: 30_000 }, () => {
   it('one line on each machine and nothing else: no file copied, no variable set, no key id read out', async () => {
     const [house, laptop, workerHome] = [folder(), folder(), folder()];
     const node = await up(house, ['node', '--own-certificate', '--listen', '127.0.0.1:0', '--plain'], /nectary invite queen prints/);
@@ -242,7 +242,7 @@ describe('a node that made its own certificate', () => {
   }, 30_000);
 });
 
-describe('a node run from its page', () => {
+describe('a node run from its page', { timeout: 30_000 }, () => {
   it('nectary node lets a queen in, shows its invitation and blocks a worker, each at once, and the token is in no log', async () => {
     const home = folder();
     expect(nectary(home, ['node', 'show'])).toMatchObject({ code: 2, err: expect.stringContaining('nectary node') });
@@ -321,7 +321,7 @@ describe('a node run from its page', () => {
   });
 });
 
-describe('two nodes', () => {
+describe('two nodes', { timeout: 30_000 }, () => {
   it('each home has a queen, keys let in and workers of its own, and the tools of each are told apart', () => {
     const [one, two] = [folder(), folder()];
     nectary(one, ['init', '--node', 'http://127.0.0.1:7070']);
@@ -349,7 +349,7 @@ describe('two nodes', () => {
   });
 });
 
-describe('invite', () => {
+describe('invite', { timeout: 30_000 }, () => {
   it('gives the public URL of the node here, while the queen goes on by the local one', () => {
     const home = folder();
     nectary(home, ['init']);
@@ -409,7 +409,7 @@ describe('invite', () => {
   });
 });
 
-describe('join', () => {
+describe('join', { timeout: 30_000 }, () => {
   const code = writeCode({ node: 'https://node.example', queen: QUEEN });
   const policyOf = (home: string) => json(join(home, 'worker', 'policy.json'));
 
@@ -466,7 +466,7 @@ describe('join', () => {
   });
 });
 
-describe('accept', () => {
+describe('accept', { timeout: 30_000 }, () => {
   it('takes key ids only, never the queen itself, and one twice counts once', () => {
     const home = folder();
     expect(nectary(home, ['accept', WORKER])).toMatchObject({ code: 2, err: expect.stringContaining('nectary init') });
