@@ -8,7 +8,9 @@
 
 import { constants, copyFileSync, linkSync } from 'node:fs';
 import {
+  DEFAULT_OUT_BYTES,
   DEFAULT_RETRY,
+  DEFAULT_WALL_S,
   isSettled,
   MAX_INPUTS,
   NectaryError,
@@ -1523,7 +1525,7 @@ function asHashes(value: unknown): string[] {
  */
 function limitWords(limits: WorkerInfo['limits']): string {
   if (limits === undefined) return '';
-  return ` A job there may run for ${duration(limits.max_wall_s * 1000)} at most (needs.max_wall_s ${limits.max_wall_s}) and send back ${sizeWords(limits.max_out_bytes)}: one that asks for more waits.`;
+  return ` A job there may run for ${duration(limits.max_wall_s * 1000)} at most (needs.max_wall_s ${limits.max_wall_s}) and send back ${sizeWords(limits.max_out_bytes)} (needs.max_out_bytes ${limits.max_out_bytes}): one that asks for more waits, and one that does not say gets ${duration(DEFAULT_WALL_S * 1000)} and ${sizeWords(DEFAULT_OUT_BYTES)}.`;
 }
 
 function egressWords(egress: WorkerInfo['egress'] | undefined): string {

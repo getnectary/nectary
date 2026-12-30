@@ -27,6 +27,8 @@ instructions with "Read these first and follow them as your own rules", naming e
 - `egress`: the hosts it may reach besides its model. No host, no `npm install`: send what it needs.
 - `context`: true, or it gets no job that brings one: its Nectary is of before, and its owner has to update it.
 - `free_slots`: how many run at once. The others wait their turn.
+- `limits`: the most a job may ask for there, **not what it gets**. One that asks for nothing gets 1 hour (`max_wall_s`) and 50 MiB
+  of `out/` (`max_out_bytes`), whatever the worker allows: see section 4.
 
 No worker lends an agent: start nothing. Tell the person that the owner of the machine has to lend it
 (`docs/agent-image.md` in the Nectary repository).
@@ -80,6 +82,13 @@ Last message: what you did, what you ran and how it ended, what is left or in do
 One patch with everything since `base`, refreshed often, is enough: "after each green commit" is too late when the first green
 one is an hour away. A job that ends `failed` still sends what is in `out/`: `result` and `get` work on it as on any other.
 
+The product is more than a patch (images, frames, video, a build)? Add how much may come back, and have it counted:
+
+```
+../out/ may hold <half of max_out_bytes> and 1000 files at most. Over the limit nothing comes back, not even the notes. Before you
+finish: du -sh ../out; find ../out -type f | wc -l. Leave out what can be made again; many files go in one .tar.gz.
+```
+
 Where it may not run commands, or has no git, ask instead for each changed file whole, in `out/`, under its own path.
 
 ## 4. Start and follow
@@ -87,6 +96,9 @@ Where it may not run commands, or has no git, ask instead for each changed file 
 - `start` with `run: { kind: "agent", adapters: ["claude"], instructions }`, `context`, `files` and a `request_id`. Name a `model`
   only if it matters, as `workers` shows it.
 - `needs.sandbox: "docker"`. `host` gives the agent all that the worker's user can do there: only if the person asks for it.
+- **How long will it take, and how much will it send back?** Say both, always: `needs.max_wall_s` and `needs.max_out_bytes`, up to the
+  `limits` of the worker. Ask for twice what you expect: it costs nothing, and what is over is lost work. Neither can be changed
+  once the job is started.
 - **The work needs a program that the agent's image may not have** (a renderer, a compiler, a system library)? The image carries the
   agent's CLI and little else, and the agent cannot install into the system once it runs: left alone it unpacks packages by hand.
   Where `workers` says `setup` for the worker, bring it: `needs.setup: "apt-get update && apt-get install -y blender"`, and in
@@ -94,7 +106,8 @@ Where it may not run commands, or has no git, ask instead for each changed file 
   for the jobs with the very same script. Say in the instructions what is installed.
 - **The work wants a graphics card?** `workers` shows those lent under `resources`, and the job asks: `needs.resources: { "gpu": true }`.
   None shown is none lent: the machine may have one all the same, and its owner can lend it. The driver comes with the card, the
-  programs do not, and the one of a distribution may be built without it: in the setup, download the maker's own.
+  programs do not, and the one of a distribution may be built without it: in the setup, download the maker's own. With a Docker of
+  its own too (below), `docker run --gpus all` gives the card to a container.
 - **The work starts containers** (`docker compose`, Testcontainers, a database for the tests)? Then, where `workers` says
   `docker` for the worker, all three, or the agent will lose its time making do without:
   - `needs.docker: true`.
@@ -137,8 +150,11 @@ Where it may not run commands, or has no git, ask instead for each changed file 
    says it followed: one you sent and it does not name is worth a look.
 3. `git apply --stat` to see its size, then read the patch, all of it. `git apply --check`, apply, and run the repository's checks here. If this tree has changed since,
    say so before applying.
-4. To correct: `send`, on the same job. It goes on in the same folder and session while the worker keeps them (about half an
+4. `failed`, reason `out_too_large`: the work is done and is still there, in the folder that the worker keeps. Do not start it again,
+   nor look for it on the worker by hand: `send` "leave in `out/` only <what matters>, under <size>, and check it with du", and the next result
+   brings it. Soon: `status` says until when the folder is kept.
+5. To correct: `send`, on the same job. It goes on in the same folder and session while the worker keeps them (about half an
    hour). Later it answers `restarted: true` with a new `job_id`: follow that one.
-5. `close` when you have all you need: the node may then delete the files.
+6. `close` when you have all you need: the node may then delete the files.
 
 Tell the person what was done, what you checked here, and what you did not.

@@ -338,7 +338,7 @@ describe('bridge: status, wait, logs, workers', () => {
       [workerA.id, true],
       [workerB.id, false],
     ]);
-    expect(workers[0]?.summary).toBe(`worker ${fingerprint(workerA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A job in Docker may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image. A job there may run for 2h at most (needs.max_wall_s 7200) and send back 95.4 MiB: one that asks for more waits.`);
+    expect(workers[0]?.summary).toBe(`worker ${fingerprint(workerA.id)} is online with 1 free slot(s); runs agent, command, adapter fake. A job in Docker finds again the folders it names in needs.caches. A job in Docker may bring a setup: a new one waits until its owner has read it and said yes. A job there has no network: everything it needs goes with it as files, or is in the image. A job there may run for 2h at most (needs.max_wall_s 7200) and send back 95.4 MiB (needs.max_out_bytes 100000000): one that asks for more waits, and one that does not say gets 1h and 50 MiB.`);
     expect(workers[0]?.setup).toBe('ask');
     expect(workers[1]?.summary).toBe(`worker ${fingerprint(workerB.id)} has never reached the node.`);
   });
@@ -383,7 +383,7 @@ describe('bridge: status, wait, logs, workers', () => {
     await w.clock.advanceAsync(1_000);
     const workers = await w.bridge.workers();
     expect(workers[0]).toMatchObject({ agent_tools: ['Bash(make:*)'], models: { fake: ['deepseek-chat'] }, resources: { arch: 'amd64', os: 'linux', gpus: [{ model: 'RTX 5090' }] } });
-    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\.(?: A job in Docker finds again [^.]*\.caches\.)? A job in Docker may bring a setup: [^.]*\. A job there has no network: [^.]*\. A job there may run for 2h at most [^:]*: one that asks for more waits\. What it declares of itself .* is under worker_said\.$/);
+    expect(workers[0]!.summary).toMatch(/adapter fake\. Machine: linux amd64, 1 GPU\(s\)\.(?: A job in Docker finds again [^.]*\.caches\.)? A job in Docker may bring a setup: [^.]*\. A job there has no network: [^.]*\. A job there may run for 2h at most [^:]*: one that asks for more waits, and one that does not say gets 1h and 50 MiB\. What it declares of itself .* is under worker_said\.$/);
     expect(workers[0]!.summary).not.toMatch(/deepseek|RTX|make/);
     expect(workers[0]!.worker_said).toBe('GPU RTX 5090 with 32768 MB; adapter fake has deepseek-chat; its agents may run: Bash(make:*)');
     expect(JSON.stringify(workers)).not.toContain('their-tool');
@@ -468,7 +468,7 @@ describe('bridge: what a job needs of the machine', () => {
     await w.clock.advanceAsync(1_000);
     const [worker] = await w.bridge.workers();
     expect(worker?.limits).toEqual({ max_wall_s: 7200, max_out_bytes: 64 * 1024 * 1024 });
-    expect(worker?.summary).toContain('A job there may run for 2h at most (needs.max_wall_s 7200) and send back 64 MiB: one that asks for more waits.');
+    expect(worker?.summary).toContain('A job there may run for 2h at most (needs.max_wall_s 7200) and send back 64 MiB (needs.max_out_bytes 67108864): one that asks for more waits, and one that does not say gets 1h and 50 MiB.');
     const { job_id } = await w.bridge.start({ run: BUILD, needs: { max_wall_s: 28_800 } });
     await w.clock.advanceAsync(1_000);
     const view = await w.bridge.status(job_id);

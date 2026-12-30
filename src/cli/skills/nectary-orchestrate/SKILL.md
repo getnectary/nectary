@@ -49,7 +49,8 @@ provider, a secret, a piece that may clash with another).
 Rules of the split:
 
 - No two pieces on the same file. A file both need: one piece does it, the other comes after and gets the result.
-- Each piece says its limits ("touch only ...") and its "done when".
+- Each piece says its limits ("touch only ...") and its "done when", and asks for the time and the size of `out/` it needs: what `workers`
+  shows is the most it may ask for, not what it gets.
 - All pieces start from the same tree: make the clean copy once and send it to all.
 
 ## 4. Send and follow
@@ -87,7 +88,7 @@ once, before going on, and then go on:
 - a patch could not be made, sent back or applied for a reason that is not the agent's work;
 - anything slower than it had any reason to be, with the times.
 
-Not these: a mistake in the agent's work, a mistake of yours in the split, a fault of this repository's code.
+Not these: a mistake in the agent's work, a mistake of yours in the split or in what a job asked for, a fault of this repository's code.
 
 **Where:** the file the person's own notes name for Nectary's faults (their `CLAUDE.md`, or the repository's notes for agents),
 appended and never committed unless they say so. None named: keep the entries and give them in your last message, and offer
